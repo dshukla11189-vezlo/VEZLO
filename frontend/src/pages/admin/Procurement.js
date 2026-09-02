@@ -3021,7 +3021,7 @@ export default function Procurement() {
               </div>
             )}
             
-            <form onSubmit={handleSubmitProcurement} className="space-y-4">
+            <form onSubmit={handleSubmitProcurement} className="space-y-4 overflow-visible">
               {/* Date selector row */}
               <div className="flex items-center gap-4 pb-3 border-b">
                 <div className="flex items-center gap-2">
@@ -3039,7 +3039,7 @@ export default function Procurement() {
               </div>
 
               {/* Single-row table matching Yesterday's Purchases layout */}
-              <div className="bg-white rounded border overflow-x-auto">
+              <div className="bg-white rounded border overflow-x-auto overflow-y-visible pb-48" style={{ minHeight: '280px' }}>
                 <table className="w-full text-sm" style={{ minWidth: '900px' }}>
                     <thead className="bg-gray-100">
                       <tr>

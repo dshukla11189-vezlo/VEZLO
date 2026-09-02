@@ -91,7 +91,7 @@ def generate_invoice_pdf(invoice: dict, party_name: str, customer_address: str =
     if isinstance(invoice_date, str):
         try:
             invoice_date = datetime.fromisoformat(invoice_date.replace('Z', '+00:00'))
-        except:
+        except Exception:
             invoice_date = datetime.now()
     
     invoice_number = invoice.get('invoice_number', 'N/A')

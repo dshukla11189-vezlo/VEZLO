@@ -1,0 +1,35 @@
+{
+  "summary": "Verified the bug fix that switches 'Today's Rejections' filter from rejection_date to created_at via new `recorded_date` parameter. Backend: 4/4 pytest tests pass, including an end-to-end scenario where a rejection with rejection_date=3 days ago and created_at=today is (a) returned by GET ?recorded_date=today, (b) NOT returned by GET ?start_date=today&end_date=today, and (c) deletable by field_team (created_at based rule). Frontend: field_team dashboard's Today's Rejections modal fires 16 requests all containing `recorded_date=2026-09-02`, zero legacy start_date/end_date calls, zero [object Object] serialization bugs. Fix works as designed.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Field Team Dashboard", "issues": ["Recharts warnings 'width(-1) height(-1)' logged repeatedly in console — cosmetic but should be fixed by ensuring chart containers have valid dimensions on initial render"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_recorded_date_filter.py",
+    "/app/test_reports/pytest/recorded_date_filter.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Backend GET /api/retailer-rejections: `recorded_date` filter uses string range on created_at. Works because created_at is stored as ISO string, but if any legacy rows store created_at as a BSON datetime the range filter will silently exclude them. Consider normalizing storage or using a $expr with date conversion.",
+    "Backend DELETE uses `(rejection.get('created_at') or '')[:10]` string slicing. Works today because writes use isoformat strings, but is fragile to BSON datetime rows. Same normalization concern.",
+    "Frontend Dashboard.js: N parallel requests (one per assigned retailer, N=16 in this account) per modal open — consider a bulk endpoint that accepts retailer_ids[] and recorded_date, or scope by assigned_to on the server side.",
+    "retailer_portal.py is 11,697 lines — far above the 700-line guideline; split into rejection/credit-note/invoice/dispatch modules."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_recorded_date_filter.py (new)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "field_team: patoledev4@gmail.com / fieldteam123; admin: admin@freshflow.com / admin123",
+  "seed_data_creation": "One rejection doc inserted directly via pymongo (id prefixed TEST_REC_) with rejection_date=T-3d and created_at=today; deleted at end of test.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Fix verified via backend (test_recorded_date_filter.py::test_create_rejection_with_past_rejection_date_shows_up_by_recorded_date) and frontend network capture (all modal requests carry recorded_date=today). Real user scenario (Chandradeep 9 rejections dated Aug 30 recorded on Sept 2) is now correctly reproducible: any rejection with created_at within the requested day is shown regardless of rejection_date.",
+  "rca of the issue": "Previous frontend code called /api/retailer-rejections?start_date=today&end_date=today which server filtered by rejection_date (invoice/dispatch date). Rejections recorded today for older invoices had rejection_date<today, so they were excluded. Fix: (a) backend added `recorded_date` query param that filters by created_at, (b) frontend switched to `recorded_date=today`, (c) DELETE now uses created_at instead of rejection_date for the field-team 'today only' rule. All three changes verified working end-to-end."
+}

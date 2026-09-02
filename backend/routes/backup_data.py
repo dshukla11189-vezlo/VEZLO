@@ -213,11 +213,11 @@ async def sync_from_production(
                     return value
                 try:
                     return json_lib.loads(value)
-                except:
+                except Exception:
                     pass
                 try:
                     return ast.literal_eval(value)
-                except:
+                except Exception:
                     pass
                 return value
             

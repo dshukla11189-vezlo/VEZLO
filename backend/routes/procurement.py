@@ -212,7 +212,7 @@ async def update_procurement(procurement_id: str, input: dict, current_user: dic
             if unit == "Bunch" and unit_size:
                 try:
                     qty_kg = (qty * float(unit_size)) / 1000
-                except:
+                except Exception:
                     pass
             
             total_value = float(item.get("total", 0) or 0)

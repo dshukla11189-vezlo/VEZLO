@@ -84,7 +84,7 @@ async def generate_single_auto_indent(
                         filtered.append(record)
                         if len(filtered) >= max_count:
                             break
-                except:
+                except Exception:
                     continue
             return filtered
         

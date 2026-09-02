@@ -1208,6 +1208,7 @@ async def get_retailer_rejections(
     retailer_id: str = None,
     start_date: str = None,
     end_date: str = None,
+    recorded_date: str = None,  # NEW: Filter by when rejection was RECORDED (created_at)
     limit: int = 50000,
     current_user: dict = Depends(get_current_user)
 ):
@@ -1217,7 +1218,7 @@ async def get_retailer_rejections(
     elif retailer_id:
         query["retailer_id"] = retailer_id
     
-    # Date filtering for performance
+    # Date filtering for performance - by rejection_date (invoice/dispatch date)
     if start_date or end_date:
         date_query = {}
         if start_date:
@@ -1225,6 +1226,14 @@ async def get_retailer_rejections(
         if end_date:
             date_query["$lte"] = end_date + "T23:59:59"
         query["rejection_date"] = date_query
+    
+    # NEW: Filter by recorded_date (when rejection was CREATED/RECORDED)
+    # This is different from rejection_date which is the invoice/dispatch date
+    if recorded_date:
+        query["created_at"] = {
+            "$gte": recorded_date + "T00:00:00",
+            "$lte": recorded_date + "T23:59:59"
+        }
     
     rejections = await db.retailer_rejections.find(query, {"_id": 0}).sort("rejection_date", -1).to_list(limit)
     
@@ -1847,14 +1856,16 @@ async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depe
     # Get today's date in IST
     ist_tz = pytz.timezone('Asia/Kolkata')
     today_ist = datetime.now(ist_tz).strftime('%Y-%m-%d')
-    rejection_date = (rejection.get("rejection_date") or "")[:10]
     
-    # Field team (staff or field_team) can only delete current day's rejections
+    # Use created_at (when rejection was RECORDED), not rejection_date (which is invoice/dispatch date)
+    created_at = (rejection.get("created_at") or "")[:10]
+    
+    # Field team (staff or field_team) can only delete rejections RECORDED today
     if current_user["role"] in ["staff", "field_team"]:
-        if rejection_date != today_ist:
+        if created_at != today_ist:
             raise HTTPException(
                 status_code=403, 
-                detail="You can only delete today's rejections. For historical rejections, please contact Admin."
+                detail="You can only delete rejections recorded today. For older rejections, please contact Admin."
             )
     
     # Find the credit note linked to this rejection
@@ -1894,6 +1905,7 @@ async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depe
     
     # Re-sync the invoice for this rejection's date/retailer (ONLY for non-100% upfront retailers)
     retailer_id = rejection.get("retailer_id")
+    rejection_date = (rejection.get("rejection_date") or "")[:10]  # Get the rejection_date (invoice date) for syncing
     if rejection_date and retailer_id:
         retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0})
         is_100_upfront = retailer and retailer.get("upfront_collection_percentage") == 100
@@ -2406,7 +2418,7 @@ async def delete_retailer_payment(payment_id: str, current_user: dict = Depends(
                 try:
                     import ast
                     dispatch_ids = ast.literal_eval(dispatch_ids)
-                except:
+                except Exception:
                     dispatch_ids = []
             
             total_rejection_value = 0
@@ -2750,7 +2762,7 @@ async def get_my_credit_notes_summary(current_user: dict = Depends(get_current_u
                                      'SEP': '09', 'OCT': '10', 'NOV': '11', 'DEC': '12'}
                         month = month_map.get(month_str, '01')
                         invoice_groups[invoice_num]["invoice_date"] = f"{year}-{month}-{day}"
-            except:
+            except Exception:
                 pass
     
     # Convert to sorted list (newest invoice first)
@@ -3183,7 +3195,7 @@ async def get_retailer_credit_summary(retailer_id: str, current_user: dict = Dep
                                      'SEP': '09', 'OCT': '10', 'NOV': '11', 'DEC': '12'}
                         month = month_map.get(month_str, '01')
                         invoice_groups[invoice_num]["invoice_date"] = f"{year}-{month}-{day}"
-            except:
+            except Exception:
                 pass
     
     # Convert to sorted list (newest invoice first)
@@ -4743,7 +4755,7 @@ async def get_retailer_invoices(
             try:
                 import ast
                 dispatch_ids = ast.literal_eval(dispatch_ids)
-            except:
+            except Exception:
                 dispatch_ids = []
         
         if not dispatch_ids or not isinstance(dispatch_ids, list) or len(dispatch_ids) == 0:
@@ -4755,7 +4767,7 @@ async def get_retailer_invoices(
                 {"id": {"$in": dispatch_ids}},
                 {"_id": 0, "dispatch_date": 1, "retailer_id": 1}
             ).to_list(100)
-        except:
+        except Exception:
             continue
         
         if not dispatches:
@@ -5743,7 +5755,7 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
     new_invoice_date_str = input.get("invoice_date") or original_invoice_date
     try:
         new_invoice_date = datetime.fromisoformat(new_invoice_date_str[:10])
-    except:
+    except Exception:
         new_invoice_date = datetime.fromisoformat(original_invoice_date)
     
     # Get dispatches for the invoice
@@ -6229,7 +6241,7 @@ async def fix_invoice_statuses(current_user: dict = Depends(get_current_user)):
             try:
                 import ast
                 dispatch_ids = ast.literal_eval(dispatch_ids)
-            except:
+            except Exception:
                 dispatch_ids = []
         
         # Calculate rejection-adjusted net_payable if we have dispatch info
@@ -6357,7 +6369,7 @@ async def recalculate_invoice_totals(invoice_id: str, current_user: dict = Depen
         try:
             import ast
             dispatch_ids = ast.literal_eval(dispatch_ids)
-        except:
+        except Exception:
             dispatch_ids = []
     
     total_rejection_value = 0
@@ -11533,7 +11545,7 @@ async def execute_narang_cleanup(current_user: dict = Depends(get_current_user))
         cn_num_str = last_cn.get("credit_note_number", "CN-NAR-0000")
         try:
             current_cn_num = int(cn_num_str.split("-")[-1])
-        except:
+        except Exception:
             current_cn_num = 85
     else:
         current_cn_num = 0

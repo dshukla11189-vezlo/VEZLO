@@ -726,10 +726,10 @@ export default function FieldTeamDashboard() {
     setLoadingTodayRejections(true);
     try {
       const today = getISTDate();
-      // Fetch rejections for all assigned retailers for today
-      // Note: assignedRetailers is an array of objects with retailer_id property
+      // Fetch rejections RECORDED today (not by rejection_date which is the invoice date)
+      // Using recorded_date parameter to filter by created_at field
       const rejectionPromises = assignedRetailers.map(retailer => 
-        api.get(`/api/retailer-rejections?retailer_id=${retailer.retailer_id}&start_date=${today}&end_date=${today}`)
+        api.get(`/api/retailer-rejections?retailer_id=${retailer.retailer_id}&recorded_date=${today}`)
       );
       const results = await Promise.all(rejectionPromises);
       const allTodayRejections = results.flatMap(r => r.data || []);

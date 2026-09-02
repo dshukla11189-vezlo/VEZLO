@@ -1,5 +1,32 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - CRITICAL BUG FIX: Today's Rejections Not Showing ✅
+
+**Issue Reported:**
+Field Team member (Dev Patole) recorded 9 rejections for retailer (Chandradeep) on 02 Sept 2026, but "Today's Rejections" modal showed "No rejections recorded today".
+
+**Root Cause Analysis:**
+- The system was filtering by `rejection_date` (the INVOICE/DISPATCH date, e.g., 30 Aug)
+- Instead of `created_at` (when the rejection was RECORDED, e.g., 02 Sept)
+- So rejections recorded today for older invoices were being excluded
+
+**Fix Applied:**
+
+1. **Backend** (`/app/backend/routes/retailer_portal.py`):
+   - Added new `recorded_date` query parameter to GET /api/retailer-rejections
+   - This filters by `created_at` field (when rejection was recorded), not `rejection_date`
+   - Updated DELETE endpoint to check `created_at` for the "today only" rule
+
+2. **Frontend** (`/app/frontend/src/pages/field_team/Dashboard.js`):
+   - Changed API call from `?start_date=today&end_date=today` to `?recorded_date=today`
+
+**Testing:**
+- Backend: 4/4 pytest tests pass
+- Frontend: All 16 API requests correctly use `recorded_date` parameter
+- End-to-end: Rejections with old invoice dates but recorded today now appear in modal
+
+**⚠️ REDEPLOY REQUIRED** - This fix needs to be deployed to Production.
+
 ### September 2, 2026 - Field Team Rejection Deletion Bug Fix ✅
 
 **Issue Reported:**

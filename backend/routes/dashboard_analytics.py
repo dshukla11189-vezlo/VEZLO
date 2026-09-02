@@ -993,7 +993,7 @@ async def get_pnl_report(
     try:
         from_date_obj = datetime.strptime(from_date, "%Y-%m-%d")
         extended_from_date = (from_date_obj - timedelta(days=30)).strftime("%Y-%m-%d")
-    except:
+    except Exception:
         extended_from_date = from_date
     daily_cogs_map = await get_daily_cogs_map(db, extended_from_date, to_date)
     
@@ -4142,7 +4142,7 @@ async def recalculate_wastage_from_procurement(
             if unit in ["Bunch", "Packet", "Piece"] and unit_size:
                 try:
                     qty_kg = (qty * float(unit_size)) / 1000
-                except:
+                except Exception:
                     pass
             
             if product_id not in procurement_by_product:

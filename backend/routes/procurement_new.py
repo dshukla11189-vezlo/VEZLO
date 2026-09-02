@@ -433,7 +433,7 @@ async def update_procurement(procurement_id: str, input: dict, current_user: dic
                 if unit.lower() in ["bunch", "packet", "piece", "box", "crate", "dozen", "pack"] and unit_size:
                     try:
                         qty_kg = (qty * float(unit_size)) / 1000
-                    except:
+                    except Exception:
                         pass
                 total_value = float(item.get("total", 0) or 0)
                 old_product_map[product_id] = {"qty_kg": qty_kg, "total_value": total_value}
@@ -450,7 +450,7 @@ async def update_procurement(procurement_id: str, input: dict, current_user: dic
                 if unit.lower() in ["bunch", "packet", "piece", "box", "crate", "dozen", "pack"] and unit_size:
                     try:
                         qty_kg = (qty * float(unit_size)) / 1000
-                    except:
+                    except Exception:
                         pass
                 total_value = float(item.get("total", 0) or 0)
                 new_product_map[product_id] = {"qty_kg": qty_kg, "total_value": total_value}

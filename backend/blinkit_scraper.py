@@ -77,7 +77,7 @@ class BlinkitScraper:
                 if await location_btn.count() > 0:
                     await location_btn.click()
                     await self.page.wait_for_timeout(2000)
-            except:
+            except Exception:
                 pass
             
             # Try entering pincode in any visible input
@@ -88,7 +88,7 @@ class BlinkitScraper:
                     await self.page.wait_for_timeout(1500)
                     await self.page.keyboard.press('Enter')
                     await self.page.wait_for_timeout(2000)
-            except:
+            except Exception:
                 pass
                 
             logger.info(f"Location setup completed for pincode: {self.pincode}")
@@ -111,7 +111,7 @@ class BlinkitScraper:
             # Wait for products to load
             try:
                 await self.page.wait_for_selector('[class*="Product"], [class*="product"], div[role="listitem"]', timeout=10000)
-            except:
+            except Exception:
                 logger.warning(f"No product elements found for: {product_name}")
             
             # Extract prices from page
@@ -248,7 +248,7 @@ class BlinkitScraper:
             if self.browser:
                 await self.browser.close()
             logger.info("Browser closed")
-        except:
+        except Exception:
             pass
 
 

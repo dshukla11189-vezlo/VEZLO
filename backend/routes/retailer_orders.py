@@ -241,7 +241,7 @@ async def generate_invoice(input: InvoiceCreate, current_user: dict = Depends(ge
     if last_invoice:
         try:
             next_number = int(last_invoice["invoice_number"].split("-")[1]) + 1
-        except:
+        except Exception:
             next_number = 1001
     
     invoice_dict = input.model_dump()

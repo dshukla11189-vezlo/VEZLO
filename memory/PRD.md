@@ -1,5 +1,28 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Product Image Loading Improvements ✅
+
+**Issues Identified from Production Testing:**
+1. Some flower images loading inconsistently on production
+2. 12 products still had old `/uploads/` URLs in database (not migrated)
+
+**Fixes Applied:**
+
+1. **LazyImage Component Enhancements** (`/app/frontend/src/pages/retailer/Dashboard.js`):
+   - Added retry logic with exponential backoff (up to 2 retries: 500ms, 1000ms)
+   - Increased viewport preload margin from 100px to 200px for earlier loading
+   - Cache-busting query param added on retry to bypass browser cache
+
+2. **Database URL Migration (Preview)**:
+   - Ran `/api/products/fix-image-urls` - fixed 12 additional products with old URLs
+
+**Production Action Required:**
+Run the migration endpoint on production to fix any remaining old URLs:
+```
+POST https://harvest-hub-384.emergent.host/api/products/fix-image-urls
+Authorization: Bearer <admin_token>
+```
+
 ### September 2, 2026 - Product Image Loading Fix ✅
 
 **Root Cause Identified:**

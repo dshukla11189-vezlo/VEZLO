@@ -1,0 +1,23 @@
+{
+  "summary": "Verified route plan bug fix for 2026-09-03 (future date with pending indents using 'quantity' field). API returns 5 retailers across 3 zones (Pune East 1: 2, Pune East 2: 1, Pune South: 2), total qty=158. Sept 2 regression (18 retailers/968 qty) still passes. 7/7 pytest tests passed. Used regenerate=true to bypass any stale saved plan.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_route_plan_sep3.py",
+    "/app/test_reports/pytest/route_plan_sep3.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "route_plan.py line 151-153: fallback chain float(item.get('indent_qty', 0) or item.get('quantity', 0) or 0) works, but items where indent_qty is explicitly 0 correctly fall through to 'quantity' due to 'or' short-circuit. Good.",
+    "GET /api/route-plan still returns stale saved plans without auto-refresh; the newly-added regenerate=true param is the right escape hatch but consumers must know to pass it. Consider auto-invalidating saved plans when indents change or exposing regenerate in the UI.",
+    "Both dispatch and indent item aggregations duplicate the same 'indent_qty/supplied_qty/quantity' fallback logic - extract into a helper for DRY."
+  ],
+  "updated_files": ["/app/backend/tests/test_route_plan_sep3.py"],
+  "success_rate": {"backend": "100%", "frontend": "N/A"},
+  "test_credentials": "admin@freshflow.com / admin123 (login uses 'identifier' field)",
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Route plan fix verified for both future (Sept 3, 'quantity' field) and past (Sept 2, 'indent_qty' field) dates. Always pass regenerate=true when testing to avoid stale db.route_plans docs. Login endpoint expects 'identifier' not 'email'.",
+  "rca of the issue": "Root cause: Future/pending retailer_indents documents store item qty under 'quantity' field while dispatched indents store it under 'indent_qty'. The aggregation in generate_route_plan_from_indents was summing only 'indent_qty', so all future indents summed to 0 and were filtered out by the 'if total_qty <= 0: continue' guard, producing 'No route plan data'. Fix: fallback to 'quantity' via float(item.get('indent_qty', 0) or item.get('quantity', 0) or 0). Verified fix returns correct 5-retailer/158-qty plan for 2026-09-03."
+}

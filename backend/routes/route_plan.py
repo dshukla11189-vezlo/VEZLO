@@ -135,7 +135,7 @@ async def generate_route_plan_from_indents(date: str) -> dict:
     for dispatch in dispatches:
         retailer_id = dispatch["retailer_id"]
         total_qty = sum(
-            float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or 0)
+            float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or item.get("quantity", 0) or 0)
             for item in dispatch.get("items", [])
         )
         dispatch_qty_map[retailer_id] = total_qty
@@ -147,8 +147,9 @@ async def generate_route_plan_from_indents(date: str) -> dict:
     for indent in indents:
         retailer_id = indent["retailer_id"]
         all_retailer_ids.add(retailer_id)
+        # Check for indent_qty (dispatched indents) or quantity (pending indents)
         total_qty = sum(
-            float(item.get("indent_qty", 0) or 0)
+            float(item.get("indent_qty", 0) or item.get("quantity", 0) or 0)
             for item in indent.get("items", [])
         )
         # Use dispatch qty if indent qty is 0
@@ -165,7 +166,7 @@ async def generate_route_plan_from_indents(date: str) -> dict:
         if retailer_id not in retailer_data_map:
             all_retailer_ids.add(retailer_id)
             total_qty = sum(
-                float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or 0)
+                float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or item.get("quantity", 0) or 0)
                 for item in dispatch.get("items", [])
             )
             retailer_data_map[retailer_id] = {

@@ -1,5 +1,40 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Rejection Deletion with Credit Note Protection ✅
+
+**Business Rules Implemented:**
+
+**For Field Team (Staff):**
+1. Can delete ONLY current date's rejections
+2. Cannot delete if the corresponding Credit Note (CN) has been adjusted against any invoice
+3. If CN is adjusted → Error: "Please contact Admin"
+4. Cannot delete historical rejections → Error with date restriction
+5. When deletion is successful, corresponding CN is also deleted automatically
+
+**For Admin:**
+1. Can delete rejections of ANY date (including historical)
+2. Cannot delete if CN is adjusted against invoice(s)
+3. If CN is adjusted → Error shows specific invoice number(s) that need to be modified first
+4. When deletion is successful, corresponding CN is also deleted automatically
+
+**Backend Changes:**
+- `DELETE /api/retailer-rejections/{rejection_id}` (`/app/backend/routes/retailer_portal.py`)
+  - Added IST date comparison for field team date restriction
+  - Added CN adjustment check via `adjusted_amount` and `adjusted_against_invoices`
+  - Role-specific error messages (staff vs admin)
+  - Automatic deletion of linked credit note when rejection is deleted
+
+**Frontend Changes:**
+- **Field Team Dashboard** (`/app/frontend/src/pages/field_team/Dashboard.js`):
+  - Added "Today's Rejections" button in header
+  - New modal showing all today's rejections with delete buttons
+  - Each rejection shows: retailer, product, quantity, value, CN number, timestamp
+  - Delete button with confirmation and loading state
+  - Error toast shows backend error message (CN adjusted, date restriction, etc.)
+
+- **Admin RetailerOrders** (`/app/frontend/src/pages/admin/RetailerOrders.js`):
+  - Updated delete handler to show proper error messages from backend
+
 ### September 2, 2026 - Product Image Loading Improvements ✅
 
 **Issues Identified from Production Testing:**

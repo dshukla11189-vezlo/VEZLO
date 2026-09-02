@@ -19,6 +19,7 @@ import os
 import random
 import string
 import math
+import pytz
 from collections import defaultdict
 
 from dependencies import (
@@ -1828,35 +1829,63 @@ async def sync_all_invoice_rejections(
 
 @router.delete("/retailer-rejections/{rejection_id}")
 async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    Delete a rejection with the following rules:
+    - Field team (staff): Can only delete current day's rejections if CN is not adjusted
+    - Admin: Can delete any date's rejections if CN is not adjusted
+    - If CN is adjusted, deletion is blocked with appropriate error message
+    - Deleting rejection also deletes the corresponding CN
+    """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Only admin/staff can delete rejections")
     
-    # Get the rejection first to know which invoice to re-sync
+    # Get the rejection first
     rejection = await db.retailer_rejections.find_one({"id": rejection_id}, {"_id": 0})
     if not rejection:
         raise HTTPException(status_code=404, detail="Rejection not found")
     
-    # Find and delete any credit note linked to this rejection
-    credit_note = await db.retailer_credit_notes.find_one({"rejection_id": rejection_id}, {"_id": 0})
-    credit_note_deleted = False
-    if credit_note:
-        # Check if credit note has been adjusted (used against invoices)
-        if credit_note.get("adjusted_amount", 0) > 0:
-            # Credit note has been partially/fully adjusted - we can't delete it
-            # Instead, mark it as void or reduce its amount
-            await db.retailer_credit_notes.update_one(
-                {"id": credit_note["id"]},
-                {"$set": {
-                    "status": "voided",
-                    "voided_reason": f"Source rejection {rejection_id} was deleted",
-                    "amount": 0,
-                    "pending_amount": 0
-                }}
+    # Get today's date in IST
+    ist_tz = pytz.timezone('Asia/Kolkata')
+    today_ist = datetime.now(ist_tz).strftime('%Y-%m-%d')
+    rejection_date = (rejection.get("rejection_date") or "")[:10]
+    
+    # Field team (staff) can only delete current day's rejections
+    if current_user["role"] == "staff":
+        if rejection_date != today_ist:
+            raise HTTPException(
+                status_code=403, 
+                detail="You can only delete today's rejections. For historical rejections, please contact Admin."
             )
-        else:
-            # Credit note hasn't been used - safe to delete
-            await db.retailer_credit_notes.delete_one({"id": credit_note["id"]})
-            credit_note_deleted = True
+    
+    # Find the credit note linked to this rejection
+    credit_note = await db.retailer_credit_notes.find_one({"rejection_id": rejection_id}, {"_id": 0})
+    
+    if credit_note:
+        adjusted_amount = credit_note.get("adjusted_amount", 0)
+        adjusted_invoices = credit_note.get("adjusted_against_invoices", [])
+        
+        # Check if CN has been adjusted against any invoice
+        if adjusted_amount > 0 or len(adjusted_invoices) > 0:
+            # Get invoice numbers for error message
+            invoice_numbers = [adj.get("invoice_number", adj.get("invoice_id", "Unknown")) for adj in adjusted_invoices]
+            invoice_list = ", ".join(invoice_numbers) if invoice_numbers else "unknown invoice(s)"
+            
+            if current_user["role"] == "staff":
+                # Field team gets a simple message
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot delete this rejection. The corresponding Credit Note ({credit_note.get('credit_note_number')}) has been adjusted. Please contact Admin."
+                )
+            else:
+                # Admin gets detailed message with invoice numbers
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot delete this rejection. Credit Note {credit_note.get('credit_note_number')} is adjusted against invoice(s): {invoice_list}. Please delete or modify the invoice(s) first."
+                )
+        
+        # CN is not adjusted - safe to delete
+        await db.retailer_credit_notes.delete_one({"id": credit_note["id"]})
+        logger.info(f"Deleted credit note {credit_note.get('credit_note_number')} linked to rejection {rejection_id}")
     
     # Delete the rejection
     result = await db.retailer_rejections.delete_one({"id": rejection_id})
@@ -1864,22 +1893,20 @@ async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depe
         raise HTTPException(status_code=404, detail="Rejection not found")
     
     # Re-sync the invoice for this rejection's date/retailer (ONLY for non-100% upfront retailers)
-    rej_date = rejection.get("rejection_date", "")[:10]
     retailer_id = rejection.get("retailer_id")
-    if rej_date and retailer_id:
+    if rejection_date and retailer_id:
         retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0})
         is_100_upfront = retailer and retailer.get("upfront_collection_percentage") == 100
         if not is_100_upfront:
-            await sync_invoice_rejection_amount(retailer_id, rej_date)
+            await sync_invoice_rejection_amount(retailer_id, rejection_date)
     
     message = "Rejection deleted successfully"
     if credit_note:
-        if credit_note_deleted:
-            message += f". Credit note {credit_note.get('credit_note_number')} also deleted."
-        else:
-            message += f". Credit note {credit_note.get('credit_note_number')} voided (was partially adjusted)."
+        message += f". Credit note {credit_note.get('credit_note_number')} also deleted."
     
-    return {"message": message, "credit_note_deleted": credit_note_deleted}
+    logger.info(f"Rejection {rejection_id} deleted by {current_user['email']} (role: {current_user['role']})")
+    
+    return {"message": message, "credit_note_deleted": bool(credit_note)}
 
 
 @router.get("/retailer-rejections/daily-summary")

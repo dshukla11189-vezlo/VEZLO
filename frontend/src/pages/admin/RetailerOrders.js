@@ -8485,14 +8485,15 @@ export default function RetailerOrders() {
   };
 
   const handleDeleteRejection = async (rejectionId) => {
-    if (!window.confirm('Are you sure you want to delete this rejection? Any linked credit note will also be deleted/voided.')) return;
+    if (!window.confirm('Are you sure you want to delete this rejection? Any linked credit note will also be deleted.')) return;
     try {
       const response = await api.delete(`/api/retailer-rejections/${rejectionId}`);
       toast.success(response.data.message || 'Rejection deleted');
       loadRejections();
       loadCreditNotes(); // Refresh credit notes too since one may have been deleted
     } catch (error) {
-      toast.error('Failed to delete rejection');
+      const errorMessage = error.response?.data?.detail || 'Failed to delete rejection';
+      toast.error(errorMessage);
     }
   };
 

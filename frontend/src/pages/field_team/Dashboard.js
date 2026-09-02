@@ -108,6 +108,12 @@ export default function FieldTeamDashboard() {
   const [retailerRejectionsForRejection, setRetailerRejectionsForRejection] = useState([]);
   const [rejectionHistoryMap, setRejectionHistoryMap] = useState({}); // For detailed rejection history
   
+  // Today's Rejections Modal - for viewing and deleting today's rejections
+  const [showTodayRejectionsModal, setShowTodayRejectionsModal] = useState(false);
+  const [todayRejections, setTodayRejections] = useState([]);
+  const [loadingTodayRejections, setLoadingTodayRejections] = useState(false);
+  const [deletingRejectionId, setDeletingRejectionId] = useState(null);
+  
   // Helper function to get IST date string
   const getLocalDateString = (date = new Date()) => {
     return new Intl.DateTimeFormat('en-CA', {
@@ -240,6 +246,13 @@ export default function FieldTeamDashboard() {
     };
     fetchAssignedRetailersDetails();
   }, []);
+
+  // Load today's rejections when modal opens
+  useEffect(() => {
+    if (showTodayRejectionsModal && assignedRetailers.length > 0) {
+      loadTodayRejections();
+    }
+  }, [showTodayRejectionsModal, assignedRetailers]);
 
   // Initial data fetch
   useEffect(() => {
@@ -708,6 +721,50 @@ export default function FieldTeamDashboard() {
 
   // ========== REJECTION RECORDING FUNCTIONS ==========
   
+  // Load today's rejections for the modal
+  const loadTodayRejections = async () => {
+    setLoadingTodayRejections(true);
+    try {
+      const today = getISTDate();
+      // Fetch rejections for all assigned retailers for today
+      const rejectionPromises = assignedRetailers.map(rid => 
+        api.get(`/api/retailer-rejections?retailer_id=${rid}&start_date=${today}&end_date=${today}`)
+      );
+      const results = await Promise.all(rejectionPromises);
+      const allTodayRejections = results.flatMap(r => r.data || []);
+      
+      // Sort by created_at descending (newest first)
+      allTodayRejections.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+      
+      setTodayRejections(allTodayRejections);
+    } catch (error) {
+      console.error('Error loading today rejections:', error);
+      toast.error('Failed to load today\'s rejections');
+    } finally {
+      setLoadingTodayRejections(false);
+    }
+  };
+  
+  // Delete a rejection (only today's)
+  const handleDeleteRejection = async (rejectionId) => {
+    if (!window.confirm('Are you sure you want to delete this rejection? The linked Credit Note will also be deleted.')) return;
+    
+    setDeletingRejectionId(rejectionId);
+    try {
+      const response = await api.delete(`/api/retailer-rejections/${rejectionId}`);
+      toast.success(response.data.message || 'Rejection deleted successfully');
+      // Refresh today's rejections
+      loadTodayRejections();
+      // Also refresh all rejections for the charts
+      refreshData();
+    } catch (error) {
+      const errorMessage = error.response?.data?.detail || 'Failed to delete rejection';
+      toast.error(errorMessage);
+    } finally {
+      setDeletingRejectionId(null);
+    }
+  };
+  
   // Reset rejection wizard
   const resetRecordRejectionWizard = () => {
     setRecordRejectionStep(1);
@@ -1149,6 +1206,16 @@ export default function FieldTeamDashboard() {
               </h1>
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-red-300 text-red-700 hover:bg-red-50"
+                onClick={() => setShowTodayRejectionsModal(true)}
+                data-testid="view-today-rejections-btn"
+              >
+                <Eye className="w-4 h-4 mr-1" />
+                Today's Rejections
+              </Button>
               <Button
                 size="sm"
                 className="bg-red-600 hover:bg-red-700 text-white"
@@ -1819,6 +1886,91 @@ export default function FieldTeamDashboard() {
                     </tfoot>
                   </table>
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TODAY'S REJECTIONS MODAL ==================== */}
+        {showTodayRejectionsModal && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between p-4 border-b">
+                <div>
+                  <h3 className="text-lg font-semibold flex items-center gap-2">
+                    <AlertTriangle className="w-5 h-5 text-red-600" />
+                    Today's Rejections ({getISTDate()})
+                  </h3>
+                  <p className="text-xs text-gray-500">You can delete only today's rejections if the Credit Note is not adjusted</p>
+                </div>
+                <button onClick={() => setShowTodayRejectionsModal(false)} className="p-1 hover:bg-gray-100 rounded">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto flex-1">
+                {loadingTodayRejections ? (
+                  <div className="flex items-center justify-center py-8">
+                    <RefreshCw className="w-6 h-6 animate-spin text-gray-400" />
+                  </div>
+                ) : todayRejections.length === 0 ? (
+                  <p className="text-center text-gray-500 py-8">No rejections recorded today</p>
+                ) : (
+                  <div className="space-y-3">
+                    {todayRejections.map(rejection => {
+                      const retailer = assignedRetailersDetails.find(r => r.id === rejection.retailer_id);
+                      return (
+                        <div key={rejection.id} className="border rounded-lg p-3 hover:bg-gray-50">
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1">
+                              <div className="font-medium text-sm">
+                                {retailer?.company_name || retailer?.name || 'Unknown Retailer'}
+                              </div>
+                              <div className="text-xs text-gray-600 mt-1">
+                                <span className="font-medium">{rejection.product_name}</span>
+                                {rejection.variant_name && <span className="text-gray-400"> ({rejection.variant_name})</span>}
+                              </div>
+                              <div className="flex items-center gap-4 mt-2 text-xs">
+                                <span className="text-red-600 font-semibold">
+                                  {rejection.rejected_quantity} {rejection.unit || 'kg'} rejected
+                                </span>
+                                <span className="text-gray-500">
+                                  ₹{(rejection.value || 0).toLocaleString()}
+                                </span>
+                                {rejection.credit_note_number && (
+                                  <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-[10px]">
+                                    CN: {rejection.credit_note_number}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-gray-400 mt-1">
+                                Recorded at: {new Date(rejection.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                              onClick={() => handleDeleteRejection(rejection.id)}
+                              disabled={deletingRejectionId === rejection.id}
+                            >
+                              {deletingRejectionId === rejection.id ? (
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-4 h-4" />
+                              )}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="p-3 border-t bg-gray-50 flex-shrink-0">
+                <div className="text-xs text-gray-500">
+                  Total: <span className="font-semibold text-red-600">{todayRejections.length}</span> rejection(s) | 
+                  Value: <span className="font-semibold">₹{todayRejections.reduce((sum, r) => sum + (r.value || 0), 0).toLocaleString()}</span>
+                </div>
               </div>
             </div>
           </div>

@@ -22,7 +22,7 @@ from routes.combo_utils import (
     KNOWN_COMBO_PRODUCTS,
 )
 
-BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://harvest-hub-384.preview.emergentagent.com').rstrip('/')
+BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://produce-hub-122.preview.emergentagent.com').rstrip('/')
 
 ADMIN_EMAIL = "admin@freshflow.com"
 ADMIN_PASSWORD = "admin123"

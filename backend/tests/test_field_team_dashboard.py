@@ -3,7 +3,7 @@ import os
 import pytest
 import requests
 
-BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://harvest-hub-384.preview.emergentagent.com').rstrip('/')
+BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://produce-hub-122.preview.emergentagent.com').rstrip('/')
 
 FIELD_TEAM_EMAIL = "adb@gmail.com"
 FIELD_TEAM_PASSWORD = "fieldteam123"

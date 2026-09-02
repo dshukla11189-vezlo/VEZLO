@@ -3,7 +3,7 @@
 ## Admin Portal
 - **Email**: admin@freshflow.com
 - **Password**: admin123
-- **URL**: https://harvest-hub-384.preview.emergentagent.com
+- **URL**: https://produce-hub-122.preview.emergentagent.com
 
 ## Retailer Portal Test Accounts
 | Shop Name | Email | Password | Status |
@@ -27,12 +27,14 @@
 - **Role**: Staff
 
 ## Field Team Accounts
-| Name | Email | Password | Assigned Retailers |
-|------|-------|----------|-------------------|
-| Ayaz Md Rafik Shaikh | ayaz.shaikh2025@gmail.com | fieldteam123 | 16 retailers including Tamanna Mart, Anjali Supermarket |
+| Name | Email | Password | Role |
+|------|-------|----------|------|
+| Ayaz Md Rafik Shaikh | ayaz.shaikh2025@gmail.com | fieldteam123 | field_team |
+| Gaurav Kangiri | gauravkangiri@gmail.com | fieldteam123 | field_team |
+| Dev Vishal Patole | patoledev4@gmail.com | fieldteam123 | field_team |
 
 ## Retailer Portal
-- **URL**: https://harvest-hub-384.preview.emergentagent.com/login
+- **URL**: https://produce-hub-122.preview.emergentagent.com/login
 - **Standard Password**: retailer123
 
 ### Primary Test Retailers:
@@ -51,6 +53,7 @@
 | Narang Super Mart | Narangsupermart@gmail.com |
 
 ## Notes
+- **September 2, 2026**: Fixed Field Team passwords to 'fieldteam123' for all 3 field team users
 - **August 10, 2026**: Reset Field Team passwords to 'fieldteam123' for all 3 field team users
 - **August 3, 2026**: Fixed Field Team backend queries to use `assigned_to` array instead of Staff model
 - **August 1, 2026**: Field Team Dashboard implemented. Ayaz has 1 retailer assigned (Tamanna Mart)

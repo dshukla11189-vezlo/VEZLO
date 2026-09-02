@@ -9442,13 +9442,13 @@ async def gmail_oauth_debug_headers(request: Request):
     if "emergent.host" in actual_host:
         redirect_uri = "https://harvest-hub-384.emergent.host/api/oauth/gmail/callback"
     elif "preview.emergentagent.com" in actual_host:
-        redirect_uri = "https://harvest-hub-384.preview.emergentagent.com/api/oauth/gmail/callback"
+        redirect_uri = "https://produce-hub-122.preview.emergentagent.com/api/oauth/gmail/callback"
     else:
         # Fallback: try to detect from referer or origin
         if "emergent.host" in referer or "emergent.host" in origin:
             redirect_uri = "https://harvest-hub-384.emergent.host/api/oauth/gmail/callback"
         else:
-            redirect_uri = "https://harvest-hub-384.preview.emergentagent.com/api/oauth/gmail/callback"
+            redirect_uri = "https://produce-hub-122.preview.emergentagent.com/api/oauth/gmail/callback"
     
     return {
         "headers_received": {
@@ -9508,13 +9508,13 @@ async def gmail_oauth_login(request: Request, current_user: dict = Depends(get_c
     if "emergent.host" in actual_host:
         redirect_uri = "https://harvest-hub-384.emergent.host/api/oauth/gmail/callback"
     elif "preview.emergentagent.com" in actual_host:
-        redirect_uri = "https://harvest-hub-384.preview.emergentagent.com/api/oauth/gmail/callback"
+        redirect_uri = "https://produce-hub-122.preview.emergentagent.com/api/oauth/gmail/callback"
     else:
         # Fallback: try to detect from referer or origin
         if "emergent.host" in referer or "emergent.host" in origin:
             redirect_uri = "https://harvest-hub-384.emergent.host/api/oauth/gmail/callback"
         else:
-            redirect_uri = "https://harvest-hub-384.preview.emergentagent.com/api/oauth/gmail/callback"
+            redirect_uri = "https://produce-hub-122.preview.emergentagent.com/api/oauth/gmail/callback"
     
     logger.info(f"  Selected redirect_uri: {redirect_uri}")
     

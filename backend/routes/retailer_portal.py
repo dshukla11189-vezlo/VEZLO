@@ -1831,13 +1831,13 @@ async def sync_all_invoice_rejections(
 async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depends(get_current_user)):
     """
     Delete a rejection with the following rules:
-    - Field team (staff): Can only delete current day's rejections if CN is not adjusted
+    - Field team (field_team/staff): Can only delete current day's rejections if CN is not adjusted
     - Admin: Can delete any date's rejections if CN is not adjusted
     - If CN is adjusted, deletion is blocked with appropriate error message
     - Deleting rejection also deletes the corresponding CN
     """
-    if current_user["role"] not in ["admin", "staff"]:
-        raise HTTPException(status_code=403, detail="Only admin/staff can delete rejections")
+    if current_user["role"] not in ["admin", "staff", "field_team"]:
+        raise HTTPException(status_code=403, detail="Only admin/field team can delete rejections")
     
     # Get the rejection first
     rejection = await db.retailer_rejections.find_one({"id": rejection_id}, {"_id": 0})
@@ -1849,8 +1849,8 @@ async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depe
     today_ist = datetime.now(ist_tz).strftime('%Y-%m-%d')
     rejection_date = (rejection.get("rejection_date") or "")[:10]
     
-    # Field team (staff) can only delete current day's rejections
-    if current_user["role"] == "staff":
+    # Field team (staff or field_team) can only delete current day's rejections
+    if current_user["role"] in ["staff", "field_team"]:
         if rejection_date != today_ist:
             raise HTTPException(
                 status_code=403, 
@@ -1870,7 +1870,7 @@ async def delete_retailer_rejection(rejection_id: str, current_user: dict = Depe
             invoice_numbers = [adj.get("invoice_number", adj.get("invoice_id", "Unknown")) for adj in adjusted_invoices]
             invoice_list = ", ".join(invoice_numbers) if invoice_numbers else "unknown invoice(s)"
             
-            if current_user["role"] == "staff":
+            if current_user["role"] in ["staff", "field_team"]:
                 # Field team gets a simple message
                 raise HTTPException(
                     status_code=400,

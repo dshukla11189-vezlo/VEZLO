@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import io
 
 class FreshFlowAPITester:
-    def __init__(self, base_url="https://harvest-hub-384.preview.emergentagent.com"):
+    def __init__(self, base_url="https://produce-hub-122.preview.emergentagent.com"):
         self.base_url = base_url
         self.admin_token = None
         self.retailer_token = None

@@ -968,7 +968,8 @@ async def ensure_user_passwords_on_startup():
         default_passwords = {
             "admin": "admin123",
             "retailer": "retailer123",
-            "staff": "staff123"
+            "staff": "staff123",
+            "field_team": "fieldteam123"
         }
         
         # Find all users missing passwords
@@ -1016,6 +1017,14 @@ async def startup_event():
     except Exception as e:
         logger.error(f"MongoDB connection FAILED on startup: {e}")
         # Don't raise - let the app start anyway, it might recover
+    
+    # Initialize Cloud Object Storage
+    try:
+        from object_storage import init_storage
+        init_storage()
+        logger.info("Cloud Object Storage initialized successfully")
+    except Exception as e:
+        logger.warning(f"Cloud Object Storage initialization failed (will retry on first upload): {e}")
     
     try:
         # Create database indexes for performance
@@ -2114,7 +2123,7 @@ async def compute_and_upsert_daily_sales(
     
     try:
         prev_date = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-    except:
+    except (ValueError, TypeError):
         prev_date = None
     
     # Get previous day's closing records for this retailer
@@ -2455,7 +2464,7 @@ async def get_retailer_closing_summary(
         target_date = datetime.strptime(date, "%Y-%m-%d").date()
         prev_date = target_date - timedelta(days=1)
         prev_date_str = prev_date.strftime("%Y-%m-%d")
-    except:
+    except (ValueError, TypeError):
         prev_date_str = None
     
     # Get closing inventory for this date
@@ -3332,7 +3341,7 @@ async def calculate_daily_purchase_requirement(
 
 def parse_variant_weight(variant_name: str) -> float:
     """Parse weight in KG from variant name like '500 gm', '1 kg', '240-260 gm', 'Half Dozen', '250+ gm'"""
-    import re
+    # re is already imported at top of file
     
     if not variant_name:
         return 1.0  # Default to 1 kg if unknown

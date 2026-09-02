@@ -32,7 +32,7 @@
     "frontend": "smoke only - login + Retailer Orders page load OK; no crash"
   },
   "test_credentials": "admin@freshflow.com / admin123 via POST /api/auth/login {identifier, password} — token returned in 'token' field.",
-  "seed_data_creation": "None. Re-used existing Park Way Mart (id=17b601bc-7cd8-4941-b7e2-e6edc860a8c8) which is on the 'Medium' plan (id=edb581a1-...) containing both 'Chilli Light Green' and 'Green chilli '. Closing inventory exists for 2026-06-25, so target_date 2026-06-26 was used. Test deletes the indent before regeneration so it is idempotent and does not pollute other dates.",
+  "seed_data_creation": "None. Re-used existing Park Way Mart (id=produce-hub-122) which is on the 'Medium' plan (id=edb581a1-...) containing both 'Chilli Light Green' and 'Green chilli '. Closing inventory exists for 2026-06-25, so target_date 2026-06-26 was used. Test deletes the indent before regeneration so it is idempotent and does not pollute other dates.",
   "retest_needed": false,
   "main_agent_can_self_test": true,
   "context_for_next_testing_agent": "Test entry-point: pytest /app/backend/tests/test_auto_indent_distinct_products.py -v. Two suites: TestPlanBasedAutoIndentDeduplication hits the real API on Park Way Mart for date 2026-06-26 (closing of 2026-06-25 in DB); TestCompositeKeyDeduplicationLogic is a pure-python re-implementation of the dedup snippet to assert that same-product_id-different-name stays distinct, exact-dup keeps first, and trailing-whitespace names are normalised. If preview DB is reset, re-seed closing inventory for Park Way Mart on 2026-06-25 OR pick another date where closing data exists for any retailer on Medium plan.",

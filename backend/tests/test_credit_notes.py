@@ -18,7 +18,7 @@ from datetime import datetime
 # Get base URL from environment
 BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', '').rstrip('/')
 if not BASE_URL:
-    BASE_URL = "https://harvest-hub-384.preview.emergentagent.com"
+    BASE_URL = "https://produce-hub-122.preview.emergentagent.com"
 
 # Test credentials
 ADMIN_EMAIL = "admin@freshflow.com"

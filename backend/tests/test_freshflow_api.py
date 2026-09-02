@@ -7,7 +7,7 @@ import requests
 import os
 from datetime import datetime
 
-BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://harvest-hub-384.preview.emergentagent.com')
+BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://produce-hub-122.preview.emergentagent.com')
 
 # Test credentials
 ADMIN_EMAIL = "admin@freshflow.com"
@@ -480,7 +480,7 @@ def cleanup_test_data(auth_token):
             for exp in response.json():
                 if exp.get("description", "").startswith("TEST_"):
                     requests.delete(f"{BASE_URL}/api/expenses/variable/{exp['id']}", headers=headers)
-    except:
+    except Exception:
         pass
     
     # Cleanup fixed expenses with TEST_ prefix
@@ -495,7 +495,7 @@ def cleanup_test_data(auth_token):
             for exp in response.json():
                 if exp.get("description", "").startswith("TEST_"):
                     requests.delete(f"{BASE_URL}/api/expenses/fixed/{exp['id']}", headers=headers)
-    except:
+    except Exception:
         pass
     
     print("✓ Test data cleanup completed")

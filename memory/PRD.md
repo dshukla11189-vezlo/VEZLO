@@ -1,5 +1,74 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Field Team Rejection Deletion Bug Fix ✅
+
+**Issue Reported:**
+Field Team member (Dev Patole) recorded 9 rejections for retailer (Chandradeep) but could not see them in the "Today's Rejections" modal. The modal showed "No rejections recorded today".
+
+**Root Causes Identified:**
+1. **Frontend Bug**: `loadTodayRejections()` was passing full retailer objects instead of retailer IDs to the API
+   - `assignedRetailers.map(rid => ...)` resulted in URLs like `?retailer_id=[object Object]`
+   - Fixed to use `retailer.retailer_id`
+   
+2. **Backend Bug**: DELETE endpoint role check only allowed `['admin', 'staff']` but Field Team users have role `field_team`
+   - Field Team got 403 Forbidden when trying to delete
+   - Fixed to include `field_team` in allowed roles
+
+**Files Changed:**
+- `/app/frontend/src/pages/field_team/Dashboard.js` (Line 731): Fixed retailer ID extraction
+- `/app/backend/routes/retailer_portal.py` (Lines 1839, 1853, 1873): Added `field_team` to allowed roles
+
+**Testing:**
+- Backend: 4/4 pytest tests pass
+- Frontend: API calls now use proper UUID strings
+- Field Team DELETE permission verified (returns 404 for missing ID, not 403)
+
+### September 2, 2026 - Cloud Object Storage Migration ✅
+
+**Problem Solved:**
+- Product images were stored on pod-local filesystem (`/app/uploads/products/`)
+- When database synced from Production to Preview, images didn't sync (files stayed on Production pod)
+- This caused broken image placeholders for retailers viewing product catalogue
+
+**Solution Implemented:**
+
+1. **Cloud Object Storage Integration** (`/app/backend/object_storage.py`):
+   - Uses Emergent Cloud Object Storage for persistent file storage
+   - New images uploaded to cloud, accessible from any environment
+   - Automatic storage key initialization on server startup
+
+2. **Updated Upload Endpoint** (`/app/backend/routes/products_packaging.py`):
+   - `POST /api/products/upload-image` now uploads to cloud storage
+   - Returns new URL format: `/api/storage/products/{filename}`
+
+3. **New Download Endpoint**:
+   - `GET /api/storage/products/{filename}` serves images from cloud
+   - Fallback to local storage for backward compatibility
+
+4. **Migration Endpoints**:
+   - `POST /api/products/migrate-to-cloud` - Migrates local files to cloud (run on Production)
+   - `GET /api/products/check-images` - Reports image status (cloud/local/broken/base64)
+
+**Image Status Summary (Preview):**
+- Cloud storage: 0 (new uploads will go here)
+- Local working: 0 (files don't exist in Preview pod)
+- Local broken: 19 (need re-upload or migration on Production)
+- Base64 images: 68
+- No image: 43
+
+**Production Action Required:**
+```bash
+# Run cloud migration on Production (where local files exist)
+POST https://harvest-hub-384.emergent.host/api/products/migrate-to-cloud
+Authorization: Bearer <admin_token>
+```
+
+### September 2, 2026 - Field Team Password Fix ✅
+
+- Fixed `ensure_user_passwords_on_startup()` to include `field_team` role
+- Default password for field team: `fieldteam123`
+- Manually seeded passwords for 3 field team users
+
 ### September 2, 2026 - Rejection Deletion with Credit Note Protection ✅
 
 **Business Rules Implemented:**

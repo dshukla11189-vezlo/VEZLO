@@ -36,7 +36,7 @@ class TestLabourManagement:
         for labour_id in self.created_labour_ids:
             try:
                 self.session.delete(f"{BASE_URL}/api/labours/{labour_id}")
-            except:
+            except Exception:
                 pass
     
     def test_list_labours(self):
@@ -186,7 +186,7 @@ class TestLabourAttendance:
         # Cleanup
         try:
             self.admin_session.delete(f"{BASE_URL}/api/labours/{self.test_labour['id']}")
-        except:
+        except Exception:
             pass
     
     def test_get_attendance_for_date(self):

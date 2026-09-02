@@ -6,7 +6,7 @@ import pytest
 import requests
 import os
 
-BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://harvest-hub-384.preview.emergentagent.com').rstrip('/')
+BASE_URL = os.environ.get('REACT_APP_BACKEND_URL', 'https://produce-hub-122.preview.emergentagent.com').rstrip('/')
 
 # Test credentials for retailer
 RETAILER_EMAIL = "bhaveshdewasi803@gmail.com"

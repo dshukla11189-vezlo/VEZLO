@@ -727,8 +727,9 @@ export default function FieldTeamDashboard() {
     try {
       const today = getISTDate();
       // Fetch rejections for all assigned retailers for today
-      const rejectionPromises = assignedRetailers.map(rid => 
-        api.get(`/api/retailer-rejections?retailer_id=${rid}&start_date=${today}&end_date=${today}`)
+      // Note: assignedRetailers is an array of objects with retailer_id property
+      const rejectionPromises = assignedRetailers.map(retailer => 
+        api.get(`/api/retailer-rejections?retailer_id=${retailer.retailer_id}&start_date=${today}&end_date=${today}`)
       );
       const results = await Promise.all(rejectionPromises);
       const allTodayRejections = results.flatMap(r => r.data || []);

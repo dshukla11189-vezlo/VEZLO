@@ -2737,7 +2737,7 @@ async def get_my_credit_notes_summary(current_user: dict = Depends(get_current_u
     
     # Group credit notes by INVOICE (original_invoice_number)
     # This shows all rejections for a particular supply/invoice together
-    from collections import defaultdict
+    # from collections import defaultdict  # already imported at top
     invoice_groups = defaultdict(lambda: {"credit_notes": [], "total_credit": 0, "invoice_date": None})
     
     for cn in credit_notes:
@@ -3170,7 +3170,7 @@ async def get_retailer_credit_summary(retailer_id: str, current_user: dict = Dep
     
     # Group credit notes by INVOICE (original_invoice_number)
     # This shows all rejections for a particular supply/invoice together
-    from collections import defaultdict
+    # from collections import defaultdict  # already imported at top
     invoice_groups = defaultdict(lambda: {"credit_notes": [], "total_credit": 0, "invoice_date": None})
     
     for cn in credit_notes:
@@ -6486,7 +6486,7 @@ async def recalculate_invoice_totals(invoice_id: str, current_user: dict = Depen
     }
 
 @router.post("/retailer-invoices/fix-status")
-async def fix_invoice_statuses(current_user: dict = Depends(get_current_user)):
+async def fix_invoice_statuses_simple(current_user: dict = Depends(get_current_user)):
     """Utility to fix invoice statuses where paid_amount equals net_payable but status is not 'paid'"""
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can run this fix")
@@ -7184,7 +7184,7 @@ async def run_blinkit_scrape_async(pincode: str, products: list):
 
 def run_blinkit_scrape(pincode: str, products: list):
     """Wrapper to run async scrape in background task and save results"""
-    import asyncio
+    # import asyncio  # already imported at top
     from motor.motor_asyncio import AsyncIOMotorClient
     
     loop = asyncio.new_event_loop()
@@ -7325,7 +7325,7 @@ async def save_manual_blinkit_price(
 
 def run_blinkit_scrape_scheduled():
     """Scheduled job to scrape Blinkit prices daily at 6 AM IST"""
-    import asyncio
+    # import asyncio  # already imported at top
     
     async def _run_scheduled_scrape():
         try:
@@ -7696,7 +7696,7 @@ def merge_close_weight_variants(product_weight_totals: dict, max_gap_gm: int = 3
     Returns:
         Merged dict with combined entries
     """
-    from collections import defaultdict
+    # from collections import defaultdict  # already imported at top
     
     # Group entries by product_id to merge weight variants of the SAME product
     product_entries = defaultdict(list)
@@ -8240,7 +8240,7 @@ async def generate_auto_indents_for_tomorrow(buffer_pct: float = 30.0):
 
 def generate_auto_indents_wrapper():
     """Wrapper to run async auto-indent generation from scheduler"""
-    import asyncio
+    # import asyncio  # already imported at top
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:

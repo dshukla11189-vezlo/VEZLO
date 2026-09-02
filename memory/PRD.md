@@ -1,5 +1,39 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Route Plan Feature ✅
+
+**New Feature Implemented:**
+Daily route planning for delivery operations with:
+
+1. **Location**: New tab between "Daily Requirement" and "Indents"
+2. **Date Picker**: Defaults to today, historical data is read-only (except admin)
+3. **Data Source**: Fetched from Indent data (with dispatch fallback)
+4. **Zone Grouping**: Retailers grouped by their zone field (Pune Central, East, South, West, Unassigned)
+5. **Fields Displayed**:
+   - S.No
+   - Retailer Name
+   - Area
+   - Qty
+   - Assigned To (field team member name)
+   - Crate Count (calculated as ceil(qty/30))
+6. **Vehicle Suggestion**: Auto if <9 crates, Tempo if >=9 crates (user can override)
+7. **Drag & Drop**: Reorder retailers within zones or move between zones
+8. **Save & Print**: Save modifications and print route plan
+
+**Files Created:**
+- `/app/backend/routes/route_plan.py` - Backend API
+- `/app/frontend/src/pages/admin/RoutePlan.js` - Frontend component
+- `/app/backend/tests/test_route_plan.py` - Backend tests
+
+**API Endpoints:**
+- `GET /api/route-plan?date=YYYY-MM-DD` - Get/generate route plan
+- `POST /api/route-plan` - Save route plan
+- `GET /api/route-plan/history` - List saved route plans
+
+**Bug Fixed:** Testing agent found and fixed `user is not defined` error in RetailerOrders.js
+
+**Testing:** Backend 100%, Frontend 100%
+
 ### September 2, 2026 - Today's Rejections Modal UI Fixes ✅
 
 **Issues Reported:**

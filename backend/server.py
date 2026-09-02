@@ -64,7 +64,7 @@ import traceback
 import time
 import base64
 
-from models import *
+from models import *  # noqa: F403 - Legacy wildcard import, models used throughout server.py
 from ocr_processor import process_excel_image
 from ocr_indent_processor import extract_indent_from_image, map_sku_to_product, map_uom_to_packaging
 from pdf_generator import generate_invoice_pdf
@@ -89,6 +89,7 @@ from routes.attendance import router as attendance_router
 from routes.migrations import router as migrations_router
 from routes.retail_plans import initialize_default_plans
 from routes.retailer_portal import run_blinkit_scrape_scheduled, generate_auto_indents_wrapper
+from routes.route_plan import router as route_plan_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -794,6 +795,7 @@ app.include_router(field_team_router, prefix="/api")  # Field Team dashboard
 app.include_router(fixed_employees_router)  # Fixed employees for payroll (has /api prefix built-in)
 app.include_router(attendance_router)  # Attendance management (has /api prefix built-in)
 app.include_router(migrations_router, prefix="/api")  # Database migrations for BOM/combo structure
+app.include_router(route_plan_router, prefix="/api")  # Route planning for daily operations
 
 # Root-level health endpoint for Kubernetes health checks (without /api prefix)
 @app.get("/health")

@@ -23,10 +23,11 @@ import {
   Plus, Package, Truck, AlertTriangle, AlertCircle, DollarSign, 
   Edit, Edit2, Trash2, X, ChevronDown, ChevronRight, ChevronLeft, FileText, Download, Check,
   Search, IndianRupee, ShoppingCart, CreditCard, TrendingUp, FileSpreadsheet, Clock, Zap, ClipboardList, Pencil, CheckCircle, Save, Eye, RefreshCw, Tag, Printer, Calendar, Info, ChevronsUpDown, Wrench,
-  UserPlus, UserCheck, Activity, UserX, Users, RotateCcw
+  UserPlus, UserCheck, Activity, UserX, Users, RotateCcw, MapPin
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
+import RoutePlan from './RoutePlan';  // Route Plan Component
 
 // Helper function to get current date in IST (India Standard Time)
 // This ensures consistent date handling regardless of user's system timezone
@@ -9126,6 +9127,7 @@ export default function RetailerOrders() {
 
   const tabs = [
     { id: 'dailyRequirement', label: 'Daily Requirement', icon: ShoppingCart, count: null },
+    { id: 'routePlan', label: 'Route Plan', icon: MapPin, count: null },
     { id: 'indents', label: 'Indents', icon: Package, count: indents.length },
     { id: 'dispatches', label: 'Dispatches', icon: Truck, count: dispatches.length },
     { id: 'invoices', label: 'Invoices', icon: FileText, count: invoices.length },
@@ -11488,6 +11490,15 @@ export default function RetailerOrders() {
                   )}
                 </div>
               )}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* ==================== ROUTE PLAN TAB ==================== */}
+        {activeTab === 'routePlan' && (
+          <Card>
+            <CardContent className="p-4">
+              <RoutePlan userRole={getCurrentUserRole()} />
             </CardContent>
           </Card>
         )}

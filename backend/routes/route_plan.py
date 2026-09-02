@@ -1,0 +1,326 @@
+"""
+Route Plan Routes
+=================
+Handles daily route planning for delivery operations.
+Allows grouping retailers by zone, reordering, and vehicle assignment.
+"""
+from fastapi import APIRouter, HTTPException, Depends
+from datetime import datetime, timezone
+from typing import List, Optional
+from pydantic import BaseModel
+import uuid
+import math
+
+from dependencies import db, get_current_user, logger
+
+router = APIRouter(tags=["route-plan"])
+
+
+# ============================================================================
+# MODELS
+# ============================================================================
+class RetailerInRoute(BaseModel):
+    retailer_id: str
+    retailer_name: str
+    area: str
+    qty: float
+    crate_count: int
+    assigned_to: Optional[str] = None
+    assigned_to_name: Optional[str] = None
+    order: int
+
+
+class ZoneData(BaseModel):
+    zone_name: str
+    vehicle_type: str  # "Auto" or "Tempo"
+    total_qty: float
+    total_crates: int
+    retailers: List[RetailerInRoute]
+
+
+class RoutePlanSave(BaseModel):
+    date: str
+    zones: List[ZoneData]
+
+
+# ============================================================================
+# HELPERS
+# ============================================================================
+def calculate_crate_count(qty: float) -> int:
+    """Calculate number of crates needed. 1 crate = 30 qty units."""
+    if qty <= 0:
+        return 0
+    return math.ceil(qty / 30)
+
+
+def suggest_vehicle(total_crates: int) -> str:
+    """Suggest vehicle type based on crate count. < 9 = Auto, >= 9 = Tempo"""
+    return "Auto" if total_crates < 9 else "Tempo"
+
+
+async def get_field_team_name(user_id: str) -> str:
+    """Get field team member's name from user ID."""
+    if not user_id:
+        return "Unassigned"
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "name": 1})
+    return user.get("name", "Unknown") if user else "Unknown"
+
+
+# ============================================================================
+# ROUTES
+# ============================================================================
+@router.get("/route-plan")
+async def get_route_plan(
+    date: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get route plan for a specific date.
+    If saved plan exists, return it. Otherwise, generate from indent data.
+    
+    Args:
+        date: Date in YYYY-MM-DD format
+    
+    Returns:
+        Route plan with zones, retailers, vehicle assignments
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can access route plan")
+    
+    # Check if saved plan exists
+    saved_plan = await db.route_plans.find_one(
+        {"date": date},
+        {"_id": 0}
+    )
+    
+    if saved_plan:
+        # Return saved plan with field team names populated
+        for zone in saved_plan.get("zones", []):
+            for retailer in zone.get("retailers", []):
+                if retailer.get("assigned_to") and not retailer.get("assigned_to_name"):
+                    retailer["assigned_to_name"] = await get_field_team_name(retailer["assigned_to"])
+        return saved_plan
+    
+    # Generate plan from indent data
+    return await generate_route_plan_from_indents(date)
+
+
+async def generate_route_plan_from_indents(date: str) -> dict:
+    """
+    Generate a fresh route plan from retailer indents for the given date.
+    Groups retailers by zone and calculates crate counts.
+    Falls back to dispatch data if indent qty is 0.
+    """
+    # Get all retailer indents for the date
+    indents = await db.retailer_indents.find(
+        {"indent_date": {"$regex": f"^{date}"}},
+        {"_id": 0, "retailer_id": 1, "retailer_name": 1, "items": 1}
+    ).to_list(1000)
+    
+    # Also get dispatch data as fallback (indent qty might be 0 in some environments)
+    dispatches = await db.retailer_dispatches.find(
+        {"dispatch_date": {"$regex": f"^{date}"}},
+        {"_id": 0, "retailer_id": 1, "retailer_name": 1, "items": 1}
+    ).to_list(1000)
+    
+    # Build a map of dispatch qty by retailer
+    dispatch_qty_map = {}
+    for dispatch in dispatches:
+        retailer_id = dispatch["retailer_id"]
+        total_qty = sum(
+            float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or 0)
+            for item in dispatch.get("items", [])
+        )
+        dispatch_qty_map[retailer_id] = total_qty
+    
+    # Combine indent retailers with dispatch retailers
+    all_retailer_ids = set()
+    retailer_data_map = {}  # retailer_id -> {name, qty}
+    
+    for indent in indents:
+        retailer_id = indent["retailer_id"]
+        all_retailer_ids.add(retailer_id)
+        total_qty = sum(
+            float(item.get("indent_qty", 0) or 0)
+            for item in indent.get("items", [])
+        )
+        # Use dispatch qty if indent qty is 0
+        if total_qty == 0:
+            total_qty = dispatch_qty_map.get(retailer_id, 0)
+        retailer_data_map[retailer_id] = {
+            "name": indent.get("retailer_name"),
+            "qty": total_qty
+        }
+    
+    # Add dispatches that might not be in indents
+    for dispatch in dispatches:
+        retailer_id = dispatch["retailer_id"]
+        if retailer_id not in retailer_data_map:
+            all_retailer_ids.add(retailer_id)
+            total_qty = sum(
+                float(item.get("indent_qty", 0) or item.get("supplied_qty", 0) or 0)
+                for item in dispatch.get("items", [])
+            )
+            retailer_data_map[retailer_id] = {
+                "name": dispatch.get("retailer_name"),
+                "qty": total_qty
+            }
+    
+    if not all_retailer_ids:
+        return {
+            "date": date,
+            "zones": [],
+            "is_saved": False,
+            "message": "No indents or dispatches found for this date"
+        }
+    
+    # Get retailer details (zone, area, assigned_to)
+    retailers = await db.users.find(
+        {"id": {"$in": list(all_retailer_ids)}, "role": "retailer"},
+        {"_id": 0, "id": 1, "company_name": 1, "zone": 1, "area": 1, "assigned_to": 1}
+    ).to_list(1000)
+    
+    retailer_map = {r["id"]: r for r in retailers}
+    
+    # Get field team member names
+    field_team_ids = list(set(r.get("assigned_to") for r in retailers if r.get("assigned_to")))
+    field_team_users = await db.users.find(
+        {"id": {"$in": field_team_ids}},
+        {"_id": 0, "id": 1, "name": 1}
+    ).to_list(100)
+    field_team_map = {u["id"]: u.get("name", "Unknown") for u in field_team_users}
+    
+    # Group by zone
+    zones_data = {}
+    
+    for retailer_id in all_retailer_ids:
+        retailer_info = retailer_map.get(retailer_id, {})
+        data = retailer_data_map.get(retailer_id, {})
+        
+        zone_name = retailer_info.get("zone") or "Unassigned"
+        area = retailer_info.get("area") or ""
+        assigned_to = retailer_info.get("assigned_to")
+        assigned_to_name = field_team_map.get(assigned_to, "Unassigned") if assigned_to else "Unassigned"
+        
+        total_qty = data.get("qty", 0)
+        
+        if total_qty <= 0:
+            continue  # Skip retailers with no qty
+        
+        crate_count = calculate_crate_count(total_qty)
+        
+        if zone_name not in zones_data:
+            zones_data[zone_name] = {
+                "zone_name": zone_name,
+                "retailers": [],
+                "total_qty": 0,
+                "total_crates": 0
+            }
+        
+        zones_data[zone_name]["retailers"].append({
+            "retailer_id": retailer_id,
+            "retailer_name": data.get("name") or retailer_info.get("company_name", "Unknown"),
+            "area": area,
+            "qty": total_qty,
+            "crate_count": crate_count,
+            "assigned_to": assigned_to,
+            "assigned_to_name": assigned_to_name,
+            "order": len(zones_data[zone_name]["retailers"]) + 1
+        })
+        
+        zones_data[zone_name]["total_qty"] += total_qty
+        zones_data[zone_name]["total_crates"] += crate_count
+    
+    # Convert to list and add vehicle suggestions
+    zones_list = []
+    for zone_name in sorted(zones_data.keys()):
+        zone = zones_data[zone_name]
+        zone["vehicle_type"] = suggest_vehicle(zone["total_crates"])
+        zones_list.append(zone)
+    
+    return {
+        "date": date,
+        "zones": zones_list,
+        "is_saved": False
+    }
+
+
+@router.post("/route-plan")
+async def save_route_plan(
+    plan: RoutePlanSave,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Save a route plan with user modifications (order changes, zone moves, vehicle types).
+    
+    Args:
+        plan: Route plan data with zones and retailers
+    
+    Returns:
+        Success message with plan ID
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can save route plan")
+    
+    # Check if this is a historical date (non-admin can't modify)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if plan.date < today and current_user["role"] != "admin":
+        raise HTTPException(
+            status_code=403, 
+            detail="Only admin can modify historical route plans"
+        )
+    
+    # Prepare document
+    plan_doc = {
+        "date": plan.date,
+        "zones": [zone.model_dump() for zone in plan.zones],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_by": current_user["user_id"]
+    }
+    
+    # Check if plan exists
+    existing = await db.route_plans.find_one({"date": plan.date})
+    
+    if existing:
+        # Update existing plan
+        await db.route_plans.update_one(
+            {"date": plan.date},
+            {"$set": plan_doc}
+        )
+        logger.info(f"Route plan updated for {plan.date} by {current_user['email']}")
+        return {"message": "Route plan updated successfully", "date": plan.date}
+    else:
+        # Create new plan
+        plan_doc["id"] = str(uuid.uuid4())
+        plan_doc["created_at"] = datetime.now(timezone.utc).isoformat()
+        plan_doc["created_by"] = current_user["user_id"]
+        
+        await db.route_plans.insert_one(plan_doc)
+        logger.info(f"Route plan created for {plan.date} by {current_user['email']}")
+        return {"message": "Route plan saved successfully", "id": plan_doc["id"], "date": plan.date}
+
+
+@router.get("/route-plan/history")
+async def get_route_plan_history(
+    limit: int = 30,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get list of dates that have saved route plans.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can access route plan history")
+    
+    plans = await db.route_plans.find(
+        {},
+        {"_id": 0, "date": 1, "updated_at": 1, "zones": 1}
+    ).sort("date", -1).limit(limit).to_list(limit)
+    
+    # Add summary info
+    for plan in plans:
+        zones = plan.get("zones", [])
+        plan["total_retailers"] = sum(len(z.get("retailers", [])) for z in zones)
+        plan["total_zones"] = len(zones)
+        del plan["zones"]  # Remove full zone data for list view
+    
+    return plans

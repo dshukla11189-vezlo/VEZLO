@@ -1,5 +1,52 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Field Team Dashboard Indent Drill-down ✅
+
+**Feature Implemented:**
+Added Yesterday/Today/Tomorrow Indent drill-down modal to Field Team Dashboard:
+
+1. **3 Indent Cards**: Dashboard now shows 3 cards at the top:
+   - Yesterday's orders (date, count, total qty)
+   - Today's orders (date, count, total qty)
+   - Tomorrow's orders (date, count, total qty)
+   
+2. **View Button**: Each card has a "View" button that opens a modal
+
+3. **Retailer List Modal**: Shows all retailers with orders for that day:
+   - S.No, Retailer Name, Order Qty
+   - Clickable rows for drill-down
+
+4. **Item Details Drill-down**: Clicking a retailer shows:
+   - Summary header: Total Ordered / Dispatched / Pending counts
+   - Items table with: Product name, variant, Ordered qty, Dispatched qty, Pending qty
+   - Pending items highlighted in red
+   - Back button to return to retailer list
+
+5. **Data Sources**:
+   - Indent data: Uses `allIndents` state from existing portfolio fetch
+   - Dispatch data: Uses `allDispatches` state for comparison
+
+**Files Modified:**
+- `/app/frontend/src/pages/field_team/Dashboard.js`:
+  - Added state: `indentsModalMode`, `selectedIndentRetailer`
+  - Added useMemo: `indentStats` (calculates yesterday/today/tomorrow counts)
+  - Added useMemo: `indentsForModal`, `selectedModeDate`, `dispatchesForModal`
+  - Added UI: 3 indent cards (lines 1277-1350)
+  - Added Modal: Indents Modal with drill-down (lines 2410-2598)
+  - Added data-testids: `indents-modal`, `back-to-retailers-btn`, `close-indents-modal-btn`, `retailer-row-{id}`
+
+**Testing:**
+- E2E Frontend: 7/7 acceptance criteria pass (100%)
+- Verified: Yesterday (14 indents, 690 qty), Today (11 indents, 512 qty), Tomorrow (3 indents, 76 qty)
+- Drill-down verified: Tamanna Mart shows Ordered 128 / Dispatched 118 / Pending 10
+
+**⚠️ REDEPLOY REQUIRED** - This fix needs to be deployed to Production.
+
+---
+
+
+# Vezlo - Product Requirements Document
+
 ### September 2, 2026 - Route Plan Feature ✅
 
 **New Feature Implemented:**

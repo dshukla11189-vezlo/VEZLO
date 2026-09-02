@@ -91,7 +91,8 @@ export default function FieldTeamDashboard() {
   
   // ========== INDENTS MODAL ==========
   const [showIndentsModal, setShowIndentsModal] = useState(false);
-  const [indentsModalMode, setIndentsModalMode] = useState('today'); // 'today' or 'tomorrow'
+  const [indentsModalMode, setIndentsModalMode] = useState('today'); // 'yesterday', 'today', or 'tomorrow'
+  const [selectedIndentRetailer, setSelectedIndentRetailer] = useState(null); // For drill-down to item details
   
   // ========== RECORD REJECTION WIZARD STATE ==========
   const [showRejectionModal, setShowRejectionModal] = useState(false);
@@ -571,33 +572,60 @@ export default function FieldTeamDashboard() {
   const indentStats = useMemo(() => {
     const today = getISTDate();
     const tomorrow = getISTTomorrow();
+    const yesterday = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      return d.toISOString().split('T')[0];
+    })();
     
+    const yesterdayIndents = allIndents.filter(i => (i.indent_date || '').split('T')[0] === yesterday);
     const todayIndents = allIndents.filter(i => (i.indent_date || '').split('T')[0] === today);
     const tomorrowIndents = allIndents.filter(i => (i.indent_date || '').split('T')[0] === tomorrow);
     
     const calcQty = (indents) => {
       return indents.reduce((sum, ind) => {
-        return sum + (ind.items || []).reduce((s, item) => s + (item.quantity || 0), 0);
+        return sum + (ind.items || []).reduce((s, item) => s + (item.quantity || item.indent_qty || 0), 0);
       }, 0);
     };
     
     return {
+      yesterdayCount: yesterdayIndents.length,
+      yesterdayQty: calcQty(yesterdayIndents),
+      yesterdayIndents: yesterdayIndents,
+      yesterdayDate: yesterday,
       todayCount: todayIndents.length,
       todayQty: calcQty(todayIndents),
       todayIndents: todayIndents,
+      todayDate: today,
       tomorrowCount: tomorrowIndents.length,
       tomorrowQty: calcQty(tomorrowIndents),
-      tomorrowIndents: tomorrowIndents
+      tomorrowIndents: tomorrowIndents,
+      tomorrowDate: tomorrow
     };
   }, [allIndents]);
 
   // Get indents for modal based on mode
   const indentsForModal = useMemo(() => {
+    if (indentsModalMode === 'yesterday') {
+      return indentStats.yesterdayIndents;
+    }
     if (indentsModalMode === 'today') {
       return indentStats.todayIndents;
     }
     return indentStats.tomorrowIndents;
   }, [indentsModalMode, indentStats]);
+  
+  // Get the date for the selected mode
+  const selectedModeDate = useMemo(() => {
+    if (indentsModalMode === 'yesterday') return indentStats.yesterdayDate;
+    if (indentsModalMode === 'today') return indentStats.todayDate;
+    return indentStats.tomorrowDate;
+  }, [indentsModalMode, indentStats]);
+  
+  // Get dispatch data for selected date (for comparing indent vs dispatch)
+  const dispatchesForModal = useMemo(() => {
+    return allDispatches.filter(d => (d.dispatch_date || '').split('T')[0] === selectedModeDate);
+  }, [allDispatches, selectedModeDate]);
 
   // W-21: Avg Net Sales (15d) and Rejection % (15d) for portfolio
   // Uses 15 oldest of last 21 delivered days (same logic as Retailer Dashboard)
@@ -1246,12 +1274,37 @@ export default function FieldTeamDashboard() {
             </div>
           </div>
 
-          {/* Today's and Tomorrow's Indents Cards */}
-          <div className="grid grid-cols-2 gap-3 mb-4">
+          {/* Yesterday's, Today's and Tomorrow's Indents Cards */}
+          <div className="grid grid-cols-3 gap-2 mb-4">
+            {/* Yesterday's Indents */}
             <div className="bg-white rounded-lg border p-3">
               <div className="flex items-center gap-2 text-gray-500 text-xs mb-1">
                 <Package size={14} />
-                <span>Today&apos;s Indents ({new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})</span>
+                <span>Yesterday ({(() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); })()})</span>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-gray-600">Count:</span>
+                  <span className="text-xs font-semibold">{indentStats.yesterdayCount} <span className="text-blue-600">({indentStats.yesterdayQty} qty)</span></span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => { setIndentsModalMode('yesterday'); setSelectedIndentRetailer(null); setShowIndentsModal(true); }}
+                  className="h-6 text-[10px] mt-2 w-full border-gray-300 text-gray-700 hover:bg-gray-50"
+                  data-testid="view-yesterday-indents-btn"
+                >
+                  <Eye size={12} className="mr-1" />
+                  View
+                </Button>
+              </div>
+            </div>
+            
+            {/* Today's Indents */}
+            <div className="bg-white rounded-lg border p-3 border-blue-200">
+              <div className="flex items-center gap-2 text-blue-600 text-xs mb-1">
+                <Package size={14} />
+                <span>Today ({new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})</span>
               </div>
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -1261,7 +1314,7 @@ export default function FieldTeamDashboard() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => { setIndentsModalMode('today'); setShowIndentsModal(true); }}
+                  onClick={() => { setIndentsModalMode('today'); setSelectedIndentRetailer(null); setShowIndentsModal(true); }}
                   className="h-6 text-[10px] mt-2 w-full border-blue-300 text-blue-700 hover:bg-blue-50"
                   data-testid="view-today-indents-btn"
                 >
@@ -1270,10 +1323,12 @@ export default function FieldTeamDashboard() {
                 </Button>
               </div>
             </div>
+            
+            {/* Tomorrow's Indents */}
             <div className="bg-white rounded-lg border p-3">
               <div className="flex items-center gap-2 text-gray-500 text-xs mb-1">
                 <Truck size={14} />
-                <span>Tomorrow&apos;s Indents ({(() => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); })()})</span>
+                <span>Tomorrow ({(() => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); })()})</span>
               </div>
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -1283,7 +1338,7 @@ export default function FieldTeamDashboard() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => { setIndentsModalMode('tomorrow'); setShowIndentsModal(true); }}
+                  onClick={() => { setIndentsModalMode('tomorrow'); setSelectedIndentRetailer(null); setShowIndentsModal(true); }}
                   className="h-6 text-[10px] mt-2 w-full border-blue-300 text-blue-700 hover:bg-blue-50"
                   data-testid="view-tomorrow-indents-btn"
                 >
@@ -2354,67 +2409,190 @@ export default function FieldTeamDashboard() {
 
         {/* ==================== INDENTS MODAL ==================== */}
         {showIndentsModal && (
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="indents-modal">
             <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
               <div className="flex items-center justify-between p-4 border-b">
-                <h3 className="text-lg font-semibold">
-                  {indentsModalMode === 'today' ? "Today's" : "Tomorrow's"} Orders — Retailer List
+                <h3 className="text-lg font-semibold flex items-center gap-2">
+                  {selectedIndentRetailer ? (
+                    <>
+                      <button 
+                        onClick={() => setSelectedIndentRetailer(null)} 
+                        className="p-1 hover:bg-gray-100 rounded mr-1"
+                        data-testid="back-to-retailers-btn"
+                      >
+                        <ChevronLeft size={20} />
+                      </button>
+                      {selectedIndentRetailer.retailer_name} — Item Details
+                    </>
+                  ) : (
+                    <>
+                      {indentsModalMode === 'yesterday' ? "Yesterday's" : indentsModalMode === 'today' ? "Today's" : "Tomorrow's"} Orders — Retailer List
+                    </>
+                  )}
                 </h3>
-                <button onClick={() => setShowIndentsModal(false)} className="p-1 hover:bg-gray-100 rounded">
+                <button onClick={() => { setShowIndentsModal(false); setSelectedIndentRetailer(null); }} className="p-1 hover:bg-gray-100 rounded" data-testid="close-indents-modal-btn">
                   <X size={20} />
                 </button>
               </div>
               <div className="p-4 overflow-y-auto flex-1">
-                {(() => {
-                  // Aggregate indents by retailer
-                  const retailerMap = new Map();
-                  indentsForModal.forEach(indent => {
-                    const rid = indent.retailer_id;
-                    const retailer = assignedRetailers.find(r => r.retailer_id === rid);
-                    const retailerName = retailer?.retailer_name || indent.retailer_name || 'Unknown Retailer';
-                    const qty = (indent.items || []).reduce((s, i) => s + (i.quantity || 0), 0);
+                {selectedIndentRetailer ? (
+                  // Item Details View - Compare Indent vs Dispatch
+                  (() => {
+                    const retailerId = selectedIndentRetailer.retailer_id;
                     
-                    if (retailerMap.has(rid)) {
-                      retailerMap.get(rid).qty += qty;
-                    } else {
-                      retailerMap.set(rid, { retailer_id: rid, retailer_name: retailerName, qty: qty });
+                    // Get indent items for this retailer
+                    const retailerIndents = indentsForModal.filter(i => i.retailer_id === retailerId);
+                    const indentItemsMap = new Map();
+                    retailerIndents.forEach(indent => {
+                      (indent.items || []).forEach(item => {
+                        const key = `${item.product_id}-${item.variant_name || ''}`;
+                        if (indentItemsMap.has(key)) {
+                          indentItemsMap.get(key).ordered_qty += (item.quantity || item.indent_qty || 0);
+                        } else {
+                          indentItemsMap.set(key, {
+                            product_id: item.product_id,
+                            product_name: item.product_name || item.name || 'Unknown',
+                            variant_name: item.variant_name || '',
+                            ordered_qty: item.quantity || item.indent_qty || 0,
+                            dispatched_qty: 0
+                          });
+                        }
+                      });
+                    });
+                    
+                    // Get dispatch items for this retailer on same date
+                    const retailerDispatches = dispatchesForModal.filter(d => d.retailer_id === retailerId);
+                    retailerDispatches.forEach(dispatch => {
+                      (dispatch.items || []).forEach(item => {
+                        const key = `${item.product_id}-${item.variant_name || ''}`;
+                        if (indentItemsMap.has(key)) {
+                          indentItemsMap.get(key).dispatched_qty += (item.supplied_qty || item.quantity || 0);
+                        } else {
+                          // Item was dispatched but not in indent (shouldn't happen normally)
+                          indentItemsMap.set(key, {
+                            product_id: item.product_id,
+                            product_name: item.product_name || item.name || 'Unknown',
+                            variant_name: item.variant_name || '',
+                            ordered_qty: 0,
+                            dispatched_qty: item.supplied_qty || item.quantity || 0
+                          });
+                        }
+                      });
+                    });
+                    
+                    const itemsList = Array.from(indentItemsMap.values());
+                    
+                    if (itemsList.length === 0) {
+                      return <p className="text-center text-gray-500 py-8">No items found</p>;
                     }
-                  });
-                  
-                  const retailerList = Array.from(retailerMap.values());
-                  
-                  if (retailerList.length === 0) {
-                    return <p className="text-center text-gray-500 py-8">No orders for {indentsModalMode === 'today' ? 'today' : 'tomorrow'}</p>;
-                  }
-                  
-                  return (
-                    <table className="w-full">
-                      <thead>
-                        <tr className="text-left text-gray-600 border-b">
-                          <th className="py-2 px-2 w-16">S No</th>
-                          <th className="py-2 px-2">Retailer Name</th>
-                          <th className="py-2 px-2 text-right">Order Qty</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {retailerList.map((r, idx) => (
-                          <tr 
-                            key={r.retailer_id} 
-                            className="border-b hover:bg-gray-50 cursor-pointer"
-                            onClick={() => {
-                              setShowIndentsModal(false);
-                              handleViewRetailer(r.retailer_id);
-                            }}
-                          >
-                            <td className="py-3 px-2 text-gray-500">{idx + 1}</td>
-                            <td className="py-3 px-2 font-medium">{r.retailer_name}</td>
-                            <td className="py-3 px-2 text-right">{r.qty || '-'}</td>
+                    
+                    const totalOrdered = itemsList.reduce((s, i) => s + i.ordered_qty, 0);
+                    const totalDispatched = itemsList.reduce((s, i) => s + i.dispatched_qty, 0);
+                    const totalPending = totalOrdered - totalDispatched;
+                    
+                    return (
+                      <div>
+                        {/* Summary Header */}
+                        <div className="grid grid-cols-3 gap-3 mb-4 text-center">
+                          <div className="bg-blue-50 rounded-lg p-2">
+                            <p className="text-xs text-blue-600">Ordered</p>
+                            <p className="text-lg font-bold text-blue-700">{totalOrdered}</p>
+                          </div>
+                          <div className="bg-green-50 rounded-lg p-2">
+                            <p className="text-xs text-green-600">Dispatched</p>
+                            <p className="text-lg font-bold text-green-700">{totalDispatched}</p>
+                          </div>
+                          <div className={`${totalPending > 0 ? 'bg-red-50' : 'bg-gray-50'} rounded-lg p-2`}>
+                            <p className={`text-xs ${totalPending > 0 ? 'text-red-600' : 'text-gray-600'}`}>Pending</p>
+                            <p className={`text-lg font-bold ${totalPending > 0 ? 'text-red-700' : 'text-gray-700'}`}>{totalPending}</p>
+                          </div>
+                        </div>
+                        
+                        {/* Items Table */}
+                        <table className="w-full text-sm">
+                          <thead className="bg-gray-50">
+                            <tr className="text-left text-gray-600 border-b">
+                              <th className="py-2 px-2 w-12">S.No</th>
+                              <th className="py-2 px-2">Product</th>
+                              <th className="py-2 px-2 text-center w-20">Ordered</th>
+                              <th className="py-2 px-2 text-center w-20">Dispatched</th>
+                              <th className="py-2 px-2 text-center w-20">Pending</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {itemsList.map((item, idx) => {
+                              const pending = item.ordered_qty - item.dispatched_qty;
+                              return (
+                                <tr key={item.product_id + item.variant_name} className="border-b hover:bg-gray-50">
+                                  <td className="py-2 px-2 text-gray-500">{idx + 1}</td>
+                                  <td className="py-2 px-2">
+                                    <div className="font-medium">{item.product_name}</div>
+                                    {item.variant_name && <div className="text-xs text-gray-500">{item.variant_name}</div>}
+                                  </td>
+                                  <td className="py-2 px-2 text-center text-blue-600 font-semibold">{item.ordered_qty}</td>
+                                  <td className="py-2 px-2 text-center text-green-600 font-semibold">{item.dispatched_qty}</td>
+                                  <td className={`py-2 px-2 text-center font-semibold ${pending > 0 ? 'text-red-600' : 'text-gray-400'}`}>
+                                    {pending > 0 ? pending : '-'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  // Retailer List View
+                  (() => {
+                    // Aggregate indents by retailer
+                    const retailerMap = new Map();
+                    indentsForModal.forEach(indent => {
+                      const rid = indent.retailer_id;
+                      const retailer = assignedRetailers.find(r => r.retailer_id === rid);
+                      const retailerName = retailer?.retailer_name || indent.retailer_name || 'Unknown Retailer';
+                      const qty = (indent.items || []).reduce((s, i) => s + (i.quantity || i.indent_qty || 0), 0);
+                      
+                      if (retailerMap.has(rid)) {
+                        retailerMap.get(rid).qty += qty;
+                      } else {
+                        retailerMap.set(rid, { retailer_id: rid, retailer_name: retailerName, qty: qty });
+                      }
+                    });
+                    
+                    const retailerList = Array.from(retailerMap.values());
+                    
+                    if (retailerList.length === 0) {
+                      return <p className="text-center text-gray-500 py-8">No orders for {indentsModalMode === 'yesterday' ? 'yesterday' : indentsModalMode === 'today' ? 'today' : 'tomorrow'}</p>;
+                    }
+                    
+                    return (
+                      <table className="w-full">
+                        <thead>
+                          <tr className="text-left text-gray-600 border-b">
+                            <th className="py-2 px-2 w-16">S No</th>
+                            <th className="py-2 px-2">Retailer Name</th>
+                            <th className="py-2 px-2 text-right">Order Qty</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  );
-                })()}
+                        </thead>
+                        <tbody>
+                          {retailerList.map((r, idx) => (
+                            <tr 
+                              key={r.retailer_id} 
+                              className="border-b hover:bg-blue-50 cursor-pointer transition-colors"
+                              onClick={() => setSelectedIndentRetailer(r)}
+                              data-testid={`retailer-row-${r.retailer_id}`}
+                            >
+                              <td className="py-3 px-2 text-gray-500">{idx + 1}</td>
+                              <td className="py-3 px-2 font-medium text-blue-700 hover:text-blue-900">{r.retailer_name} →</td>
+                              <td className="py-3 px-2 text-right">{r.qty || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    );
+                  })()
+                )}
               </div>
             </div>
           </div>

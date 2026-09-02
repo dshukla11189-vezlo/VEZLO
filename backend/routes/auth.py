@@ -123,6 +123,10 @@ async def login(input: LoginRequest):
     if not verify_password(input.password, user["password"]):
         raise HTTPException(status_code=401, detail="Invalid credentials")
     
+    # Block churned retailers from logging in
+    if user.get("role") == "retailer" and user.get("status") == "churned":
+        raise HTTPException(status_code=403, detail="Your account has been deactivated. Please contact support.")
+    
     token = create_token(user["id"], user["email"], user["role"])
     user.pop("password")
     return AuthResponse(token=token, user=UserResponse(**user))

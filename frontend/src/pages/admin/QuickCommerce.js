@@ -2374,7 +2374,7 @@ Email: ${companyEmail}`;
       toast.success(data.message);
       
       // Reload all data including GRN
-      loadAllData();
+      loadData();
     } catch (error) {
       console.error('Fix GRN IDs error:', error);
       toast.error('Failed to fix GRN IDs');

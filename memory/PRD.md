@@ -1,5 +1,17 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Churned Retailer Login Block & Pending Payment Validation ✅
+- **Feature 1: Block Churned Retailers from Login**:
+  - **Location**: `/app/backend/routes/auth.py` (lines 125-127)
+  - **Behavior**: When a retailer with `status: "churned"` tries to login, they receive HTTP 403 with message "Your account has been deactivated. Please contact support."
+  - **UI**: Toast notification shows the deactivation message
+
+- **Feature 2: Prevent Churn with Pending Payments**:
+  - **Location**: `/app/backend/routes/users.py` (lines 225-255)
+  - **Behavior**: Before marking a retailer as churned, the system checks for pending invoices (payment_status = pending/partial or unpaid amount > 0)
+  - **Validation**: If total pending amount > 0, returns HTTP 400 with message "Cannot mark retailer as churned. There is ₹X pending payment across N invoice(s). Please clear all payments first."
+  - **Allows churn**: Only if all invoices are fully paid (total_pending <= 0)
+
 ## Changelog (August 2026)
 
 ### August 31, 2026 - Procurement Negative Pending & Excel Export ✅

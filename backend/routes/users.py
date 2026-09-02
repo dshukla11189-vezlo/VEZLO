@@ -223,6 +223,36 @@ async def update_user(user_id: str, input: UserUpdate, current_user: dict = Depe
     # Handle status changes for retailers (active/churned)
     if input.status is not None:
         if input.status == 'churned' and existing.get('status') != 'churned':
+            # Check if retailer has pending payments before allowing churn
+            pending_invoices = await db.retailer_invoices.find(
+                {
+                    "retailer_id": user_id,
+                    "$or": [
+                        {"payment_status": {"$in": ["pending", "partial"]}},
+                        {
+                            "payment_status": {"$in": [None, ""]},
+                            "$or": [
+                                {"paid_amount": {"$in": [None, 0]}},
+                                {"paid_amount": {"$exists": False}}
+                            ]
+                        }
+                    ]
+                },
+                {"_id": 0, "invoice_number": 1, "net_receivable": 1, "paid_amount": 1}
+            ).to_list(1000)
+            
+            # Calculate total pending amount
+            total_pending = sum(
+                (inv.get("net_receivable") or 0) - (inv.get("paid_amount") or 0)
+                for inv in pending_invoices
+            )
+            
+            if total_pending > 0:
+                raise HTTPException(
+                    status_code=400, 
+                    detail=f"Cannot mark retailer as churned. There is ₹{total_pending:,.2f} pending payment across {len(pending_invoices)} invoice(s). Please clear all payments first."
+                )
+            
             update_data['status'] = 'churned'
             update_data['churned_at'] = datetime.now(timezone.utc).isoformat()
             logger.info(f"Retailer {existing.get('company_name', existing.get('name'))} marked as churned")

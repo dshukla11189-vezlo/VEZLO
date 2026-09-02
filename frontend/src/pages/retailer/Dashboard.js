@@ -25,11 +25,9 @@ const LazyImage = ({ src, alt, className, onError, onClick }) => {
   const [isLoaded, setIsLoaded] = useState(false);
   const [isVisible, setIsVisible] = useState(false);
   const [hasError, setHasError] = useState(false);
-  const [retryCount, setRetryCount] = useState(0);
   const imgRef = useRef(null);
   const observerRef = useRef(null);
   const isMounted = useRef(true);
-  const maxRetries = 2;
   
   // Check if src is a valid image URL
   const isValidSrc = src && typeof src === 'string' && src.trim() !== '' && 
@@ -38,6 +36,10 @@ const LazyImage = ({ src, alt, className, onError, onClick }) => {
   
   useEffect(() => {
     isMounted.current = true;
+    
+    // Reset states when src changes
+    setIsLoaded(false);
+    setHasError(false);
     
     // Early return for empty/invalid src
     if (!isValidSrc) {
@@ -64,7 +66,7 @@ const LazyImage = ({ src, alt, className, onError, onClick }) => {
           }
         },
         { 
-          rootMargin: '200px', // Start loading 200px before entering viewport (increased from 100px)
+          rootMargin: '200px', // Start loading 200px before entering viewport
           threshold: 0.01 
         }
       );
@@ -97,32 +99,15 @@ const LazyImage = ({ src, alt, className, onError, onClick }) => {
   const handleLoad = () => {
     if (isMounted.current) {
       setIsLoaded(true);
-      setRetryCount(0); // Reset retry count on successful load
     }
   };
   
   const handleError = () => {
     if (isMounted.current) {
-      // Retry loading up to maxRetries times
-      if (retryCount < maxRetries) {
-        setRetryCount(prev => prev + 1);
-        // Force re-render with a slight delay to retry loading
-        setTimeout(() => {
-          if (isMounted.current) {
-            setIsLoaded(false);
-          }
-        }, 500 * (retryCount + 1)); // Exponential backoff: 500ms, 1000ms
-      } else {
-        setHasError(true);
-        if (onError) onError();
-      }
+      setHasError(true);
+      if (onError) onError();
     }
   };
-  
-  // Generate cache-busting URL for retries
-  const imgSrc = retryCount > 0 && src && !src.startsWith('data:') 
-    ? `${src}${src.includes('?') ? '&' : '?'}_retry=${retryCount}` 
-    : src;
   
   // Show placeholder for missing or errored images
   if (!isValidSrc || hasError) {
@@ -149,7 +134,7 @@ const LazyImage = ({ src, alt, className, onError, onClick }) => {
       {/* Only render img tag when visible in viewport */}
       {isVisible && (
         <img
-          src={imgSrc}
+          src={src}
           alt={alt || ''}
           className={`${className || ''} ${isLoaded ? '' : 'absolute opacity-0 top-0 left-0'}`}
           onLoad={handleLoad}

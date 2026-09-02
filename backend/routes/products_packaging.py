@@ -582,7 +582,8 @@ async def upload_product_image(
         with open(file_path, 'wb') as f:
             f.write(compressed_image)
         
-        image_url = f"/uploads/products/{filename}"
+        # Use /api/uploads/ prefix for proper K8s ingress routing
+        image_url = f"/api/uploads/products/{filename}"
         logger.info(f"Product image uploaded: {filename} (original: {len(contents)} bytes, compressed: {len(compressed_image)} bytes)")
         
         return {"image_url": image_url, "message": "Image uploaded and optimized successfully"}
@@ -627,7 +628,8 @@ async def migrate_product_images(current_user: dict = Depends(get_current_user))
                     with open(file_path, 'wb') as f:
                         f.write(compressed_image)
                     
-                    new_url = f"/uploads/products/{filename}"
+                    # Use /api/uploads/ prefix for proper K8s ingress routing
+                    new_url = f"/api/uploads/products/{filename}"
                     await db.products.update_one(
                         {"id": product['id']},
                         {"$set": {"image_url": new_url}}
@@ -656,6 +658,40 @@ async def migrate_product_images(current_user: dict = Depends(get_current_user))
     except Exception as e:
         logger.error(f"Migration failed: {e}")
         raise HTTPException(status_code=500, detail=f"Migration failed: {str(e)}")
+
+
+@router.post("/products/fix-image-urls")
+async def fix_image_urls(current_user: dict = Depends(get_current_user)):
+    """
+    Fix existing product image URLs to use /api/uploads/ prefix for proper K8s routing.
+    This only updates the database URLs, it doesn't move any files.
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can run migrations")
+    
+    try:
+        # Fix products with old /uploads/ prefix (without /api/)
+        products_result = await db.products.update_many(
+            {"image_url": {"$regex": "^/uploads/products/", "$not": {"$regex": "^/api/uploads/"}}},
+            [{"$set": {"image_url": {"$concat": ["/api", "$image_url"]}}}]
+        )
+        
+        # Fix retailer_catalogue with old /uploads/ prefix
+        catalogue_result = await db.retailer_catalogue.update_many(
+            {"image_url": {"$regex": "^/uploads/products/", "$not": {"$regex": "^/api/uploads/"}}},
+            [{"$set": {"image_url": {"$concat": ["/api", "$image_url"]}}}]
+        )
+        
+        logger.info(f"Fixed image URLs: {products_result.modified_count} products, {catalogue_result.modified_count} catalogue items")
+        
+        return {
+            "message": "Image URLs fixed successfully",
+            "products_updated": products_result.modified_count,
+            "catalogue_updated": catalogue_result.modified_count
+        }
+    except Exception as e:
+        logger.error(f"Fix image URLs failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to fix image URLs: {str(e)}")
 
 
 # ============================================================================

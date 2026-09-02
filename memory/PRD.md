@@ -1,5 +1,33 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Product Image Loading Fix ✅
+
+**Root Cause Identified:**
+- Images were being uploaded to `/uploads/products/` path
+- Kubernetes ingress only routes `/api/*` to the backend; other paths go to frontend
+- When frontend tried to load `/uploads/products/image.webp`, it got `index.html` instead of the image
+
+**Solution Implemented:**
+1. **Backend Static File Mount** (`/app/backend/server.py`):
+   - Changed from `app.mount("/uploads", ...)` to `app.mount("/api/uploads", ...)`
+   - Images are now served at `/api/uploads/products/{filename}` which routes correctly through K8s ingress
+
+2. **Image Upload Endpoint** (`/app/backend/routes/products_packaging.py`):
+   - Updated to return `/api/uploads/products/{filename}` instead of `/uploads/products/{filename}`
+   - New uploads will have correct URLs
+
+3. **Database URL Migration Endpoint**:
+   - Added `POST /api/products/fix-image-urls` endpoint
+   - Automatically updates all existing product and catalogue `image_url` fields from `/uploads/` to `/api/uploads/`
+   - Run this on production after deployment to fix existing records
+
+**Production Deployment Steps:**
+1. Deploy the new code
+2. Call `POST /api/products/fix-image-urls` (as admin) to update existing image URLs in database
+3. All product images should now load correctly
+
+**Note:** The preview environment may still show missing images for products uploaded on production, as the actual image FILES only exist on the production server. This is expected behavior due to pod-local storage.
+
 ### September 2, 2026 - Variable Expense UI Enhancements ✅
 
 **Enhancement 1: View Button for All Expenses**

@@ -221,6 +221,49 @@ export default function Procurement() {
     return item.product_name || item.name || '';
   }, [productMap, i18n.language]);
   
+  // Helper to get product name for purchase modal (uses modal-specific language)
+  const getProductNameForModal = useCallback((item, lang) => {
+    if (!item) return '';
+    
+    // Try to find the product in our lookup map
+    let product = null;
+    
+    // First try by product_id
+    if (item.product_id) {
+      product = productMap.get(item.product_id);
+    }
+    
+    // Then try by name match
+    if (!product) {
+      const itemName = item.product_name || item.name;
+      if (itemName) {
+        product = productMap.get(itemName);
+      }
+    }
+    
+    // If we found a matching product, return translated name based on modal language
+    if (product) {
+      if (lang === 'hi' && product.name_hi) {
+        return product.name_hi;
+      }
+      if (lang === 'mr' && product.name_mr) {
+        return product.name_mr;
+      }
+      return product.name;
+    }
+    
+    // If item has translations directly
+    if (lang === 'hi' && item.name_hi) {
+      return item.name_hi;
+    }
+    if (lang === 'mr' && item.name_mr) {
+      return item.name_mr;
+    }
+    
+    // Fallback to stored product_name
+    return item.product_name || item.name || '';
+  }, [productMap]);
+  
   // Filters - default to today's date
   const today = new Date().toISOString().split('T')[0];
   const [filters, setFilters] = useState({
@@ -313,6 +356,9 @@ export default function Procurement() {
   const [expandedFarmerId, setExpandedFarmerId] = useState(null);
   const [selectedPurchasesForPayment, setSelectedPurchasesForPayment] = useState([]);  // Selected individual purchases
   const [partialPaymentAmounts, setPartialPaymentAmounts] = useState({});  // { purchaseId: amount }
+  
+  // Purchase modal language toggle (only affects product names in the modal)
+  const [purchaseModalLang, setPurchaseModalLang] = useState('en'); // 'en', 'hi', 'mr'
 
   // Farmer form
   const [farmerForm, setFarmerForm] = useState({
@@ -2463,6 +2509,50 @@ export default function Procurement() {
               <DialogTitle>{editMode ? t('procurement.editPurchase') : t('procurement.recordPurchase')}</DialogTitle>
             </DialogHeader>
             
+            {/* Language Toggle for Product Names (only in create mode) */}
+            {!editMode && (
+              <div className="flex items-center justify-end mb-2">
+                <div className="inline-flex rounded-lg border border-gray-200 bg-white p-0.5" data-testid="purchase-modal-lang-toggle">
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseModalLang('en')}
+                    className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                      purchaseModalLang === 'en' 
+                        ? 'bg-[#14532D] text-white' 
+                        : 'text-gray-600 hover:text-gray-800 hover:bg-gray-50'
+                    }`}
+                    data-testid="lang-en-btn"
+                  >
+                    English
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseModalLang('hi')}
+                    className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                      purchaseModalLang === 'hi' 
+                        ? 'bg-[#14532D] text-white' 
+                        : 'text-gray-600 hover:text-gray-800 hover:bg-gray-50'
+                    }`}
+                    data-testid="lang-hi-btn"
+                  >
+                    हिंदी
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseModalLang('mr')}
+                    className={`px-3 py-1.5 text-sm font-medium rounded-md transition-colors ${
+                      purchaseModalLang === 'mr' 
+                        ? 'bg-[#14532D] text-white' 
+                        : 'text-gray-600 hover:text-gray-800 hover:bg-gray-50'
+                    }`}
+                    data-testid="lang-mr-btn"
+                  >
+                    मराठी
+                  </button>
+                </div>
+              </div>
+            )}
+            
             {/* Previous Day Procurements Section - NEW DESIGN: Editable Table with Checkboxes */}
             {!editMode && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg mb-4">
@@ -2656,7 +2746,7 @@ export default function Procurement() {
                                 />
                               </td>
                               <td className="p-2 text-sm">{proc.farmer_name}</td>
-                              <td className="p-2 font-medium">{getProductName(p)}</td>
+                              <td className="p-2 font-medium">{getProductNameForModal(p, purchaseModalLang)}</td>
                               <td className="p-2">
                                 <Input
                                   type="number"
@@ -3003,7 +3093,7 @@ export default function Procurement() {
                             {product.product_id ? (
                               // Show product name as text if already selected (from yesterday's items)
                               <div className="flex items-center gap-1">
-                                <span className="text-sm font-medium truncate flex-1">{product.product_name}</span>
+                                <span className="text-sm font-medium truncate flex-1">{getProductNameForModal(product, purchaseModalLang)}</span>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3021,7 +3111,7 @@ export default function Procurement() {
                                 placeholder={t('procurement.productName')}
                                 items={products}
                                 displayKey="name"
-                                localizedDisplayKey="name_hi"
+                                localizedDisplayKey={purchaseModalLang === 'hi' ? 'name_hi' : purchaseModalLang === 'mr' ? 'name_mr' : null}
                                 secondaryKey="category"
                                 onSelect={(p) => handleProductSelect(index, p)}
                                 testId={`product-autocomplete-${index}`}

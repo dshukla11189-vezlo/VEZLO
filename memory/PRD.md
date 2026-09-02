@@ -1,5 +1,40 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Purchase Modal Language Toggle ✅
+
+**Feature Implemented:**
+Added Eng/Hindi/Marathi toggle to the "Record Purchase" popup for product names only:
+
+1. **Language Toggle**: 3-button toggle (English | हिंदी | मराठी) at top-right of modal
+2. **Product Names Only**: Only product names change language - all other labels stay in English
+3. **Affects**:
+   - Last 7 Days' Purchases table (Product column)
+   - Manual purchase form (Product Name after selection)
+   - Product autocomplete dropdown (displays in selected language)
+
+**Implementation:**
+- Added state: `purchaseModalLang` ('en', 'hi', 'mr')
+- Added function: `getProductNameForModal(item, lang)` - returns product name in specified language
+- Uses existing `name_hi` and `name_mr` fields from products collection
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/Procurement.js`:
+  - Line 318: Added `purchaseModalLang` state
+  - Lines 226-262: Added `getProductNameForModal` function
+  - Lines 2553-2596: Added language toggle UI with data-testids
+  - Line 2749: Updated table to use `getProductNameForModal`
+  - Line 3096: Updated manual form product display
+  - Line 3114: Updated AutocompleteInput `localizedDisplayKey`
+
+**Testing:**
+- Visual verification: English → Hindi → Marathi toggle works correctly
+- Product names change: Palak → पालक (hi) → पालक (mr), Curry Leaves → करी पत्ता (hi) → कडीपत्ता (mr)
+- All other UI elements remain in English
+
+**⚠️ REDEPLOY REQUIRED** - This fix needs to be deployed to Production.
+
+---
+
 ### September 2, 2026 - Field Team Dashboard Indent Drill-down ✅
 
 **Feature Implemented:**

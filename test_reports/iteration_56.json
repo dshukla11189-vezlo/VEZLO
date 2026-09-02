@@ -1,0 +1,33 @@
+{
+  "summary": "Frontend testing of Field Team 'Today's Rejections' modal fixes. Verified all 4 bug fixes/enhancements by seeding a test rejection via API and inspecting modal contents + delete behavior. Modal now correctly displays retailer-grouped rejections with proper ₹ values, 'qty' text (not 'kg rejected'), and delete works without a spurious 'Failed to delete' toast. Fixed one lingering bug where handleDeleteRejection called undefined refreshData() causing a ReferenceError that triggered the failure toast even on success.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "verified_fixes": [
+    {"bug": "Amount showing ₹0 for line items/total", "status": "FIXED - Line item shows '₹20' and footer 'Total: 1 rejection(s) | Value: ₹20'. Modal correctly reads rejection_value + quantity fields from API response."},
+    {"bug": "Delete succeeds but shows 'Failed to Delete'", "status": "FIXED (by testing agent) - Root cause: handleDeleteRejection called undefined function refreshData() (lines 760, 766). ReferenceError was thrown after toast.success, caught by catch block, triggering toast.error('Failed to delete rejection'). Fixed by replacing with existing fetchPortfolioData(). Re-tested: only single success toast now shown, no failure toast."},
+    {"bug": "Retailer-wise grouping missing", "status": "FIXED - Modal groups rejections by retailer with orange header showing 'Chandra Deep Market | 1 item(s) | ₹20'."},
+    {"bug": "'kg rejected' text incorrect", "status": "FIXED - Line item displays '1 qty' (number + 'qty' suffix only), no 'kg rejected' text anywhere in modal."}
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "Main agent: Review the fix applied by testing agent (refreshData → fetchPortfolioData in handleDeleteRejection at lines 760 and 766 of /app/frontend/src/pages/field_team/Dashboard.js). Recommend adding a lint rule / test to prevent undefined identifier calls in future.",
+    "Consider suppressing recharts 'width(-1)/height(-1)' console warnings emitted on initial load (cosmetic; not blocking)."
+  ],
+  "critical_code_review_comments": [
+    "handleDeleteRejection called an undefined `refreshData()` function — a classic missed-rename bug. Because it was in the try block AFTER toast.success and setTodayRejections, users saw the item disappear + success toast + spurious 'Failed to delete rejection' toast simultaneously. Any post-success side-effect that can throw should be moved outside the primary try, or awaited in a fire-and-forget fashion with its own error boundary.",
+    "Dashboard.js is 2684 lines — exceeds 700-line threshold. Should be split into smaller focused modules (RejectionModal, RetailerCards, ChartsPanel, etc.) for maintainability.",
+    "The 'Today's Rejections' modal is not wrapped in the shared Dialog primitive (uses raw div overlays), unlike other modals — inconsistent pattern and lacks focus-trap/ESC handling."
+  ],
+  "updated_files": ["/app/frontend/src/pages/field_team/Dashboard.js"],
+  "success_rate": {"backend": "N/A (frontend-only test)", "frontend": "100%"},
+  "test_credentials": "patoledev4@gmail.com / fieldteam123 (field_team). Used Chandra Deep Market retailer + Beetroot 400-450gm product for seeding.",
+  "seed_data_creation": "Created 3 test rejections for retailer Chandra Deep Market (Beetroot 400-450gm, qty=1, mrp=20, rejection_value=20) via POST /api/retailer-rejections. All were deleted during delete-flow verification (linked credit notes CN-CHA-0001, 0002, 0003 also removed).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 4 Today's Rejections modal issues have been verified fixed. Testing agent applied a small fix (refreshData → fetchPortfolioData) which main agent should review. No further retesting needed for this scope.",
+  "rca of the issue": "For issue #2 (spurious 'Failed to delete'): after adding local-state update logic (setTodayRejections filter), the handler also invoked refreshData() — a function name that never existed in this file (only fetchPortfolioData exists). JS threw ReferenceError, caught by the try/catch, whose else branch fired toast.error('Failed to delete rejection'). Reproduction: seed any rejection today, open Today's Rejections modal, click Trash → observe both success and failure toasts. Mitigation applied: renamed both calls to fetchPortfolioData()."
+}

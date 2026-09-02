@@ -1,5 +1,27 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Today's Rejections Modal UI Fixes ✅
+
+**Issues Reported:**
+1. Amount showing as ₹0 for line items and total
+2. Delete succeeds but shows "Failed to Delete" popup
+3. Need retailer-wise grouping like retailer portal
+4. Shows "kg rejected" text instead of proper format
+
+**Fixes Applied:**
+
+1. **Amount ₹0 Fix**: Changed from `rejection.value` → `rejection.rejection_value`
+2. **Failed to Delete Fix**: Function `refreshData()` was undefined; changed to `fetchPortfolioData()`
+3. **Retailer Grouping**: Modal now groups rejections by retailer with orange header showing:
+   - Retailer name
+   - Count of items
+   - Total rejection value
+4. **Text Format**: Changed from `{qty} kg rejected` → `{qty} qty`
+
+**Testing:** 100% frontend pass. All 4 issues verified fixed.
+
+**⚠️ REDEPLOY REQUIRED** - This fix needs to be deployed to Production.
+
 ### September 2, 2026 - CRITICAL BUG FIX: Today's Rejections Not Showing ✅
 
 **Issue Reported:**

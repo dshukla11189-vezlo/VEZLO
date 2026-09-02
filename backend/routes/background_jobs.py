@@ -166,7 +166,6 @@ async def run_recompute_dispatches_task(db: AsyncIOMotorDatabase, job_id: str, f
             return 100
         return 0
     
-    def is_combo_product(name):
         if not name:
             return False
         name_lower = name.lower()

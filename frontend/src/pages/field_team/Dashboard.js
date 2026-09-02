@@ -753,14 +753,21 @@ export default function FieldTeamDashboard() {
     setDeletingRejectionId(rejectionId);
     try {
       const response = await api.delete(`/api/retailer-rejections/${rejectionId}`);
-      toast.success(response.data.message || 'Rejection deleted successfully');
-      // Refresh today's rejections
-      loadTodayRejections();
-      // Also refresh all rejections for the charts
-      refreshData();
+      toast.success(response.data?.message || 'Rejection deleted successfully');
+      // Remove the deleted rejection from local state immediately for instant UI update
+      setTodayRejections(prev => prev.filter(r => r.id !== rejectionId));
+      // Also refresh all rejections for the charts in background
+      fetchPortfolioData();
     } catch (error) {
-      const errorMessage = error.response?.data?.detail || 'Failed to delete rejection';
-      toast.error(errorMessage);
+      // Check if the error is actually a success (item already deleted)
+      if (error.response?.status === 404) {
+        toast.success('Rejection deleted successfully');
+        setTodayRejections(prev => prev.filter(r => r.id !== rejectionId));
+        fetchPortfolioData();
+      } else {
+        const errorMessage = error.response?.data?.detail || 'Failed to delete rejection';
+        toast.error(errorMessage);
+      }
     } finally {
       setDeletingRejectionId(null);
     }
@@ -1916,61 +1923,86 @@ export default function FieldTeamDashboard() {
                 ) : todayRejections.length === 0 ? (
                   <p className="text-center text-gray-500 py-8">No rejections recorded today</p>
                 ) : (
-                  <div className="space-y-3">
-                    {todayRejections.map(rejection => {
-                      const retailer = assignedRetailersDetails.find(r => r.id === rejection.retailer_id);
-                      return (
-                        <div key={rejection.id} className="border rounded-lg p-3 hover:bg-gray-50">
-                          <div className="flex items-start justify-between">
-                            <div className="flex-1">
-                              <div className="font-medium text-sm">
-                                {retailer?.company_name || retailer?.name || 'Unknown Retailer'}
-                              </div>
-                              <div className="text-xs text-gray-600 mt-1">
-                                <span className="font-medium">{rejection.product_name}</span>
-                                {rejection.variant_name && <span className="text-gray-400"> ({rejection.variant_name})</span>}
-                              </div>
-                              <div className="flex items-center gap-4 mt-2 text-xs">
-                                <span className="text-red-600 font-semibold">
-                                  {rejection.rejected_quantity} {rejection.unit || 'kg'} rejected
-                                </span>
-                                <span className="text-gray-500">
-                                  ₹{(rejection.value || 0).toLocaleString()}
-                                </span>
-                                {rejection.credit_note_number && (
-                                  <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-[10px]">
-                                    CN: {rejection.credit_note_number}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[10px] text-gray-400 mt-1">
-                                Recorded at: {new Date(rejection.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-                              </div>
+                  <div className="space-y-4">
+                    {/* Group rejections by retailer */}
+                    {Object.entries(
+                      todayRejections.reduce((acc, rejection) => {
+                        const retailerId = rejection.retailer_id;
+                        if (!acc[retailerId]) {
+                          acc[retailerId] = {
+                            retailer_name: rejection.retailer_name || 'Unknown Retailer',
+                            rejections: [],
+                            total_value: 0,
+                            total_qty: 0
+                          };
+                        }
+                        acc[retailerId].rejections.push(rejection);
+                        acc[retailerId].total_value += (rejection.rejection_value || 0);
+                        acc[retailerId].total_qty += (rejection.quantity || 0);
+                        return acc;
+                      }, {})
+                    ).map(([retailerId, group]) => (
+                      <div key={retailerId} className="border rounded-lg overflow-hidden">
+                        {/* Retailer Header */}
+                        <div className="bg-orange-50 px-3 py-2 border-b">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-sm text-gray-800">{group.retailer_name}</span>
+                            <div className="text-xs text-gray-600">
+                              <span className="text-red-600 font-semibold">{group.rejections.length}</span> item(s) | 
+                              <span className="text-red-600 font-semibold ml-1">₹{group.total_value.toLocaleString()}</span>
                             </div>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                              onClick={() => handleDeleteRejection(rejection.id)}
-                              disabled={deletingRejectionId === rejection.id}
-                            >
-                              {deletingRejectionId === rejection.id ? (
-                                <RefreshCw className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Trash2 className="w-4 h-4" />
-                              )}
-                            </Button>
                           </div>
                         </div>
-                      );
-                    })}
+                        {/* Rejection Items */}
+                        <div className="divide-y">
+                          {group.rejections.map(rejection => (
+                            <div key={rejection.id} className="px-3 py-2 hover:bg-gray-50 flex items-center justify-between">
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 text-sm">
+                                  <span className="font-medium truncate">{rejection.product_name}</span>
+                                  {rejection.variant_name && (
+                                    <span className="text-gray-400 text-xs">({rejection.variant_name})</span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-3 mt-1 text-xs">
+                                  <span className="text-red-600 font-semibold">
+                                    {rejection.quantity} qty
+                                  </span>
+                                  <span className="text-gray-700 font-medium">
+                                    ₹{(rejection.rejection_value || 0).toLocaleString()}
+                                  </span>
+                                  {rejection.credit_note_number && (
+                                    <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-[10px]">
+                                      CN: {rejection.credit_note_number}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-red-600 hover:bg-red-50 hover:text-red-700 ml-2"
+                                onClick={() => handleDeleteRejection(rejection.id)}
+                                disabled={deletingRejectionId === rejection.id}
+                              >
+                                {deletingRejectionId === rejection.id ? (
+                                  <RefreshCw className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-4 h-4" />
+                                )}
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
               <div className="p-3 border-t bg-gray-50 flex-shrink-0">
                 <div className="text-xs text-gray-500">
                   Total: <span className="font-semibold text-red-600">{todayRejections.length}</span> rejection(s) | 
-                  Value: <span className="font-semibold">₹{todayRejections.reduce((sum, r) => sum + (r.value || 0), 0).toLocaleString()}</span>
+                  Value: <span className="font-semibold">₹{todayRejections.reduce((sum, r) => sum + (r.rejection_value || 0), 0).toLocaleString()}</span>
                 </div>
               </div>
             </div>

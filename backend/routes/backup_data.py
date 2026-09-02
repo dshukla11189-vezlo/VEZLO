@@ -159,7 +159,7 @@ async def sync_from_production(
     """
     import ast
     import json as json_lib
-    import httpx
+    # import httpx (already imported)
     import openpyxl
     from io import BytesIO
     
@@ -400,7 +400,7 @@ async def sync_from_production_direct(
     Pulls data directly from production API endpoints for 100% data sync.
     Use this when Excel backup doesn't include all collections.
     """
-    import httpx
+    # import httpx (already imported)
     
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can sync from production")
@@ -636,7 +636,7 @@ async def sync_from_production_full(
     Full sync from production including images.
     Supports both merge (update existing, add new) and replace (clear and import fresh) modes.
     """
-    import httpx
+    # import httpx (already imported)
     
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can sync from production")

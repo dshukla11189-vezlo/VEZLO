@@ -11,7 +11,7 @@ import { Checkbox } from '../../components/ui/checkbox';
 import { 
   Plus, Receipt, Filter, Calendar, Edit2, Trash2, RefreshCw, 
   CheckCircle, Clock, AlertCircle, DollarSign, Users, Search, Eye, IndianRupee,
-  Copy, Building2, UserPlus, FileSpreadsheet
+  Copy, Building2, UserPlus, FileSpreadsheet, X
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -1384,11 +1384,10 @@ export default function VariableExpenses() {
                           </td>
                           <td className="p-2 text-center">
                             <div className="flex items-center justify-center gap-1">
-                              {expense.payment_status === 'paid' && (
-                                <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleViewPayment(expense)} title="View Payment">
-                                  <Eye size={12} className="text-green-600" />
-                                </Button>
-                              )}
+                              {/* View button for ALL expenses */}
+                              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleViewPayment(expense)} title="View Details">
+                                <Eye size={12} className="text-blue-600" />
+                              </Button>
                               <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleCopyExpense(expense)} title="Copy Expense">
                                 <Copy size={12} className="text-purple-600" />
                               </Button>
@@ -1431,7 +1430,7 @@ export default function VariableExpenses() {
 
         {/* Add/Edit Dialog */}
         <Dialog open={showAddDialog} onOpenChange={setShowAddDialog}>
-          <DialogContent className="max-w-md max-h-[85vh] overflow-y-auto">
+          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{editingExpense ? 'Edit Expense' : 'Add Variable Expense'}</DialogTitle>
             </DialogHeader>
@@ -1704,9 +1703,35 @@ export default function VariableExpenses() {
                   {formData.split_type === 'selected' && (
                     <div className="mt-3 p-3 bg-gray-50 rounded border">
                       <label className="text-xs font-medium text-gray-700 mb-2 block">Select Retailers ({(formData.retailer_ids || []).length} selected)</label>
-                      <div className="max-h-40 overflow-y-auto space-y-1">
+                      
+                      {/* Selected Retailers as Chips */}
+                      {(formData.retailer_ids || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1 mb-3 p-2 bg-white rounded border">
+                          {(formData.retailer_ids || []).map(rid => {
+                            const retailer = retailers.find(r => r.id === rid);
+                            return (
+                              <span 
+                                key={rid} 
+                                className="inline-flex items-center gap-1 bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full text-xs"
+                              >
+                                {retailer?.company_name || retailer?.name || rid}
+                                <button 
+                                  type="button"
+                                  onClick={() => setFormData(prev => ({ ...prev, retailer_ids: (prev.retailer_ids || []).filter(id => id !== rid) }))}
+                                  className="hover:bg-blue-200 rounded-full p-0.5"
+                                >
+                                  <X size={12} />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      
+                      {/* Retailer Checkbox List */}
+                      <div className="max-h-40 overflow-y-auto space-y-1 border rounded bg-white p-2">
                         {retailers.filter(r => (r.status || 'active') !== 'churned').map(retailer => (
-                          <label key={retailer.id} className="flex items-center gap-2 cursor-pointer text-sm hover:bg-white p-1 rounded">
+                          <label key={retailer.id} className="flex items-center gap-2 cursor-pointer text-sm hover:bg-gray-50 p-1 rounded">
                             <input 
                               type="checkbox"
                               checked={(formData.retailer_ids || []).includes(retailer.id)}
@@ -1717,6 +1742,7 @@ export default function VariableExpenses() {
                                   setFormData(prev => ({ ...prev, retailer_ids: (prev.retailer_ids || []).filter(id => id !== retailer.id) }));
                                 }
                               }}
+                              className="w-4 h-4 text-blue-600 rounded"
                             />
                             {retailer.company_name || retailer.name || retailer.email}
                           </label>
@@ -1969,10 +1995,10 @@ export default function VariableExpenses() {
           </div>
         )}
 
-        {/* View Payment Modal */}
+        {/* View Expense Modal - Shows ALL details */}
         {showViewPaymentModal && viewingExpense && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl w-full max-w-md max-h-[90vh] flex flex-col">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-xl max-h-[90vh] flex flex-col">
               <div className="p-4 border-b bg-blue-50 flex-shrink-0">
                 <h3 className="text-lg font-semibold flex items-center gap-2">
                   <Eye size={20} className="text-blue-600" />
@@ -1980,112 +2006,166 @@ export default function VariableExpenses() {
                 </h3>
               </div>
               <div className="p-4 space-y-4 overflow-y-auto flex-1">
-                {/* Expense Summary */}
-                <div className="bg-gray-50 rounded-lg p-3 space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Category:</span>
-                    <span className="font-medium">{viewingExpense.category}</span>
+                {/* Basic Expense Info */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Date</p>
+                    <p className="font-medium">{viewingExpense.date?.split('T')[0]}</p>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Description:</span>
-                    <span className="font-medium">{viewingExpense.description || '-'}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">Paid To:</span>
-                    <span className="font-medium">{viewingExpense.paid_to || '-'}</span>
-                  </div>
-                  <div className="flex justify-between border-t pt-2">
-                    <span className="text-gray-600">Amount:</span>
-                    <span className="font-bold text-lg">₹{viewingExpense.amount?.toFixed(2)}</span>
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Category</p>
+                    <p className="font-medium">{viewingExpense.category || '-'}</p>
                   </div>
                 </div>
                 
-                {/* Payment History Section */}
-                <div className="bg-green-50 border border-green-200 rounded-lg p-3">
-                  <h4 className="text-sm font-semibold text-green-800 mb-2 flex items-center gap-2">
-                    <Clock size={14} /> Payment History
-                  </h4>
-                  <div className="space-y-2">
-                    {/* Original Payment */}
-                    <div className="bg-white border border-green-100 rounded p-2 text-xs">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        <span className="font-semibold text-green-700">₹{(viewingExpense.amount || 0).toFixed(2)}</span>
-                        <span className="text-gray-500 uppercase text-[10px] bg-gray-100 px-1 rounded">{viewingExpense.payment_mode || 'Cash'}</span>
-                        {viewingExpense.paid_by_type === 'employee' ? (
-                          <span className="text-purple-600 bg-purple-100 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                            EMPLOYEE PAID
-                          </span>
-                        ) : (
-                          <span className="text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                            COMPANY PAID
-                          </span>
-                        )}
-                      </div>
-                      {viewingExpense.payment_reference && (
-                        <div className="text-blue-700 font-medium mb-1">
-                          Ref #: {viewingExpense.payment_reference}
-                        </div>
-                      )}
-                      <div className="text-gray-600">
-                        <span>Paid on: {viewingExpense.payment_date?.split('T')[0] || viewingExpense.date?.split('T')[0]}</span>
-                        <span className="ml-2">by <strong className={viewingExpense.paid_by_type === 'employee' ? 'text-purple-700' : 'text-blue-700'}>
-                          {viewingExpense.paid_by || 'Company'}
-                        </strong></span>
-                      </div>
-                    </div>
-                    
-                    {/* Settlement/Reimbursement Record */}
-                    {viewingExpense.paid_by_type === 'employee' && (
-                      <>
-                        {viewingExpense.settlement_status === 'settled' && (
-                          <div className="bg-white border border-blue-100 rounded p-2 text-xs">
-                            <div className="flex items-center gap-2 mb-1 flex-wrap">
-                              <span className="font-semibold text-blue-700">₹{(viewingExpense.total_reimbursed || viewingExpense.amount || 0).toFixed(2)}</span>
-                              <span className="text-gray-500 uppercase text-[10px] bg-gray-100 px-1 rounded">{viewingExpense.settlement_mode || 'Bank Transfer'}</span>
-                              <span className="text-blue-600 bg-blue-100 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                                REIMBURSED
-                              </span>
-                            </div>
-                            {viewingExpense.settlement_reference && (
-                              <div className="text-blue-700 font-medium mb-1">
-                                Ref #: {viewingExpense.settlement_reference}
-                              </div>
-                            )}
-                            {viewingExpense.settlement_remarks && (
-                              <div className="text-gray-600 italic mb-1">
-                                "{viewingExpense.settlement_remarks}"
-                              </div>
-                            )}
-                            <div className="text-gray-600">
-                              <span>Settled on: {viewingExpense.settlement_date?.split('T')[0]}</span>
-                              <span className="ml-2">to <strong className="text-blue-700">{viewingExpense.paid_by}</strong></span>
-                            </div>
-                          </div>
-                        )}
-                        
-                        {viewingExpense.settlement_status === 'partial' && (
-                          <div className="bg-white border border-orange-100 rounded p-2 text-xs">
-                            <div className="flex items-center gap-2 mb-1 flex-wrap">
-                              <span className="font-semibold text-orange-700">₹{(viewingExpense.total_reimbursed || 0).toFixed(2)}</span>
-                              <span className="text-orange-600 bg-orange-100 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                                PARTIAL REIMBURSEMENT
-                              </span>
-                            </div>
-                            <div className="text-gray-600">
-                              <span>Remaining: ₹{((viewingExpense.amount || 0) - (viewingExpense.total_reimbursed || 0)).toFixed(2)}</span>
-                            </div>
-                          </div>
-                        )}
-                        
-                        {(viewingExpense.settlement_status === 'pending_reimbursement' || !viewingExpense.settlement_status || viewingExpense.settlement_status === 'pending') && (
-                          <div className="bg-orange-50 border border-orange-200 rounded p-2 text-xs">
-                            <span className="text-orange-700 font-medium">⏳ Reimbursement pending to {viewingExpense.paid_by}</span>
-                          </div>
-                        )}
-                      </>
-                    )}
+                <div className="bg-gray-50 rounded-lg p-3">
+                  <p className="text-xs text-gray-500 mb-1">Description</p>
+                  <p className="font-medium">{viewingExpense.description || '-'}</p>
+                </div>
+                
+                {/* Amount Details */}
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="bg-gray-50 rounded-lg p-3 text-center">
+                    <p className="text-xs text-gray-500 mb-1">Rate</p>
+                    <p className="font-medium">₹{viewingExpense.rate || viewingExpense.amount || 0}</p>
+                  </div>
+                  <div className="bg-gray-50 rounded-lg p-3 text-center">
+                    <p className="text-xs text-gray-500 mb-1">Qty</p>
+                    <p className="font-medium">{viewingExpense.quantity || 1}</p>
+                  </div>
+                  <div className="bg-green-50 rounded-lg p-3 text-center border border-green-200">
+                    <p className="text-xs text-gray-500 mb-1">Amount</p>
+                    <p className="font-bold text-lg text-green-700">₹{(viewingExpense.amount || 0).toLocaleString()}</p>
                   </div>
                 </div>
+                
+                {/* Vendor & Payment Details */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Paid To (Vendor)</p>
+                    <p className="font-medium">{viewingExpense.paid_to || '-'}</p>
+                  </div>
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Payment Mode</p>
+                    <p className="font-medium">{viewingExpense.payment_mode || 'Cash'}</p>
+                  </div>
+                </div>
+                
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Payment Status</p>
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                      viewingExpense.payment_status === 'paid' ? 'bg-green-100 text-green-700' :
+                      viewingExpense.payment_status === 'partially_paid' ? 'bg-yellow-100 text-yellow-700' :
+                      'bg-orange-100 text-orange-700'
+                    }`}>
+                      {viewingExpense.payment_status === 'paid' ? 'Paid' : 
+                       viewingExpense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending'}
+                    </span>
+                  </div>
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Receipt/Bill No</p>
+                    <p className="font-medium">{viewingExpense.receipt_no || '-'}</p>
+                  </div>
+                </div>
+                
+                {/* Vertical & Split Type */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Vertical</p>
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                      viewingExpense.vertical === 'qc' ? 'bg-purple-100 text-purple-700' :
+                      viewingExpense.vertical === 'retail' ? 'bg-blue-100 text-blue-700' :
+                      'bg-gray-200 text-gray-700'
+                    }`}>
+                      {viewingExpense.vertical === 'qc' ? 'QC Only' : 
+                       viewingExpense.vertical === 'retail' ? 'Retail Only' : 'All (Split Equally)'}
+                    </span>
+                  </div>
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Split Type</p>
+                    <p className="font-medium text-sm">
+                      {viewingExpense.split_type === 'selected' ? 'Selected Retailers' :
+                       viewingExpense.split_type === 'proportional' ? 'Proportional by Sales' :
+                       'All Active Retailers'}
+                    </p>
+                  </div>
+                </div>
+                
+                {/* Selected Retailers - if split_type is 'selected' */}
+                {viewingExpense.split_type === 'selected' && viewingExpense.retailer_ids?.length > 0 && (
+                  <div className="bg-blue-50 rounded-lg p-3 border border-blue-200">
+                    <p className="text-xs text-gray-500 mb-2">Selected Retailers ({viewingExpense.retailer_ids.length})</p>
+                    <div className="flex flex-wrap gap-1">
+                      {viewingExpense.retailer_ids.map(rid => {
+                        const retailer = retailers.find(r => r.id === rid);
+                        return (
+                          <span key={rid} className="bg-white px-2 py-0.5 rounded text-xs border">
+                            {retailer?.company_name || retailer?.name || rid}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                
+                {/* Paid By Info */}
+                <div className={`rounded-lg p-3 ${viewingExpense.paid_by_type === 'employee' ? 'bg-purple-50 border border-purple-200' : 'bg-blue-50 border border-blue-200'}`}>
+                  <p className="text-xs text-gray-500 mb-1">Paid By</p>
+                  <div className="flex items-center gap-2">
+                    {viewingExpense.paid_by_type === 'employee' ? (
+                      <span className="text-purple-600 bg-purple-100 px-2 py-0.5 rounded text-xs font-medium">EMPLOYEE</span>
+                    ) : (
+                      <span className="text-blue-600 bg-blue-100 px-2 py-0.5 rounded text-xs font-medium">COMPANY</span>
+                    )}
+                    <span className="font-medium">{viewingExpense.paid_by || 'Company'}</span>
+                  </div>
+                  {viewingExpense.payment_reference && (
+                    <p className="text-sm mt-1 text-gray-600">Ref: {viewingExpense.payment_reference}</p>
+                  )}
+                  {viewingExpense.payment_date && (
+                    <p className="text-sm text-gray-600">Payment Date: {viewingExpense.payment_date?.split('T')[0]}</p>
+                  )}
+                </div>
+                
+                {/* Settlement/Reimbursement Section - Only for employee paid */}
+                {viewingExpense.paid_by_type === 'employee' && (
+                  <div className="bg-green-50 border border-green-200 rounded-lg p-3">
+                    <h4 className="text-sm font-semibold text-green-800 mb-2 flex items-center gap-2">
+                      <Clock size={14} /> Reimbursement Status
+                    </h4>
+                    {viewingExpense.settlement_status === 'settled' && (
+                      <div className="bg-white border border-green-100 rounded p-2 text-xs">
+                        <div className="flex items-center gap-2 mb-1 flex-wrap">
+                          <span className="font-semibold text-green-700">₹{(viewingExpense.total_reimbursed || viewingExpense.amount || 0).toFixed(2)}</span>
+                          <span className="text-gray-500 uppercase text-[10px] bg-gray-100 px-1 rounded">{viewingExpense.settlement_mode || 'Bank Transfer'}</span>
+                          <span className="text-green-600 bg-green-100 px-1.5 py-0.5 rounded text-[10px] font-medium">REIMBURSED</span>
+                        </div>
+                        {viewingExpense.settlement_reference && (
+                          <p className="text-blue-700 font-medium mb-1">Ref #: {viewingExpense.settlement_reference}</p>
+                        )}
+                        {viewingExpense.settlement_remarks && (
+                          <p className="text-gray-600 italic mb-1">"{viewingExpense.settlement_remarks}"</p>
+                        )}
+                        <p className="text-gray-600">Settled on: {viewingExpense.settlement_date?.split('T')[0]}</p>
+                      </div>
+                    )}
+                    {viewingExpense.settlement_status === 'partial' && (
+                      <div className="bg-white border border-orange-100 rounded p-2 text-xs">
+                        <div className="flex items-center gap-2 mb-1 flex-wrap">
+                          <span className="font-semibold text-orange-700">₹{(viewingExpense.total_reimbursed || 0).toFixed(2)}</span>
+                          <span className="text-orange-600 bg-orange-100 px-1.5 py-0.5 rounded text-[10px] font-medium">PARTIAL</span>
+                        </div>
+                        <p className="text-gray-600">Remaining: ₹{((viewingExpense.amount || 0) - (viewingExpense.total_reimbursed || 0)).toFixed(2)}</p>
+                      </div>
+                    )}
+                    {(viewingExpense.settlement_status === 'pending_reimbursement' || !viewingExpense.settlement_status || viewingExpense.settlement_status === 'pending') && (
+                      <div className="bg-orange-50 border border-orange-200 rounded p-2 text-xs">
+                        <span className="text-orange-700 font-medium">⏳ Reimbursement pending to {viewingExpense.paid_by}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 
                 {/* Settle Button for Employee Paid Expenses */}
                 {viewingExpense.paid_by_type === 'employee' && viewingExpense.settlement_status !== 'settled' && (

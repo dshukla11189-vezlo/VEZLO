@@ -1,5 +1,32 @@
 # Vezlo - Product Requirements Document
 
+### September 2, 2026 - Variable Expense UI Enhancements ✅
+
+**Enhancement 1: View Button for All Expenses**
+- Added Eye (view) button to ALL expenses in the actions column (previously only for settled expenses)
+- Location: `/app/frontend/src/pages/admin/VariableExpenses.js` line ~1386
+
+**Enhancement 2: Comprehensive View Modal**
+- Enhanced the View modal to show ALL expense details (not just payment history):
+  - Basic info: Date, Category, Description
+  - Amount details: Rate, Quantity, Amount
+  - Vendor & Payment: Paid To, Payment Mode, Payment Status, Receipt No
+  - Allocation: Vertical (QC/Retail/All), Split Type
+  - Selected Retailers: Displayed as chips when split_type is "selected"
+  - Paid By: Company/Employee with badge
+  - Reimbursement Status: For employee-paid expenses
+- Modal includes "Close" and "Edit" buttons at bottom
+
+**Enhancement 3: Wider Expense Dialogs**
+- Changed Add/Edit dialog from `max-w-md` to `max-w-xl` for less scrolling
+- View modal also widened to `max-w-xl`
+
+**Enhancement 4: Retailer Selection UX Improvement**
+- When "Select specific retailers" split type is chosen:
+  - Selected retailers appear as blue chips above the checkbox list
+  - Each chip has an X button to quickly remove that retailer
+  - Provides visual feedback of selections and easy removal
+
 ### September 2, 2026 - Variable Expense Allocation Fix & Churned Retailer Controls ✅
 
 **Feature 1: Block Churned Retailers from Login**

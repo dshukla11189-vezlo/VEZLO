@@ -1,16 +1,26 @@
 # Vezlo - Product Requirements Document
 
-### September 2, 2026 - Churned Retailer Login Block & Pending Payment Validation ✅
-- **Feature 1: Block Churned Retailers from Login**:
-  - **Location**: `/app/backend/routes/auth.py` (lines 125-127)
-  - **Behavior**: When a retailer with `status: "churned"` tries to login, they receive HTTP 403 with message "Your account has been deactivated. Please contact support."
-  - **UI**: Toast notification shows the deactivation message
+### September 2, 2026 - Variable Expense Allocation Fix & Churned Retailer Controls ✅
 
-- **Feature 2: Prevent Churn with Pending Payments**:
-  - **Location**: `/app/backend/routes/users.py` (lines 225-255)
-  - **Behavior**: Before marking a retailer as churned, the system checks for pending invoices (payment_status = pending/partial or unpaid amount > 0)
-  - **Validation**: If total pending amount > 0, returns HTTP 400 with message "Cannot mark retailer as churned. There is ₹X pending payment across N invoice(s). Please clear all payments first."
-  - **Allows churn**: Only if all invoices are fully paid (total_pending <= 0)
+**Feature 1: Block Churned Retailers from Login**
+- **Location**: `/app/backend/routes/auth.py` (lines 125-127)
+- **Behavior**: Retailers with `status: "churned"` receive HTTP 403: "Your account has been deactivated. Please contact support."
+
+**Feature 2: Prevent Churn with Pending Payments**
+- **Location**: `/app/backend/routes/users.py` (lines 225-255)
+- **Behavior**: Before marking churned, system checks for pending invoices. Blocks if total_pending > 0
+
+**Feature 3: Variable Expense Allocation - Exclude Churned Retailers**
+- **Problem**: Variable expenses were being allocated to ALL retailers including churned ones
+- **Solution**: 
+  1. Updated `/api/retailers` endpoint to exclude churned retailers by default (`/app/backend/routes/retailer_portal.py`)
+  2. Added `include_churned=true` query param for cases where all retailers are needed
+  3. Backend allocation logic (already implemented in `dashboard_analytics.py`) uses `get_active_retailers_on_date()` to only allocate to retailers who were ACTIVE on the expense date
+- **Logic**:
+  - If retailer is currently "active" → Include in allocation
+  - If retailer is "churned" with `churned_at` date ON OR AFTER expense date → Include (was active on that day)
+  - If retailer is "churned" with `churned_at` date BEFORE expense date → Exclude (was already churned)
+  - If retailer's `first_dispatch_date` is AFTER expense date → Exclude (hadn't started yet)
 
 ## Changelog (August 2026)
 

@@ -301,8 +301,15 @@ async def attach_credit_notes_to_rejections(rejections: list) -> list:
 
 # Get all retailers (for dropdowns)
 @router.get("/retailers")
-async def get_retailers(current_user: dict = Depends(get_current_user)):
-    retailers = await db.users.find({"role": "retailer"}, {"_id": 0, "password": 0}).to_list(500)
+async def get_retailers(
+    include_churned: bool = False,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get all retailers. By default excludes churned retailers."""
+    query = {"role": "retailer"}
+    if not include_churned:
+        query["status"] = {"$ne": "churned"}
+    retailers = await db.users.find(query, {"_id": 0, "password": 0}).to_list(500)
     return retailers
 
 # ------------ RETAILER INDENTS ------------

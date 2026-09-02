@@ -5,6 +5,17 @@
 - **Password**: admin123
 - **URL**: https://harvest-hub-384.preview.emergentagent.com
 
+## Retailer Portal Test Accounts
+| Shop Name | Email | Password | Status |
+|-----------|-------|----------|--------|
+| Bagwan Fruit Shop, Baner | jameel@gmail.com | retailer123 | Active |
+| Bhairavnath Provision Stores | sunil@gmail.com | retailer123 | Active |
+
+## Churned Retailer (for testing login block)
+| Shop Name | Email | Status |
+|-----------|-------|--------|
+| Balaji Agro Mart, Baner | mayaa.mane@gmail.com | Churned |
+
 ## Staff Account (Vanita Chopade)
 - **Email**: vanitachopade99@gmail.com
 - **Password**: staff123

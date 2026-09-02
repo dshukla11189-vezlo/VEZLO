@@ -1,0 +1,23 @@
+{
+  "summary": "Verified Route Plan bug fix for 2026-09-02. API now returns 4 zones with 18 retailers total (Pune East 1: 4, Pune East 2: 7, Pune South: 1, Pune West: 6), total qty=968, and is_saved=False confirming fresh generation from indent/dispatch data. All 5 pytest tests passed.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_route_plan_bug_fix.py",
+    "/app/test_reports/pytest/route_plan_bug_fix.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "route_plan.py get_route_plan: When saved plan exists it is returned as-is even if stale (as originally reported). Consider re-syncing saved plan with latest indents/dispatches or providing an admin 'regenerate' endpoint so users don't have to manually delete DB records.",
+    "generate_route_plan_from_indents: uses regex $regex on indent_date/dispatch_date which is not indexed-friendly; consider storing normalized date field for query performance.",
+    "field_team_map defaults new users to 'Unassigned' via .get(assigned_to, 'Unassigned') but path is only used when assigned_to truthy, minor redundancy."
+  ],
+  "updated_files": ["/app/backend/tests/test_route_plan_bug_fix.py"],
+  "success_rate": {"backend": "100%", "frontend": "N/A"},
+  "test_credentials": "admin@freshflow.com / admin123 (login endpoint uses 'identifier' field, not 'email')",
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Route plan API works correctly for fresh generation. Watch out: /api/auth/login expects 'identifier' key not 'email'. If a saved route_plans doc exists for a date it will be returned as-is (stale data risk). Add a 'regenerate' capability if needed.",
+  "rca of the issue": "Root cause: stale document existed in db.route_plans collection for 2026-09-02 containing only 7 retailers in 2 zones from earlier testing. GET /api/route-plan short-circuits and returns any saved plan (line 96-102 in route_plan.py) before regenerating from indents. Once the old record was deleted, API correctly regenerated: 18 retailers / 4 zones / 968 qty. Mitigation: consider auto-refresh/merge of saved plans against latest indents or expose a 'regenerate' admin action."
+}

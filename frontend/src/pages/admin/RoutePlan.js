@@ -10,7 +10,7 @@
  * - Save and Print functionality
  */
 import React, { useState, useEffect, useCallback } from 'react';
-import { Calendar, Truck, Save, Printer, RefreshCw, GripVertical, ChevronDown, ChevronUp } from 'lucide-react';
+import { Calendar, Truck, Save, Printer, RefreshCw, GripVertical, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
 import api from '../../utils/api';
@@ -221,12 +221,18 @@ const RoutePlan = ({ userRole = 'admin' }) => {
   );
 
   // Load route plan for selected date
-  const loadRoutePlan = useCallback(async () => {
+  const loadRoutePlan = useCallback(async (regenerate = false) => {
     setLoading(true);
     try {
-      const response = await api.get(`/api/route-plan?date=${date}`);
+      const url = regenerate 
+        ? `/api/route-plan?date=${date}&regenerate=true`
+        : `/api/route-plan?date=${date}`;
+      const response = await api.get(url);
       setRoutePlan(response.data);
       setHasChanges(false);
+      if (regenerate) {
+        toast.success('Route plan regenerated from latest indent data');
+      }
     } catch (error) {
       console.error('Error loading route plan:', error);
       toast.error('Failed to load route plan');
@@ -466,11 +472,25 @@ const RoutePlan = ({ userRole = 'admin' }) => {
           <Button
             variant="outline"
             size="sm"
-            onClick={loadRoutePlan}
+            onClick={() => loadRoutePlan(false)}
             disabled={loading}
           >
             <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
             Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (window.confirm('This will discard any saved changes and regenerate from latest indent data. Continue?')) {
+                loadRoutePlan(true);
+              }
+            }}
+            disabled={loading}
+            className="text-orange-600 border-orange-300 hover:bg-orange-50"
+          >
+            <RotateCcw className="w-4 h-4 mr-2" />
+            Regenerate
           </Button>
         </div>
         

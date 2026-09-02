@@ -72,6 +72,7 @@ async def get_field_team_name(user_id: str) -> str:
 @router.get("/route-plan")
 async def get_route_plan(
     date: str,
+    regenerate: bool = False,
     current_user: dict = Depends(get_current_user)
 ):
     """
@@ -80,6 +81,7 @@ async def get_route_plan(
     
     Args:
         date: Date in YYYY-MM-DD format
+        regenerate: If True, ignore saved plan and regenerate from fresh data
     
     Returns:
         Route plan with zones, retailers, vehicle assignments
@@ -87,19 +89,24 @@ async def get_route_plan(
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Only admin/staff can access route plan")
     
-    # Check if saved plan exists
-    saved_plan = await db.route_plans.find_one(
-        {"date": date},
-        {"_id": 0}
-    )
-    
-    if saved_plan:
-        # Return saved plan with field team names populated
-        for zone in saved_plan.get("zones", []):
-            for retailer in zone.get("retailers", []):
-                if retailer.get("assigned_to") and not retailer.get("assigned_to_name"):
-                    retailer["assigned_to_name"] = await get_field_team_name(retailer["assigned_to"])
-        return saved_plan
+    # Check if saved plan exists (unless regenerate is requested)
+    if not regenerate:
+        saved_plan = await db.route_plans.find_one(
+            {"date": date},
+            {"_id": 0}
+        )
+        
+        if saved_plan:
+            # Return saved plan with field team names populated
+            for zone in saved_plan.get("zones", []):
+                for retailer in zone.get("retailers", []):
+                    if retailer.get("assigned_to") and not retailer.get("assigned_to_name"):
+                        retailer["assigned_to_name"] = await get_field_team_name(retailer["assigned_to"])
+            return saved_plan
+    else:
+        # Delete old saved plan if regenerating
+        await db.route_plans.delete_one({"date": date})
+        logger.info(f"Regenerating route plan for {date} - deleted old saved plan")
     
     # Generate plan from indent data
     return await generate_route_plan_from_indents(date)

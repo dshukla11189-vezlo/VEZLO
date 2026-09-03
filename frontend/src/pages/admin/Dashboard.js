@@ -598,6 +598,8 @@ export default function AdminDashboard() {
   const [loadingProductPnl, setLoadingProductPnl] = useState(false);
   const [productVertical, setProductVertical] = useState('all'); // 'all', 'qc', 'retail'
   const [productPnlRawData, setProductPnlRawData] = useState([]); // Store raw line items for filtering
+  const [productSortColumn, setProductSortColumn] = useState('sales_amount'); // Default sort by sales
+  const [productSortDirection, setProductSortDirection] = useState('desc'); // 'asc' or 'desc'
   
   // Persist product date filters
   useEffect(() => {
@@ -612,6 +614,87 @@ export default function AdminDashboard() {
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [productDetailData, setProductDetailData] = useState([]);
   const [loadingProductDetail, setLoadingProductDetail] = useState(false);
+
+  // Handle product P&L table column sorting
+  const handleProductSort = (column) => {
+    if (productSortColumn === column) {
+      // Toggle direction if same column
+      setProductSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      // New column, default to descending (highest first)
+      setProductSortColumn(column);
+      setProductSortDirection('desc');
+    }
+  };
+
+  // Sort productPnlData based on current sort settings
+  const sortedProductPnlData = useMemo(() => {
+    if (!productPnlData || productPnlData.length === 0) return [];
+    
+    return [...productPnlData].sort((a, b) => {
+      let aVal, bVal;
+      
+      switch (productSortColumn) {
+        case 'product':
+          aVal = (a.product || '').toLowerCase();
+          bVal = (b.product || '').toLowerCase();
+          break;
+        case 'sales_amount':
+          aVal = a.sales_amount || 0;
+          bVal = b.sales_amount || 0;
+          break;
+        case 'sales_qty':
+          aVal = a.sales_qty || 0;
+          bVal = b.sales_qty || 0;
+          break;
+        case 'purchase_amount':
+          aVal = a.purchase_amount || 0;
+          bVal = b.purchase_amount || 0;
+          break;
+        case 'purchase_qty':
+          aVal = a.purchase_qty || 0;
+          bVal = b.purchase_qty || 0;
+          break;
+        case 'wastage_amount':
+          aVal = a.wastage_amount || 0;
+          bVal = b.wastage_amount || 0;
+          break;
+        case 'rejection_amount':
+          aVal = a.rejection_amount || 0;
+          bVal = b.rejection_amount || 0;
+          break;
+        case 'commission_amount':
+          aVal = a.commission_amount || 0;
+          bVal = b.commission_amount || 0;
+          break;
+        case 'profit':
+          aVal = a.profit || 0;
+          bVal = b.profit || 0;
+          break;
+        case 'margin':
+          aVal = a.margin || 0;
+          bVal = b.margin || 0;
+          break;
+        case 'profit_per_unit':
+          aVal = a.profit_per_unit || 0;
+          bVal = b.profit_per_unit || 0;
+          break;
+        default:
+          aVal = a.sales_amount || 0;
+          bVal = b.sales_amount || 0;
+      }
+      
+      // For strings, use localeCompare
+      if (typeof aVal === 'string') {
+        return productSortDirection === 'asc' 
+          ? aVal.localeCompare(bVal) 
+          : bVal.localeCompare(aVal);
+      }
+      
+      // For numbers
+      return productSortDirection === 'asc' ? aVal - bVal : bVal - aVal;
+    });
+  }, [productPnlData, productSortColumn, productSortDirection]);
 
   // Toggle customer date expand
   const toggleCustomerDateExpand = (date) => {
@@ -3495,8 +3578,22 @@ export default function AdminDashboard() {
                 <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
                   <CardTitle className="text-sm flex items-center gap-2">
                     <Package size={16} /> Product-wise P&L
-                    <span className="text-xs font-normal text-gray-500">(Sorted by Sales)</span>
-                    <span className="px-2 py-0.5 bg-gray-100 rounded text-xs text-gray-600">{productPnlData.length} items</span>
+                    <span className="text-xs font-normal text-gray-500">
+                      (Sorted by {
+                        productSortColumn === 'product' ? 'Product' :
+                        productSortColumn === 'sales_amount' ? 'Sales' :
+                        productSortColumn === 'sales_qty' ? 'Sales Qty' :
+                        productSortColumn === 'purchase_amount' ? 'COGS' :
+                        productSortColumn === 'purchase_qty' ? 'COGS Qty' :
+                        productSortColumn === 'wastage_amount' ? 'Wastage' :
+                        productSortColumn === 'rejection_amount' ? 'Rejection' :
+                        productSortColumn === 'commission_amount' ? 'Commission' :
+                        productSortColumn === 'profit' ? 'Gross P/L' :
+                        productSortColumn === 'margin' ? 'Margin' :
+                        productSortColumn === 'profit_per_unit' ? '₹/Unit' : 'Sales'
+                      } {productSortDirection === 'asc' ? '↑' : '↓'})
+                    </span>
+                    <span className="px-2 py-0.5 bg-gray-100 rounded text-xs text-gray-600">{sortedProductPnlData.length} items</span>
                   </CardTitle>
                   <div className="flex items-center gap-2">
                     <Calendar size={14} className="text-gray-400" />
@@ -3567,30 +3664,140 @@ export default function AdminDashboard() {
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 border-b">
                     <tr>
-                      <th className="p-2.5 text-left font-medium text-gray-600">PRODUCT</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">SALES (₹)</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">SALES QTY</th>
-                      <th className="p-2.5 text-right font-medium text-orange-600">COGS (₹)</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">COGS QTY</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">WASTAGE</th>
+                      <th 
+                        className="p-2.5 text-left font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('product')}
+                      >
+                        <div className="flex items-center gap-1">
+                          PRODUCT
+                          {productSortColumn === 'product' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('sales_amount')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          SALES (₹)
+                          {productSortColumn === 'sales_amount' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('sales_qty')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          SALES QTY
+                          {productSortColumn === 'sales_qty' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-orange-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('purchase_amount')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          COGS (₹)
+                          {productSortColumn === 'purchase_amount' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} className="text-orange-600" /> : <ArrowDown size={12} className="text-orange-600" />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('purchase_qty')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          COGS QTY
+                          {productSortColumn === 'purchase_qty' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('wastage_amount')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          WASTAGE
+                          {productSortColumn === 'wastage_amount' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
                       {productVertical === 'retail' && (
                         <>
-                          <th className="p-2.5 text-right font-medium text-pink-600">REJECTION</th>
-                          <th className="p-2.5 text-right font-medium text-purple-600">COMMISSION</th>
+                          <th 
+                            className="p-2.5 text-right font-medium text-pink-600 cursor-pointer hover:bg-gray-100 select-none"
+                            onClick={() => handleProductSort('rejection_amount')}
+                          >
+                            <div className="flex items-center justify-end gap-1">
+                              REJECTION
+                              {productSortColumn === 'rejection_amount' && (
+                                productSortDirection === 'asc' ? <ArrowUp size={12} className="text-pink-600" /> : <ArrowDown size={12} className="text-pink-600" />
+                              )}
+                            </div>
+                          </th>
+                          <th 
+                            className="p-2.5 text-right font-medium text-purple-600 cursor-pointer hover:bg-gray-100 select-none"
+                            onClick={() => handleProductSort('commission_amount')}
+                          >
+                            <div className="flex items-center justify-end gap-1">
+                              COMMISSION
+                              {productSortColumn === 'commission_amount' && (
+                                productSortDirection === 'asc' ? <ArrowUp size={12} className="text-purple-600" /> : <ArrowDown size={12} className="text-purple-600" />
+                              )}
+                            </div>
+                          </th>
                         </>
                       )}
-                      <th className="p-2.5 text-right font-medium text-gray-600">GROSS P/L</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">MARGIN %</th>
-                      <th className="p-2.5 text-right font-medium text-gray-600">₹/UNIT</th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('profit')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          GROSS P/L
+                          {productSortColumn === 'profit' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('margin')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          MARGIN %
+                          {productSortColumn === 'margin' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
+                      <th 
+                        className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
+                        onClick={() => handleProductSort('profit_per_unit')}
+                      >
+                        <div className="flex items-center justify-end gap-1">
+                          ₹/UNIT
+                          {productSortColumn === 'profit_per_unit' && (
+                            productSortDirection === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+                          )}
+                        </div>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {productPnlData.length === 0 ? (
+                    {sortedProductPnlData.length === 0 ? (
                       <tr>
                         <td colSpan={productVertical === 'retail' ? 11 : 9} className="p-4 text-center text-gray-400">No products</td>
                       </tr>
                     ) : (
-                      productPnlData.map((p, idx) => (
+                      sortedProductPnlData.map((p, idx) => (
                         <tr key={idx} className="border-b hover:bg-gray-50">
                           <td className="p-2.5 font-medium">
                             <button 

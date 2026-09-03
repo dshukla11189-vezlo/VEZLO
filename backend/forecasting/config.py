@@ -150,16 +150,29 @@ AUTO_INDENT_BUFFER_PCT = 0.05  # +5%
 AUTO_INDENT_MIN_QTY = 1
 
 # =============================================================================
-# Dispatch-frequency scaling (fixes zero-inflation problem)
+# Product-level aggregation (fixes variant fragmentation)
 #
-# The forecast model is trained on settled_net_sales, which only contains
-# rows for days a variant was actually dispatched. So the model predicts
-# "expected qty WHEN dispatched", not "expected qty PER CALENDAR DAY".
+# Variants (weight packs like "190-210 gm", "100+ gm", "With Roots") change
+# over time. The forecast model treats each as a separate time series, which
+# leads to sparse data and bad predictions when a retailer switches variants.
 #
-# To convert to per-calendar-day demand, we multiply by the historical
-# dispatch frequency = days_dispatched / active_window_days.
-# Additionally, variants dispatched too infrequently are dropped from the
-# indent (they're ad-hoc orders, not routine).
+# When AGGREGATE_AT_PRODUCT_LEVEL=True (recommended), the pipeline sums qty
+# across ALL variants of the same product per (retailer, product, day) and
+# forecasts at the PRODUCT level. Variants are unified — this is what a
+# routine daily indent actually needs.
+# =============================================================================
+AGGREGATE_AT_PRODUCT_LEVEL = True
+
+# =============================================================================
+# Dispatch-frequency filtering (drops ad-hoc / occasional products)
+#
+# For each (retailer, product), compute the fraction of days in the recent
+# window where the product was dispatched. Products dispatched below the
+# threshold are treated as ad-hoc orders and skipped from the auto-indent.
+#
+# NOTE: We no longer SCALE forecast_qty by this frequency — that was the
+# earlier bug that made "high-frequency but daily-variable" products (like
+# Coriander) come out too low. We only use frequency as a filter now.
 # =============================================================================
 DISPATCH_FREQUENCY_WINDOW_DAYS = 30      # look back window for frequency calc
-DISPATCH_FREQUENCY_MIN_THRESHOLD = 0.10  # drop items dispatched <10% of days
+DISPATCH_FREQUENCY_MIN_THRESHOLD = 0.15  # drop products dispatched <15% (<~5/30 days)

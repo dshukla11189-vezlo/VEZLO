@@ -34,6 +34,7 @@ from .config import (
     CONSECUTIVE_ZERO_DAYS_DORMANCY,
     REJECTION_WINDOW_DAYS, REJECTION_WINDOW_DEFAULT,
     DISPATCH_FREQUENCY_WINDOW_DAYS,
+    AGGREGATE_AT_PRODUCT_LEVEL,
 )
 from .db import get_db
 
@@ -139,6 +140,54 @@ def _load_rejections(db, retailer_ids=None) -> pd.DataFrame:
     df["total_rejected_qty"] = pd.to_numeric(df["total_rejected_qty"], errors="coerce").fillna(0)
     df["variant_id"] = df["variant_id"].fillna("").astype(str)
     return df
+
+
+# =============================================================================
+# 2b. (Optional) Collapse variants into product-level rows
+# =============================================================================
+def _collapse_to_product_level(dispatches: pd.DataFrame,
+                               rejections: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Sum quantities across ALL variants of the same (retailer, product, day)
+    so the downstream pipeline forecasts at product level.
+
+    This solves the variant-fragmentation problem: when a retailer switches
+    between weight packs ("190-210 gm" -> "100+ gm"), the per-variant time
+    series becomes sparse and the model produces bad predictions. At the
+    product level, the demand signal is stable regardless of pack size.
+    """
+    if dispatches.empty:
+        return dispatches, rejections
+
+    log.info("[FEATURE_TABLE] Collapsing variants into product-level rows...")
+
+    # Dispatches: sum indent_qty, supplied_qty per (retailer, product, date)
+    disp_agg = (
+        dispatches.groupby(["retailer_id", "product_id", "dispatch_date"], as_index=False)
+        .agg({
+            "indent_qty":    "sum",
+            "supplied_qty":  "sum",
+            "mrp":           "mean",
+            "product_name":  "first",
+            "retailer_name": "first",
+            "dispatch_id":   "first",
+        })
+    )
+    disp_agg["variant_id"] = ""
+    disp_agg["variant_name"] = ""
+
+    # Rejections: sum total_rejected_qty per (retailer, product, source_dispatch_date)
+    if rejections is None or rejections.empty:
+        rej_agg = rejections
+    else:
+        rej_agg = (
+            rejections.groupby(["retailer_id", "product_id", "source_dispatch_date"], as_index=False)
+            .agg({"total_rejected_qty": "sum"})
+        )
+        rej_agg["variant_id"] = ""
+
+    log.info(f"  Dispatches after collapse: {len(disp_agg)} rows (was {len(dispatches)})")
+    return disp_agg, rej_agg
 
 
 # =============================================================================
@@ -486,6 +535,11 @@ def build_feature_table(retailer_ids=None, today: date = None, replace_all: bool
     rejections = _load_rejections(db, retailer_ids)
     retailers  = _load_retailers(db)
     products   = _load_products(db)
+
+    # Optionally collapse variants into product-level rows (recommended default).
+    # See config.AGGREGATE_AT_PRODUCT_LEVEL for the rationale.
+    if AGGREGATE_AT_PRODUCT_LEVEL:
+        dispatches, rejections = _collapse_to_product_level(dispatches, rejections)
 
     df = _join_and_enrich(dispatches, rejections, retailers, products, today)
     df = _add_rolling_features(df)

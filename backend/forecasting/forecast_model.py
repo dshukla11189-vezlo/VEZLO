@@ -303,17 +303,11 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
     point, lower, upper = _apply_lifecycle_bias(point, lower, upper, lifecycle_dur)
     point, zone_alert = _apply_zone_cap(point, zone_median)
 
-    # ---- Dispatch-frequency scaling (fixes zero-inflation) ----
-    # The model was trained only on days when this variant was actually
-    # dispatched, so it predicts "expected qty WHEN dispatched". Multiply by
-    # dispatch_frequency to convert to "expected qty PER CALENDAR DAY".
-    #
-    # We keep the raw "per-dispatch" prediction available in forecast_upper
-    # (so operators can see the max potential if they choose to send it).
-    if dispatch_frequency > 0:
-        point = point * dispatch_frequency
-        lower = lower * dispatch_frequency
-        # upper stays at per-dispatch estimate (bounded confidence signal)
+    # NOTE: We do NOT scale by dispatch_frequency here.
+    # An auto-indent is asking "how much to send WHEN we dispatch on this day",
+    # so we want per-dispatch qty (which is what the model predicts).
+    # Frequency is only used downstream as a filter to drop products that are
+    # rarely ordered by this retailer.
 
     if is_dormant_flag:
         primary_alert = ALERT_DORMANT

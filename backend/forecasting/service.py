@@ -148,14 +148,24 @@ async def _generate_auto_indent_v2(
         }
 
     # --- Step 2: build indent items ---
+    # NOTE: forecasts are now at PRODUCT LEVEL (variants collapsed in pipeline).
+    # So each forecast row represents one product for one date.
     tier = forecasts[0].get("retailer_tier", "New")
     model_used = forecasts[0].get("model_used", "unknown")
 
-    # Group by product_id: unify variants (per user's earlier design decision)
-    by_product = {}
     dormant_products = 0
     filtered_infrequent = 0
     alert_counts = {}
+    indent_items = []
+
+    def _num(v, default=0.0):
+        try:
+            x = float(v)
+            if x != x or x in (float("inf"), float("-inf")):
+                return default
+            return x
+        except (TypeError, ValueError):
+            return default
 
     for f in forecasts:
         alert = f.get("alert_flag", ALERT_NONE)
@@ -166,66 +176,35 @@ async def _generate_auto_indent_v2(
             dormant_products += 1
             continue
 
-        # Filter out ad-hoc items — variants dispatched too infrequently
-        # (< threshold of days in the recent window) should not appear in a
-        # daily auto-indent. They're occasional orders, not routine demand.
+        # Filter out ad-hoc products — those dispatched too infrequently to
+        # this retailer in the recent window (< threshold). These are one-off
+        # orders, not routine demand.
         frequency = f.get("dispatch_frequency")
         if frequency is not None and frequency < DISPATCH_FREQUENCY_MIN_THRESHOLD:
             filtered_infrequent += 1
             continue
 
-        pid = f["product_id"]
-        pname = f.get("product_name") or ""
-
-        # Defensive: guard against NaN/None slipping through
-        def _num(v, default=0.0):
-            try:
-                x = float(v)
-                if x != x or x in (float("inf"), float("-inf")):
-                    return default
-                return x
-            except (TypeError, ValueError):
-                return default
-
-        qty = _num(f.get("forecast_qty"))
-        qty_buffered = qty * (1.0 + AUTO_INDENT_BUFFER_PCT)
-
-        if pid not in by_product:
-            by_product[pid] = {
-                "product_id": pid,
-                "product_name": pname,
-                "qty_total": 0.0,
-                "variant_id": f.get("variant_id", ""),
-                "variant_name": f.get("variant_name", ""),
-                "forecast_lower": 0.0,
-                "forecast_upper": 0.0,
-                "model_used": f.get("model_used", model_used),
-                "alert_flag": alert,
-            }
-        by_product[pid]["qty_total"] += qty_buffered
-        by_product[pid]["forecast_lower"] += _num(f.get("forecast_lower"))
-        by_product[pid]["forecast_upper"] += _num(f.get("forecast_upper"))
-        # Keep first non-empty product name
-        if not by_product[pid]["product_name"]:
-            by_product[pid]["product_name"] = pname
-
-    # Build indent items
-    indent_items = []
-    for pid, data in by_product.items():
-        recommended = int(round(data["qty_total"]))
+        qty_raw = _num(f.get("forecast_qty"))
+        qty_buffered = qty_raw * (1.0 + AUTO_INDENT_BUFFER_PCT)
+        recommended = int(round(qty_buffered))
         if recommended < AUTO_INDENT_MIN_QTY:
             continue
+
         indent_items.append({
-            "product_id":     data["product_id"],
-            "product_name":   data["product_name"],
+            "product_id":     f["product_id"],
+            "product_name":   f.get("product_name") or "",
             "variant_id":     "",
             "variant_name":   "",
             "quantity":       recommended,
             "status":         "pending",
-            "forecast_lower": round(data["forecast_lower"], 2),
-            "forecast_upper": round(data["forecast_upper"], 2),
-            "model_used":     data["model_used"],
+            "forecast_lower": round(_num(f.get("forecast_lower")), 2),
+            "forecast_upper": round(_num(f.get("forecast_upper")), 2),
+            "model_used":     f.get("model_used", model_used),
+            "dispatch_frequency": round(frequency or 0, 3),
         })
+
+    # Build indent items
+    # (items list is built in the loop above, no additional aggregation needed)
 
     if not indent_items:
         return {
@@ -233,7 +212,7 @@ async def _generate_auto_indent_v2(
             "message": (
                 f"Statistical model produced no positive recommendations for {retailer_name}. "
                 f"(Dormant products skipped: {dormant_products}, "
-                f"infrequent variants filtered: {filtered_infrequent}). "
+                f"infrequent products filtered: {filtered_infrequent}). "
                 "This retailer may need manual review."
             ),
         }
@@ -249,7 +228,7 @@ async def _generate_auto_indent_v2(
     if dormant_products:
         remarks_parts.append(f"{dormant_products} dormant products skipped")
     if filtered_infrequent:
-        remarks_parts.append(f"{filtered_infrequent} infrequent variants filtered")
+        remarks_parts.append(f"{filtered_infrequent} infrequent products filtered")
     alert_summary = ", ".join(f"{k}:{v}" for k, v in alert_counts.items() if k != ALERT_NONE)
     if alert_summary:
         remarks_parts.append(f"alerts=[{alert_summary}]")

@@ -1208,6 +1208,35 @@ async def startup_event():
             misfire_grace_time=3600  # Allow 1 hour grace period
         )
         logger.info("Auto-indent generation scheduled for 11:00 PM IST daily")
+
+        # Add v2 Forecast Pipeline job at 10 PM IST (16:30 UTC).
+        # Runs BEFORE the auto-indent generation so vf_forecasts is fresh.
+        # Feature table + tier assignment + ETS/LGBM/zone-prior forecasts for next 7 days.
+        def _run_forecast_pipeline_wrapper():
+            """Sync wrapper to invoke async forecast pipeline from the scheduler."""
+            import asyncio
+            try:
+                from forecasting import run_daily_forecast_pipeline
+                try:
+                    loop = asyncio.get_event_loop()
+                    if loop.is_closed():
+                        raise RuntimeError("closed")
+                except RuntimeError:
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                loop.run_until_complete(run_daily_forecast_pipeline())
+                logger.info("[V2 FORECAST] Nightly pipeline completed.")
+            except Exception as e:
+                logger.error(f"[V2 FORECAST] Nightly pipeline failed: {e}")
+
+        backup_scheduler.add_job(
+            _run_forecast_pipeline_wrapper,
+            CronTrigger(hour=16, minute=30),  # 10:00 PM IST
+            id='v2_forecast_pipeline',
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
+        logger.info("v2 Forecast pipeline scheduled for 10:00 PM IST daily")
         
         # Add Blinkit Price Scraper job at 6 AM IST (00:30 UTC)
         # IST is UTC+5:30, so 6:00 AM IST = 00:30 UTC

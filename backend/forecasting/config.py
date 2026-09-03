@@ -1,0 +1,150 @@
+"""
+config.py - Vezlo Demand Forecasting v2
+
+All tunable knobs live here. Change values here to adjust behaviour globally.
+
+FUTURE UPGRADE NOTE: When introducing v3 model logic, do NOT modify these
+values - instead create /app/backend/forecasting/v3_config.py and select
+it via the FORECAST_ENGINE env var.
+"""
+import os
+
+# =============================================================================
+# MongoDB Collection Names (must match existing collections in Vezlo DB)
+# =============================================================================
+COLLECTION_DISPATCHES    = "retailer_dispatches"
+COLLECTION_REJECTIONS    = "retailer_rejections"
+COLLECTION_RETAILERS     = "users"
+COLLECTION_PRODUCTS      = "products"
+
+# Output collections written by the pipeline
+COLLECTION_FEATURE_TABLE = "vf_feature_table"
+COLLECTION_FORECASTS     = "vf_forecasts"
+COLLECTION_FORECAST_META = "vf_forecast_runs"   # run history / audit trail
+
+# =============================================================================
+# Feature Flag - which engine to use
+# =============================================================================
+# Values: "v2_statistical" (default) | "v1_weekday_avg" (legacy rollback)
+FORECAST_ENGINE = os.environ.get("FORECAST_ENGINE", "v2_statistical")
+
+# =============================================================================
+# Retailer Maturity Tiers (days since users.created_at)
+# =============================================================================
+TIER_NEW_MAX         = 21
+TIER_GROWING_MAX     = 60
+TIER_ESTABLISHED_MAX = 120
+
+TIER_NEW         = "New"
+TIER_GROWING     = "Growing"
+TIER_ESTABLISHED = "Established"
+TIER_MATURE      = "Mature"
+
+# =============================================================================
+# Forecasting Horizon
+# =============================================================================
+FORECAST_HORIZON_DAYS = 7
+ROLLING_SHORT_WINDOW  = 7
+ROLLING_LONG_WINDOW   = 14
+
+# =============================================================================
+# Rejection Rate Thresholds
+# =============================================================================
+REJECTION_HIGH_THRESHOLD     = 0.30
+REJECTION_MODERATE_THRESHOLD = 0.15
+REJECTION_LOW_THRESHOLD      = 0.05
+
+FILL_RATE_UNDERSTOCKING          = 0.85
+CONSECUTIVE_HIGH_REJECTION_DAYS  = 3
+CONSECUTIVE_ZERO_DAYS_DORMANCY   = 5
+
+# =============================================================================
+# Zone Sanity Bounds
+# =============================================================================
+ZONE_CAP_MULTIPLIER = 1.5
+ZONE_FLAG_HIGH      = 2.0
+ZONE_FLAG_LOW       = 0.3
+
+# =============================================================================
+# Rejection Settlement Window (days after dispatch_date)
+# =============================================================================
+REJECTION_WINDOW_DAYS = {
+    "low":    3,   # Highly perishable (spinach, coriander)
+    "medium": 7,   # Standard (tomato, brinjal)
+    "high":   15,  # Durable (potato, onion, apple)
+}
+REJECTION_WINDOW_DEFAULT = 7
+
+# =============================================================================
+# Product Lifecycle -> Supply Bias
+# =============================================================================
+LIFECYCLE_SUPPLY_BIAS = {
+    "low":    -0.10,   # perishable -> 10% conservative
+    "medium":  0.00,
+    "high":   +0.05,
+}
+
+# =============================================================================
+# Encodings (for LightGBM features)
+# =============================================================================
+PRODUCT_TYPE_ENCODING = {
+    "Soft":      1,
+    "Leafy":     1,   # Vezlo-specific: leafy = highly perishable, similar to Soft
+    "Semi Hard": 2,
+    "Hard":      3,
+}
+
+LIFECYCLE_ENCODING = {
+    "low":    1,
+    "medium": 2,
+    "high":   3,
+}
+
+RETAILER_CATEGORY_ENCODING = {
+    "Bronze": 1,
+    "Silver": 2,
+    "Gold":   3,
+}
+
+# =============================================================================
+# LightGBM Parameters
+# =============================================================================
+LGBM_PARAMS = {
+    "objective":         "regression",
+    "metric":            "mae",
+    "n_estimators":      500,
+    "learning_rate":     0.05,
+    "num_leaves":        31,
+    "min_child_samples": 10,
+    "subsample":         0.8,
+    "colsample_bytree":  0.8,
+    "random_state":      42,
+    "verbose":          -1,
+}
+LGBM_MIN_TRAINING_ROWS = 100
+
+# Model persistence
+MODEL_DIR = "/app/backend/forecasting/models"
+MODEL_SAVE_PATH = os.path.join(MODEL_DIR, "lgbm_model.pkl")
+
+# =============================================================================
+# Alert Flag Labels
+# =============================================================================
+ALERT_OVERSUPPLY   = "OVERSUPPLY_RISK"
+ALERT_UNDERSUPPLY  = "UNDERSUPPLY_RISK"
+ALERT_CHURN_RISK   = "CHURN_RISK"
+ALERT_DORMANT      = "DORMANT"
+ALERT_ZONE_OUTLIER = "ZONE_OUTLIER_HIGH"
+ALERT_ZONE_LOW     = "ZONE_OUTLIER_LOW"
+ALERT_NONE         = "OK"
+
+# =============================================================================
+# Auto-Indent generation
+# =============================================================================
+# When creating an indent from a forecast row, add this small buffer (as a
+# safety margin on top of the model's recommendation). Perishable products
+# are already dampened by LIFECYCLE_SUPPLY_BIAS so this stays small.
+AUTO_INDENT_BUFFER_PCT = 0.05  # +5%
+
+# Minimum recommended qty to include in an indent (drop tiny fractions)
+AUTO_INDENT_MIN_QTY = 1

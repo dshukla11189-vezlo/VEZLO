@@ -15,6 +15,7 @@ certifi==2026.2.25
 cffi==2.0.0
 charset-normalizer==3.4.4
 click==8.3.1
+cloudpickle==3.1.2
 cryptography==46.0.5
 distro==1.9.0
 dnspython==2.8.0
@@ -26,6 +27,7 @@ fastapi==0.110.1
 fastuuid==0.14.0
 filelock==3.25.0
 flake8==7.3.0
+formulaic==1.2.2
 frozenlist==1.8.0
 fsspec==2026.2.0
 google-ai-generativelanguage==0.6.15
@@ -49,14 +51,17 @@ huggingface_hub==1.5.0
 idna==3.11
 importlib_metadata==8.7.1
 iniconfig==2.3.0
+interface_meta==2.0.1
 isort==8.0.0
 Jinja2==3.1.6
 jiter==0.13.0
 jmespath==1.1.0
+joblib==1.6.0
 jq==1.11.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 librt==0.8.1
+lightgbm==4.7.0
 litellm==1.80.0
 markdown-it-py==4.0.0
 MarkupSafe==3.0.3
@@ -66,6 +71,7 @@ motor==3.3.1
 multidict==6.7.1
 mypy==1.19.1
 mypy_extensions==1.1.0
+narwhals==2.25.0
 numpy==2.4.2
 oauthlib==3.3.1
 openai==1.99.9
@@ -75,6 +81,7 @@ packaging==26.0
 pandas==3.0.1
 passlib==1.7.4
 pathspec==1.0.4
+patsy==1.0.3
 pillow==12.1.1
 platformdirs==4.9.2
 playwright==1.59.0
@@ -114,12 +121,16 @@ rpds-py==0.30.0
 rsa==4.9.1
 s3transfer==0.16.0
 s5cmd==0.2.0
+scikit-learn==1.9.0
+scipy==1.17.1
 shellingham==1.5.4
 six==1.17.0
 sniffio==1.3.1
 starlette==0.37.2
+statsmodels==0.15.0
 stripe==14.4.0
 tenacity==9.1.4
+threadpoolctl==3.6.0
 tiktoken==0.12.0
 tokenizers==0.22.2
 tqdm==4.67.3
@@ -133,6 +144,7 @@ urllib3==2.6.3
 uvicorn==0.25.0
 watchfiles==1.1.1
 websockets==16.0
+wrapt==2.4.0
 xlrd==2.0.2
 xlsxwriter==3.2.9
 yarl==1.23.0

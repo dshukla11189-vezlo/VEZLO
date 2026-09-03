@@ -1,5 +1,108 @@
 # Vezlo - Product Requirements Document
 
+
+### September 3, 2026 - Statistical Demand Forecasting v2 (Auto Indent Engine) ✅
+
+**Feature Implemented:**
+Replaced the legacy "average of last 4 same-weekday sales + 30% buffer" Auto Indent
+with a full statistical forecasting pipeline aligned to the Vezlo Demand Forecasting
+Explainer v2 document.
+
+**Architecture:**
+```
+/app/backend/forecasting/
+├── __init__.py               Public API surface
+├── config.py                 Tunable knobs + FORECAST_ENGINE feature flag
+├── db.py                     Sync PyMongo connection
+├── pipeline_feature_table.py Feature engineering (settled net sales, rolling, zone)
+├── forecast_model.py         Zone-Prior + Holt-Winters ETS + LightGBM
+├── service.py                Async orchestrator + auto-indent business logic
+├── legacy_v1.py              Original weekday-avg engine (rollback path)
+├── models/                   Persisted LightGBM pickle
+└── /app/backend/tests/test_forecasting_v2.py  13 regression tests (all pass)
+```
+
+**Tiered Model Selection:**
+| Retailer Age | Tier        | Model            | Data Source            |
+|--------------|-------------|------------------|------------------------|
+| 0-21 days    | New         | Zone-Product Prior | Blend own history + zone median |
+| 22-60 days   | Growing     | Holt-Winters ETS | Weekly seasonality      |
+| 61-120 days  | Established | Holt-Winters ETS | Longer history          |
+| 120+ days    | Mature      | LightGBM         | Cross-retailer learning |
+
+**Data Source:**
+- Uses `retailer_dispatches - retailer_rejections = settled net sales`
+- Settlement window: low=3d, medium=7d, high=15d based on `products.lifecycle_duration`
+- Post-processing: rejection dampening (>30% for 3d cuts 25%), lifecycle bias
+  (perishable -10%, durable +5%), zone sanity cap (1.5x zone median).
+
+**Execution (Hybrid):**
+1. Nightly APScheduler job at **10 PM IST** (16:30 UTC) — `run_daily_forecast_pipeline`
+   → populates `vf_feature_table` + `vf_forecasts` collections for next 7 days
+2. Auto-Indent button reads from `vf_forecasts` (instant)
+3. If forecast missing (new retailer / far-future date) → on-demand fallback
+   rebuilds pipeline for that single retailer
+
+**Alert Flags:** `OK`, `OVERSUPPLY_RISK`, `UNDERSUPPLY_RISK`, `DORMANT`,
+`CHURN_RISK`, `ZONE_OUTLIER_HIGH`, `ZONE_OUTLIER_LOW`
+
+**API Changes:**
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/api/admin/generate-auto-indent` | POST | Single-retailer auto-indent (uses active engine) |
+| `/api/admin/generate-auto-indents` | POST | Bulk auto-indent for tomorrow |
+| `/api/admin/rebuild-forecasts` | POST | Manually trigger full pipeline |
+| `/api/admin/forecast-status` | GET | Active engine, last run, tier/alert breakdown |
+
+**Rollback Mechanism (Critical):**
+- Env var `FORECAST_ENGINE` in `/app/backend/.env`
+- `v2_statistical` (default) → new engine
+- `v1_weekday_avg` → legacy engine (verbatim in `forecasting/legacy_v1.py`)
+- Flip value + `sudo supervisorctl restart backend` → instant rollback (verified)
+
+**Field Team Restriction:**
+FT can generate auto-indent only for today up to today+2 (per user decision).
+
+**Live Pipeline Results (Sep 3, 2026):**
+- Feature table: 15,636 rows (14,026 settled, 1,610 pending)
+- Forecasts: 18,382 rows across 2,626 (retailer × product) groups
+- Model breakdown: ETS=13,496 | Zone-Prior=2,660 | LightGBM=2,226
+- Alert breakdown: OK=17,052, ZONE_OUTLIER_HIGH=630, ZONE_OUTLIER_LOW=560,
+  OVERSUPPLY_RISK=126, DORMANT=14
+- LightGBM val MAE trained on all Mature retailers, ~2min full run
+
+**Metadata Persisted on Indent:**
+- `auto_indent_engine` (v2_statistical / v1_weekday_avg)
+- `auto_indent_model` (zone_prior / ets / lgbm)
+- `auto_indent_tier` (New / Growing / Established / Mature)
+- Per-item: `forecast_lower`, `forecast_upper`, `model_used`
+- Audit trail: `vf_forecast_runs` collection stores every pipeline run
+
+**Dependencies Added:** `statsmodels==0.15.0`, `lightgbm==4.7.0`,
+`scikit-learn==1.9.0`, `scipy==1.17.1`, `joblib==1.6.0`
+
+**Files Modified:**
+- `/app/backend/forecasting/*` (new module)
+- `/app/backend/routes/admin.py` (delegates to service; adds status + rebuild endpoints)
+- `/app/backend/routes/retailer_portal.py` (deleted ~1000 lines of legacy logic, added slim delegators)
+- `/app/backend/server.py` (adds scheduled nightly forecast pipeline job)
+- `/app/backend/.env` (adds FORECAST_ENGINE)
+- `/app/backend/tests/test_forecasting_v2.py` (new — 13 regression tests)
+- `/app/backend/requirements.txt` (pip freeze after adding ML deps)
+
+**Testing:**
+- 13/13 regression tests pass
+- End-to-end verified via HTTP for all 4 tiers (New/Growing/Established/Mature)
+- On-demand fallback verified for date > horizon
+- Field-team restriction (today+2 max) verified
+- Rollback flow verified (v1_weekday_avg engine kicks in after env var change)
+
+**⚠️ REDEPLOY REQUIRED** - This must be deployed to Production. On first deploy,
+run `POST /api/admin/rebuild-forecasts` manually to populate `vf_forecasts`
+before scheduled cron kicks in.
+
+---
+
 ### September 2, 2026 - Purchase Modal Language Toggle ✅
 
 **Feature Implemented:**

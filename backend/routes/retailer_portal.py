@@ -7778,466 +7778,86 @@ def merge_close_weight_variants(product_weight_totals: dict, max_gap_gm: int = 3
 
 async def generate_auto_indents_for_tomorrow(buffer_pct: float = 30.0):
     """
-    Auto-generate retailer indents for the next day based on invoice history.
-    Runs at 11 PM daily.
-    
+    Auto-generate retailer indents for tomorrow using the v2 statistical
+    forecasting engine (see /app/backend/forecasting).
+
+    The nightly forecast pipeline (feature table + LightGBM / ETS / zone-prior)
+    is expected to already populate vf_forecasts. This function iterates over
+    all active retailers and creates indents from those forecasts.
+
+    Rollback: set env var FORECAST_ENGINE=v1_weekday_avg to fall back to the
+    legacy weekday-average logic (kept intact in forecasting/legacy_v1.py).
+
     Args:
-        buffer_pct: Safety buffer percentage to apply (default 30%). 
-                   E.g., 30 means avg * 1.30
-    
-    Logic:
-    1. Calculate tomorrow's day of week (e.g., Monday)
-    2. For each retailer, find invoice quantities on the same weekday in the last 4 weeks
-    3. Group products by product_id + actual weight (from packaging database)
-    4. Calculate average based on count of days with data and increase by buffer_pct% (ceil)
-    5. Create auto-generated indent
-    
-    Note: Invoice quantity = Dispatch - Rejections (the net final number)
+        buffer_pct: retained for backwards-compatibility; the new engine has
+                    its own AUTO_INDENT_BUFFER_PCT so this arg is ignored.
     """
-    try:
-        # Convert buffer_pct to multiplier (30% -> 1.30)
-        buffer_multiplier = 1 + (buffer_pct / 100)
-        
-        logger.info(f"Starting auto-indent generation for tomorrow (buffer: {buffer_pct}%)...")
-        
-        # Get tomorrow's date
-        now = datetime.now(timezone.utc)
-        tomorrow = now + timedelta(days=1)
-        tomorrow_str = tomorrow.strftime('%Y-%m-%d')
-        tomorrow_weekday = tomorrow.weekday()  # 0=Monday, 6=Sunday
-        weekday_names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-        
-        # Get all retailers
-        retailers = await db.users.find({"role": "retailer"}, {"_id": 0}).to_list(500)
-        logger.info(f"Found {len(retailers)} retailers to process")
-        
-        # Get all products for reference
-        products = await db.products.find({}, {"_id": 0}).to_list(1000)
-        product_map = {p["id"]: p for p in products}
-        
-        # Get packaging variants for weight lookup
-        packaging_variants = await db.qc_packaging.find({}, {"_id": 0}).to_list(200)
-        packaging_weight_map = {}
-        for p in packaging_variants:
-            name = p.get('name', '').strip().lower()
-            weight = p.get('weight_gm', 0)
-            if name and weight:
-                packaging_weight_map[name] = weight
-        
-        # Y5: Pre-load ALL rejections within the historical window for all retailers
-        # This handles 100% upfront retailers where billable_qty is None
-        tomorrow_dt = datetime.combine(tomorrow.date(), datetime.min.time()).replace(tzinfo=timezone.utc)
-        rejection_window_start = tomorrow_dt - timedelta(days=28)
-        rejection_query = {
-            "rejection_date": {"$gte": rejection_window_start.isoformat()[:10], "$lt": tomorrow_str}
-        }
-        rejections_in_window = await db.retailer_rejections.find(rejection_query, {"_id": 0}).to_list(length=None)
-        
-        rejection_map = {}  # (retailer_id, product_id, variant_id_or_name, date_YYYYMMDD) -> qty
-        for rej in rejections_in_window:
-            rid = rej.get("retailer_id")
-            pid = rej.get("product_id")
-            vid = rej.get("variant_name") or rej.get("variant_id") or ""  # Y5-fix: prefer variant_name to match invoice-side key (invoices never carry variant_id)
-            rdate = str(rej.get("rejection_date", ""))[:10]
-            key = (rid, pid, vid, rdate)
-            rejection_map[key] = rejection_map.get(key, 0) + (rej.get("quantity", 0) or 0)
+    from forecasting import generate_auto_indent_for_retailer, run_daily_forecast_pipeline
+    from forecasting.config import COLLECTION_FORECASTS
 
-        logger.info(f"Loaded {len(rejection_map)} rejection keys from retailer_rejections for 100% upfront handling")
-        
-        auto_indents_created = 0
-        
-        for retailer in retailers:
-            retailer_id = retailer["id"]
-            retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
-            
-            try:
-                # Check if AUTO-GENERATED indent already exists for tomorrow
-                # Manual indents (is_auto_generated: false) should NOT block auto-generation
-                existing_indent = await db.retailer_indents.find_one({
-                    "retailer_id": retailer_id,
-                    "indent_date": {"$regex": f"^{tomorrow_str}"},
-                    "is_auto_generated": True  # Only check for auto-generated indents
-                })
-                
-                if existing_indent:
-                    logger.info(f"Auto-generated indent already exists for {retailer_name} on {tomorrow_str}, skipping")
-                    continue
-                
-                # Get all invoices for this retailer
-                invoices = await db.retailer_invoices.find({
-                    "retailer_id": retailer_id
-                }).to_list(500)
-                
-                if not invoices:
-                    logger.info(f"No invoice history for {retailer_name}, skipping")
-                    continue
-                
-                # Filter invoices for the same weekday in the last 4 weeks
-                same_weekday_invoices = []
-                cutoff_date = tomorrow.date() - timedelta(days=28)  # 4 weeks
-                
-                for inv in invoices:
-                    try:
-                        inv_date_str = inv.get("invoice_date", "")
-                        if isinstance(inv_date_str, str):
-                            inv_date = datetime.fromisoformat(inv_date_str.replace('Z', '+00:00')).date()
-                        else:
-                            inv_date = inv_date_str.date() if hasattr(inv_date_str, 'date') else None
-                        
-                        if inv_date and inv_date.weekday() == tomorrow_weekday:
-                            if inv_date >= cutoff_date and inv_date < tomorrow.date():
-                                same_weekday_invoices.append(inv)
-                    except Exception as e:
-                        continue
-                
-                if not same_weekday_invoices:
-                    logger.info(f"No {weekday_names[tomorrow_weekday]} invoices for {retailer_name} in last 4 weeks, skipping")
-                    continue
-                
-                logger.info(f"Analyzing {len(same_weekday_invoices)} {weekday_names[tomorrow_weekday]}s invoices for {retailer_name}")
-                
-                # Calculate average invoice quantity per product+weight combination
-                # Group by product_id + actual weight from packaging database
-                product_weight_totals = {}
-                
-                for inv in same_weekday_invoices:
-                    inv_date_str = inv.get("invoice_date", "")[:10]
-                    # Parse invoice date and ensure timezone awareness for comparisons
-                    raw_inv_date = inv.get("invoice_date", "")
-                    if raw_inv_date:
-                        parsed_dt = datetime.fromisoformat(raw_inv_date.replace('Z', '+00:00'))
-                        # Ensure timezone awareness - add UTC if naive
-                        if parsed_dt.tzinfo is None:
-                            inv_date = parsed_dt.replace(tzinfo=timezone.utc)
-                        else:
-                            inv_date = parsed_dt
-                    else:
-                        inv_date = datetime.now(timezone.utc)
-                    
-                    for item in inv.get("items", []):
-                        product_id = item.get("product_id")
-                        product_name = item.get("product_name", "")
-                        variant_id = item.get("variant_id") or ""
-                        variant_name = item.get("variant_name") or ""
-                        # Y5: Invoice quantity = net of rejections
-                        # billable_qty is preferred (non-100% upfront retailers already synced)
-                        # For 100% upfront retailers, subtract rejections from retailer_rejections directly
-                        raw_qty = item.get("quantity", 0) or 0
-                        billable = item.get("billable_qty")
-                        if billable is not None:
-                            invoice_qty = billable
-                        else:
-                            # 100% upfront retailer (or any unsynced case): subtract rejections from retailer_rejections directly
-                            rej_key = (
-                                inv.get("retailer_id"),
-                                item.get("product_id"),
-                                item.get("variant_id") or item.get("variant_name") or "",
-                                str(inv.get("invoice_date", ""))[:10],
-                            )
-                            rej_qty = rejection_map.get(rej_key, 0)
-                            invoice_qty = max(0, raw_qty - rej_qty)
-                        
-                        if product_id and invoice_qty > 0:
-                            # Get actual weight - first try packaging database, then extract from name
-                            variant_key = variant_name.strip().lower()
-                            actual_weight_gm = packaging_weight_map.get(variant_key, 0)
-                            
-                            # If not found in DB, try extracting from variant name
-                            if actual_weight_gm == 0:
-                                extracted_weight = extract_weight_from_variant(variant_name)
-                                if extracted_weight:
-                                    # Parse extracted weight (e.g., "250g" -> 250)
-                                    actual_weight_gm = int(extracted_weight.replace('g', ''))
-                            
-                            # Key by product_id + normalized weight bucket
-                            # Normalize weight to a standard bucket (e.g., 475g → 500g bucket)
-                            # This groups similar weights (within 15%) together
-                            if actual_weight_gm > 0:
-                                weight_bucket = normalize_weight_to_bucket(actual_weight_gm)
-                                key = f"{product_id}_{weight_bucket}g"
-                            else:
-                                key = f"{product_id}_{variant_name}"
-                            
-                            if key not in product_weight_totals:
-                                product_weight_totals[key] = {
-                                    "product_id": product_id,
-                                    "product_name": product_name,
-                                    "variant_id": variant_id,
-                                    "variant_name": variant_name,
-                                    "actual_weight_gm": actual_weight_gm,
-                                    "weight_bucket": weight_bucket if actual_weight_gm > 0 else 0,
-                                    "total_qty": 0,
-                                    "dates": set(),
-                                    "qty_per_date": {},  # Z3: Track per-date quantities for outlier detection
-                                    "latest_invoice_date": inv_date,
-                                    "latest_variant_name": variant_name,
-                                    "latest_variant_id": variant_id
-                                }
-                            
-                            product_weight_totals[key]["total_qty"] += invoice_qty
-                            product_weight_totals[key]["dates"].add(inv_date_str)
-                            # Z3: Track per-date quantities
-                            if inv_date_str not in product_weight_totals[key]["qty_per_date"]:
-                                product_weight_totals[key]["qty_per_date"][inv_date_str] = 0
-                            product_weight_totals[key]["qty_per_date"][inv_date_str] += invoice_qty
-                            
-                            # Track the most recent variant name for display
-                            if inv_date > product_weight_totals[key]["latest_invoice_date"]:
-                                product_weight_totals[key]["latest_invoice_date"] = inv_date
-                                product_weight_totals[key]["latest_variant_name"] = variant_name
-                                product_weight_totals[key]["latest_variant_id"] = variant_id
-                
-                if not product_weight_totals:
-                    logger.info(f"No invoice items for {retailer_name}, skipping")
-                    continue
-                
-                # Merge close weight variants (within 300g of each other)
-                # This combines entries like Broccoli 200g, 300g, 400g into one
-                # But keeps Potato 500g and 1000g separate (500g gap)
-                product_weight_totals = merge_close_weight_variants(product_weight_totals, max_gap_gm=300)
-                
-                # Fetch retailer catalogue to get purchase_unit info for each product
-                catalogue_items = await db.retailer_catalogue.find({}, {"_id": 0}).to_list(500)
-                catalogue_map = {}
-                for cat in catalogue_items:
-                    catalogue_map[cat.get("product_id")] = {
-                        "purchase_unit": cat.get("purchase_unit", ""),
-                        "purchase_weight_variant": cat.get("purchase_weight_variant", "")
-                    }
-                
-                # Build packaging name map for resolving weight variant names
-                packaging_name_map = {p.get("id"): p.get("name", "") for p in packaging_variants}
-                
-                # ============================================
-                # GET YESTERDAY'S CLOSING WITH TIMING ADJUSTMENT
-                # ============================================
-                today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-                yesterday_str = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-                
-                # Get yesterday's closing inventory for this retailer
-                closing_records = await db.retailer_closing_inventory.find({
-                    "retailer_id": retailer_id,
-                    "closing_date": yesterday_str
-                }, {"_id": 0}).to_list(500)
-                
-                # Get yesterday's dispatches for this retailer
-                yesterday_dispatches = await db.retailer_dispatches.find({
-                    "retailer_id": retailer_id,
-                    "dispatch_date": {"$regex": f"^{yesterday_str}"}
-                }, {"_id": 0}).to_list(100)
-                
-                # Build closing map (product_id + variant_id -> closing_qty)
-                closing_map = {}
-                dispatch_adjustment_applied = False
-                last_closing_time = ""
-                last_dispatch_time = ""
-                
-                if closing_records:
-                    # Find max closing timestamp
-                    closing_timestamps = [r.get("created_at", "") for r in closing_records if r.get("created_at")]
-                    last_closing_time = max(closing_timestamps) if closing_timestamps else ""
-                    
-                    # Find max dispatch timestamp
-                    dispatch_timestamps = []
-                    for d in yesterday_dispatches:
-                        created = d.get("created_at", "")
-                        updated = d.get("updated_at", "")
-                        ts = max(created, updated) if updated else created
-                        if ts:
-                            dispatch_timestamps.append(ts)
-                    last_dispatch_time = max(dispatch_timestamps) if dispatch_timestamps else ""
-                    
-                    # Build closing map
-                    for record in closing_records:
-                        product_id = record.get("product_id")
-                        variant_id = record.get("variant_id") or ""
-                        closing_qty = record.get("closing_qty", 0) or 0
-                        key = f"{product_id}_{variant_id}"
-                        closing_map[key] = closing_qty
-                    
-                    # If closing was recorded BEFORE dispatch, add dispatch items to get true ending inventory
-                    if last_closing_time and last_dispatch_time and last_closing_time < last_dispatch_time:
-                        dispatch_adjustment_applied = True
-                        for dispatch in yesterday_dispatches:
-                            for item in dispatch.get("items", []):
-                                product_id = item.get("product_id")
-                                variant_id = item.get("variant_id") or item.get("packaging_id") or ""
-                                supplied_qty = item.get("supplied_qty", 0) or 0
-                                
-                                key = f"{product_id}_{variant_id}"
-                                if key in closing_map:
-                                    closing_map[key] += supplied_qty
-                                else:
-                                    key_default = f"{product_id}_"
-                                    if key_default in closing_map:
-                                        closing_map[key_default] += supplied_qty
-                                    else:
-                                        closing_map[key] = supplied_qty
-                
-                has_closing_data = len(closing_map) > 0
-                
-                # Calculate average (NO 10% buffer anymore)
-                # Z3: Helper function for outlier detection and minimum-sample guard
-                def calculate_robust_average(qty_per_date: dict, product_name: str):
-                    """
-                    Calculate average with outlier detection and minimum-sample guard.
-                    
-                    Returns: (avg_qty, confidence, capped_outliers)
-                    - avg_qty: The calculated average (after outlier removal)
-                    - confidence: 'high' (2+ samples), 'low' (1 sample - no buffer applied)
-                    - capped_outliers: List of dates where values were capped
-                    """
-                    values = list(qty_per_date.values())
-                    dates = list(qty_per_date.keys())
-                    
-                    if len(values) == 0:
-                        return 0, 'none', []
-                    
-                    if len(values) == 1:
-                        # Z3: Single sample - flag as low confidence, don't apply buffer
-                        return values[0], 'low', []
-                    
-                    # Z3: Outlier detection using 3x median rule
-                    sorted_values = sorted(values)
-                    median = sorted_values[len(sorted_values) // 2]
-                    
-                    # Cap values more than 3x the median
-                    capped_values = []
-                    capped_outliers = []
-                    cap_threshold = median * 3
-                    
-                    for i, val in enumerate(values):
-                        if val > cap_threshold and len(values) > 2:
-                            # Cap to 3x median
-                            capped_values.append(cap_threshold)
-                            capped_outliers.append({
-                                "date": dates[i],
-                                "original": val,
-                                "capped_to": cap_threshold
-                            })
-                        else:
-                            capped_values.append(val)
-                    
-                    avg = sum(capped_values) / len(capped_values)
-                    return avg, 'high', capped_outliers
-                
-                # Then subtract closing inventory to get actual requirement
-                indent_items = []
-                for key, data in product_weight_totals.items():
-                    qty_per_date = data.get("qty_per_date", {})
-                    product_name = data["product_name"]
-                    
-                    # Z3: Use robust averaging with outlier detection
-                    avg_qty, confidence, capped_outliers = calculate_robust_average(qty_per_date, product_name)
-                    
-                    # Z3: For low confidence (single sample), don't apply buffer
-                    if confidence == 'low':
-                        base_qty = math.ceil(avg_qty)  # No buffer for single data point
-                    else:
-                        base_qty = math.ceil(avg_qty * buffer_multiplier)   # Apply buffer_pct safety buffer, round up
-                    
-                    # Subtract closing inventory if available (kept for future rollback, but NOT used)
-                    product_id = data["product_id"]
-                    variant_id = data["latest_variant_id"] or ""
-                    closing_key = f"{product_id}_{variant_id}"
-                    closing_qty = closing_map.get(closing_key, 0)
-                    
-                    # Also try without variant for generic match
-                    if closing_qty == 0:
-                        for ck, cq in closing_map.items():
-                            if ck.startswith(f"{product_id}_"):
-                                closing_qty = cq
-                                break
-                    
-                    # Calculate final quantity needed: avg * buffer_multiplier ceiling, no closing subtraction
-                    recommended_qty = base_qty
-                    
-                    if recommended_qty > 0:
-                        product = product_map.get(data["product_id"], {})
-                        product_id = data["product_id"]
-                        
-                        # Check catalogue for this product - override variant for Piece/Packet products
-                        cat_info = catalogue_map.get(product_id, {})
-                        purchase_unit = cat_info.get("purchase_unit", "")
-                        
-                        if purchase_unit == "Piece":
-                            final_variant_id = "unit_piece"
-                            final_variant_name = "Pieces"
-                        elif purchase_unit == "Packet":
-                            final_variant_id = "unit_packet"
-                            final_variant_name = "Packets"
-                        else:
-                            # Keep original variant but resolve UUID if needed
-                            final_variant_id = data["latest_variant_id"]
-                            final_variant_name = data["latest_variant_name"]
-                            # If variant_name looks like UUID, try to resolve it
-                            if final_variant_name and len(final_variant_name) == 36 and '-' in final_variant_name:
-                                resolved = packaging_name_map.get(final_variant_name, "")
-                                if resolved:
-                                    final_variant_name = resolved
-                        
-                        indent_items.append({
-                            "product_id": product_id,
-                            "product_name": product.get("name", data["product_name"]),
-                            "variant_id": final_variant_id,
-                            "variant_name": final_variant_name,
-                            "quantity": recommended_qty,
-                            "status": "pending"
-                        })
-                
-                if not indent_items:
-                    logger.info(f"No items to indent for {retailer_name}, skipping")
-                    continue
-                
-                # Build remarks with closing adjustment info
-                base_remarks = f"Auto-generated based on last {len(same_weekday_invoices)} {weekday_names[tomorrow_weekday]}s invoice data"
-                if has_closing_data:
-                    base_remarks += f" (Closing: {yesterday_str})"
-                    if dispatch_adjustment_applied:
-                        base_remarks += " [Dispatch items added to closing]"
-                else:
-                    base_remarks += " (No closing data - full historical avg)"
-                
-                # Create the auto-generated indent
-                indent_doc = {
-                    "id": str(uuid.uuid4()),
-                    "retailer_id": retailer_id,
-                    "retailer_name": retailer_name,
-                    "indent_date": tomorrow.isoformat(),
-                    "items": indent_items,
-                    "status": "pending",
-                    "created_by": "system",
-                    "created_by_role": "system",
-                    "remarks": base_remarks,
-                    "is_auto_generated": True,
-                    "generation_basis": "sales",  # Sales-based
-                    "closing_date_used": yesterday_str if has_closing_data else None,
-                    "dispatch_adjustment_applied": dispatch_adjustment_applied,
-                    "last_closing_time": last_closing_time if has_closing_data else None,
-                    "last_dispatch_time": last_dispatch_time if dispatch_adjustment_applied else None,
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                }
-                
-                await db.retailer_indents.insert_one(indent_doc)
-                auto_indents_created += 1
-                logger.info(f"Created auto-indent for {retailer_name} with {len(indent_items)} items")
-                
-            except Exception as e:
-                logger.error(f"Error processing retailer {retailer_name}: {e}")
-                import traceback
-                traceback.print_exc()
+    logger.info("[AUTO_INDENT_BULK] Starting v2 statistical auto-indent generation for tomorrow...")
+
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date()
+    tomorrow_str = tomorrow.isoformat()
+
+    # Ensure vf_forecasts is populated for tomorrow. If empty, run the pipeline first.
+    forecast_count = await db[COLLECTION_FORECASTS].count_documents({"forecast_date": tomorrow_str})
+    if forecast_count == 0:
+        logger.info("[AUTO_INDENT_BULK] vf_forecasts empty for tomorrow. Running nightly pipeline first...")
+        await run_daily_forecast_pipeline()
+        forecast_count = await db[COLLECTION_FORECASTS].count_documents({"forecast_date": tomorrow_str})
+        logger.info(f"[AUTO_INDENT_BULK] Forecast rows after pipeline: {forecast_count}")
+
+    retailers = await db.users.find({"role": "retailer"}, {"_id": 0}).to_list(500)
+    logger.info(f"[AUTO_INDENT_BULK] Found {len(retailers)} retailers to process.")
+
+    auto_indents_created = 0
+    skipped_existing = 0
+    skipped_no_forecast = 0
+    errors = 0
+
+    for retailer in retailers:
+        try:
+            retailer_id = retailer.get("id")
+            if not retailer_id:
                 continue
-        
-        logger.info(f"Auto-indent generation completed. Created {auto_indents_created} indents.")
-        return {"indents_created": auto_indents_created}
-        
-    except Exception as e:
-        logger.error(f"Auto-indent generation error: {e}")
-        import traceback
-        traceback.print_exc()
-        return {"error": str(e)}
+            retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
 
+            # Skip if an auto-generated indent already exists for tomorrow
+            existing = await db.retailer_indents.find_one({
+                "retailer_id": retailer_id,
+                "indent_date": tomorrow_str,
+                "is_auto_generated": True,
+            })
+            if existing:
+                skipped_existing += 1
+                continue
 
+            result = await generate_auto_indent_for_retailer(
+                db=db, retailer=retailer, target_date=tomorrow,
+            )
+            if result.get("success"):
+                auto_indents_created += 1
+                logger.info(f"[AUTO_INDENT_BULK] Created for {retailer_name}: {result.get('products_count')} products")
+            else:
+                skipped_no_forecast += 1
+                logger.info(f"[AUTO_INDENT_BULK] Skipped {retailer_name}: {result.get('message')}")
+        except Exception as e:
+            errors += 1
+            logger.error(f"[AUTO_INDENT_BULK] Error for retailer {retailer.get('company_name')}: {e}")
+
+    logger.info(
+        f"[AUTO_INDENT_BULK] Completed. Created={auto_indents_created}, "
+        f"SkippedExisting={skipped_existing}, SkippedNoForecast={skipped_no_forecast}, Errors={errors}"
+    )
+    return {
+        "indents_created": auto_indents_created,
+        "skipped_existing": skipped_existing,
+        "skipped_no_forecast": skipped_no_forecast,
+        "errors": errors,
+        "target_date": tomorrow_str,
+        "engine": "v2_statistical",
+    }
 def generate_auto_indents_wrapper():
     """Wrapper to run async auto-indent generation from scheduler"""
     # import asyncio  # already imported at top
@@ -8264,492 +7884,75 @@ async def generate_single_auto_indent(
     request: dict,
     current_user: dict = Depends(get_current_user)
 ):
-    """Generate auto-indent for a single retailer based on sales history OR retail plan"""
+    """
+    Generate an auto-indent for a single retailer for a specific date.
+
+    Basis:
+        - "sales" (default): uses the v2 statistical forecast engine
+          (see /app/backend/forecasting). To roll back, set env var
+          FORECAST_ENGINE=v1_weekday_avg.
+        - "plan": uses the retailer's subscribed retail plan minus closing inventory.
+    """
     if current_user["role"] not in ["admin", "staff", "field_team"]:
         raise HTTPException(status_code=403, detail="Only admin, staff, or field team can generate auto indents")
-    
+
     retailer_id = request.get("retailer_id")
     target_date_str = request.get("target_date")
-    basis = request.get("basis", "sales")  # 'sales' or 'plan'
-    buffer_pct = float(request.get("buffer_pct", 30))  # Safety buffer percentage, default 30%
-    
-    # Convert buffer_pct to multiplier (30% -> 1.30)
-    buffer_multiplier = 1 + (buffer_pct / 100)
-    
+    basis = request.get("basis", "sales")
+
     if not retailer_id:
         raise HTTPException(status_code=400, detail="retailer_id is required")
-    
+
     try:
         # Parse target date
         if target_date_str:
             target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
         else:
             target_date = (datetime.now(timezone.utc) + timedelta(days=1)).date()
-        
-        # Get retailer info
+
+        # Field-team restriction: max 2 days out (only for sales basis)
+        if current_user["role"] == "field_team" and basis == "sales":
+            today_ref = datetime.now(timezone.utc).date()
+            max_ft_date = today_ref + timedelta(days=2)
+            if target_date > max_ft_date or target_date < today_ref:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Field-team auto-indent is restricted to today "
+                        f"({today_ref}) up to {max_ft_date}. Requested: {target_date}."
+                    ),
+                )
+
         retailer = await db.users.find_one({"id": retailer_id, "role": "retailer"}, {"_id": 0})
         if not retailer:
             raise HTTPException(status_code=404, detail="Retailer not found")
-        
+
         retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
-        
-        # Check if AUTO-GENERATED indent already exists for this retailer and date
-        # Manual indents (is_auto_generated: false) should NOT block auto-generation
+
+        # Guard: block re-generation if auto-generated indent already exists for this date
         existing_indent = await db.retailer_indents.find_one({
             "retailer_id": retailer_id,
             "indent_date": target_date.isoformat(),
-            "is_auto_generated": True  # Only check for auto-generated indents
+            "is_auto_generated": True,
         })
-        
         if existing_indent:
             return {
                 "success": False,
-                "message": f"An auto-generated indent already exists for {retailer_name} on {target_date.isoformat()}. Delete it first to regenerate."
+                "message": f"An auto-generated indent already exists for {retailer_name} on {target_date.isoformat()}. Delete it first to regenerate.",
             }
-        
-        # Handle Plan-based generation
+
+        # Plan basis -> retailer's subscribed plan minus closing inventory
         if basis == "plan":
             return await generate_plan_based_indent(retailer, retailer_name, target_date, current_user)
-        
-        # Otherwise, proceed with Sales-based generation (existing logic)
-        
-        # Get packaging variants for weight lookup
-        packaging_variants = await db.qc_packaging.find({}, {"_id": 0}).to_list(200)
-        packaging_weight_map = {}
-        for p in packaging_variants:
-            name = p.get('name', '').strip().lower()
-            weight = p.get('weight_gm', 0)
-            if name and weight:
-                packaging_weight_map[name] = weight
-        
-        # Y5: Pre-load rejections for this retailer within the historical window
-        # This handles 100% upfront retailers where billable_qty is None
-        target_date_dt = datetime.combine(target_date, datetime.min.time()).replace(tzinfo=timezone.utc)
-        rejection_window_start = target_date_dt - timedelta(days=28)
-        rejection_query = {
-            "rejection_date": {"$gte": rejection_window_start.isoformat()[:10], "$lt": target_date_dt.isoformat()[:10]},
-            "retailer_id": retailer_id
-        }
-        rejections_in_window = await db.retailer_rejections.find(rejection_query, {"_id": 0}).to_list(length=None)
-        
-        rejection_map = {}  # (retailer_id, product_id, variant_id_or_name, date_YYYYMMDD) -> qty
-        for rej in rejections_in_window:
-            rid = rej.get("retailer_id")
-            pid = rej.get("product_id")
-            vid = rej.get("variant_name") or rej.get("variant_id") or ""  # Y5-fix: prefer variant_name to match invoice-side key (invoices never carry variant_id)
-            rdate = str(rej.get("rejection_date", ""))[:10]
-            key = (rid, pid, vid, rdate)
-            rejection_map[key] = rejection_map.get(key, 0) + (rej.get("quantity", 0) or 0)
 
-        # Get the target weekday (0=Monday, 6=Sunday)
-        target_weekday = target_date.weekday()
-        weekday_names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-        
-        # Calculate the dates for the last 7 identical weekdays
-        historical_dates = []
-        check_date = target_date - timedelta(days=7)  # Start from 1 week ago
-        while len(historical_dates) < 7 and check_date >= target_date - timedelta(days=56):  # Max 8 weeks back
-            if check_date.weekday() == target_weekday:
-                historical_dates.append(check_date.isoformat())
-            check_date -= timedelta(days=1)
-        
-        # Find invoices for this retailer on those weekdays
-        # Invoice dates are stored as ISO datetime strings
-        invoices = await db.retailer_invoices.find({
-            "retailer_id": retailer_id
-        }).to_list(500)
-        
-        # Filter invoices for the same weekday in the last 4 weeks
-        same_weekday_invoices = []
-        for inv in invoices:
-            try:
-                inv_date_str = inv.get("invoice_date", "")
-                if isinstance(inv_date_str, str):
-                    inv_date = datetime.fromisoformat(inv_date_str.replace('Z', '+00:00')).date()
-                else:
-                    inv_date = inv_date_str.date() if hasattr(inv_date_str, 'date') else None
-                
-                if inv_date and inv_date.weekday() == target_weekday and inv_date < target_date:
-                    # Only consider last 4 weeks
-                    if inv_date >= target_date - timedelta(days=28):
-                        same_weekday_invoices.append(inv)
-            except Exception as e:
-                logger.warning(f"Error parsing invoice date: {e}")
-                continue
-        
-        # Use whatever data is available (even 1 invoice is fine)
-        if len(same_weekday_invoices) == 0:
-            return {
-                "success": False,
-                "message": f"No historical invoice data found for {retailer_name} on this weekday. The retailer needs to have at least one invoice for a {weekday_names[target_weekday]}."
-            }
-        
-        # Calculate average invoice quantity per product+weight combination
-        # Group by product_id + actual weight from packaging database
-        # Invoice quantity = Dispatch - Rejections (the net final number)
-        product_weight_totals = {}
-        dates_with_data = set()
-        
-        for inv in same_weekday_invoices:
-            inv_date_str = inv.get("invoice_date", "")[:10]
-            # Parse invoice date and ensure timezone awareness for comparisons
-            raw_inv_date = inv.get("invoice_date", "")
-            if raw_inv_date:
-                parsed_dt = datetime.fromisoformat(raw_inv_date.replace('Z', '+00:00'))
-                # Ensure timezone awareness - add UTC if naive
-                if parsed_dt.tzinfo is None:
-                    inv_date = parsed_dt.replace(tzinfo=timezone.utc)
-                else:
-                    inv_date = parsed_dt
-            else:
-                inv_date = datetime.now(timezone.utc)
-            
-            for item in inv.get("items", []):
-                product_id = item.get("product_id")
-                product_name = item.get("product_name", "")
-                variant_id = item.get("variant_id") or ""
-                variant_name = item.get("variant_name") or ""
-                # Y5: Invoice quantity = net of rejections
-                # billable_qty is preferred (non-100% upfront retailers already synced)
-                # For 100% upfront retailers, subtract rejections from retailer_rejections directly
-                raw_qty = item.get("quantity", 0) or 0
-                billable = item.get("billable_qty")
-                if billable is not None:
-                    invoice_qty = billable
-                else:
-                    # 100% upfront retailer (or any unsynced case): subtract rejections from retailer_rejections directly
-                    rej_key = (
-                        inv.get("retailer_id"),
-                        item.get("product_id"),
-                        item.get("variant_id") or item.get("variant_name") or "",
-                        str(inv.get("invoice_date", ""))[:10],
-                    )
-                    rej_qty = rejection_map.get(rej_key, 0)
-                    invoice_qty = max(0, raw_qty - rej_qty)
-                
-                if product_id and invoice_qty > 0:
-                    # Get actual weight - first try packaging database, then extract from name
-                    variant_key = variant_name.strip().lower()
-                    actual_weight_gm = packaging_weight_map.get(variant_key, 0)
-                    
-                    # If not found in DB, try extracting from variant name
-                    if actual_weight_gm == 0:
-                        extracted_weight = extract_weight_from_variant(variant_name)
-                        if extracted_weight:
-                            # Parse extracted weight (e.g., "250g" -> 250)
-                            actual_weight_gm = int(extracted_weight.replace('g', ''))
-                    
-                    # Key by product_id + normalized weight bucket
-                    # Normalize weight to a standard bucket (e.g., 475g → 500g bucket)
-                    # This groups similar weights (within 15%) together
-                    if actual_weight_gm > 0:
-                        weight_bucket = normalize_weight_to_bucket(actual_weight_gm)
-                        key = f"{product_id}_{weight_bucket}g"
-                    else:
-                        key = f"{product_id}_{variant_name}"
-                    
-                    if key not in product_weight_totals:
-                        product_weight_totals[key] = {
-                            "product_id": product_id,
-                            "product_name": product_name,
-                            "variant_id": variant_id,
-                            "variant_name": variant_name,
-                            "actual_weight_gm": actual_weight_gm,
-                            "weight_bucket": weight_bucket if actual_weight_gm > 0 else 0,
-                            "total_qty": 0,
-                            "dates": set(),
-                            "qty_per_date": {},  # Z3: Track per-date quantities for outlier detection
-                            "latest_invoice_date": inv_date,
-                            "latest_variant_name": variant_name,
-                            "latest_variant_id": variant_id
-                        }
-                    
-                    product_weight_totals[key]["total_qty"] += invoice_qty
-                    product_weight_totals[key]["dates"].add(inv_date_str)
-                    # Z3: Track per-date quantities
-                    if inv_date_str not in product_weight_totals[key]["qty_per_date"]:
-                        product_weight_totals[key]["qty_per_date"][inv_date_str] = 0
-                    product_weight_totals[key]["qty_per_date"][inv_date_str] += invoice_qty
-                    dates_with_data.add(inv_date_str)
-                    
-                    # Track the most recent variant name for display
-                    if inv_date > product_weight_totals[key]["latest_invoice_date"]:
-                        product_weight_totals[key]["latest_invoice_date"] = inv_date
-                        product_weight_totals[key]["latest_variant_name"] = variant_name
-                        product_weight_totals[key]["latest_variant_id"] = variant_id
-        
-        if not product_weight_totals:
-            return {
-                "success": False,
-                "message": f"No invoice data found for {retailer_name} on this weekday"
-            }
-        
-        # Merge close weight variants (within 300g of each other)
-        # This combines entries like Broccoli 200g, 300g, 400g into one
-        # But keeps Potato 500g and 1000g separate (500g gap)
-        product_weight_totals = merge_close_weight_variants(product_weight_totals, max_gap_gm=300)
-        
-        # ============================================
-        # GET YESTERDAY'S CLOSING WITH TIMING ADJUSTMENT
-        # ============================================
-        yesterday_date = target_date - timedelta(days=1)
-        yesterday_str = yesterday_date.isoformat()
-        
-        # Get yesterday's closing inventory for this retailer
-        closing_records = await db.retailer_closing_inventory.find({
-            "retailer_id": retailer_id,
-            "closing_date": yesterday_str
-        }, {"_id": 0}).to_list(500)
-        
-        # Get yesterday's dispatches for this retailer
-        yesterday_dispatches = await db.retailer_dispatches.find({
-            "retailer_id": retailer_id,
-            "dispatch_date": {"$regex": f"^{yesterday_str}"}
-        }, {"_id": 0}).to_list(100)
-        
-        # Build closing map (product_id + variant_id -> closing_qty)
-        closing_map = {}
-        dispatch_adjustment_applied = False
-        last_closing_time = ""
-        last_dispatch_time = ""
-        
-        if closing_records:
-            # Find max closing timestamp
-            closing_timestamps = [r.get("created_at", "") for r in closing_records if r.get("created_at")]
-            last_closing_time = max(closing_timestamps) if closing_timestamps else ""
-            
-            # Find max dispatch timestamp
-            dispatch_timestamps = []
-            for d in yesterday_dispatches:
-                created = d.get("created_at", "")
-                updated = d.get("updated_at", "")
-                ts = max(created, updated) if updated else created
-                if ts:
-                    dispatch_timestamps.append(ts)
-            last_dispatch_time = max(dispatch_timestamps) if dispatch_timestamps else ""
-            
-            # Build closing map
-            for record in closing_records:
-                product_id = record.get("product_id")
-                variant_id = record.get("variant_id") or ""
-                closing_qty = record.get("closing_qty", 0) or 0
-                key = f"{product_id}_{variant_id}"
-                closing_map[key] = closing_qty
-            
-            # If closing was recorded BEFORE dispatch, add dispatch items to get true ending inventory
-            if last_closing_time and last_dispatch_time and last_closing_time < last_dispatch_time:
-                dispatch_adjustment_applied = True
-                for dispatch in yesterday_dispatches:
-                    for item in dispatch.get("items", []):
-                        product_id = item.get("product_id")
-                        variant_id = item.get("variant_id") or item.get("packaging_id") or ""
-                        supplied_qty = item.get("supplied_qty", 0) or 0
-                        
-                        key = f"{product_id}_{variant_id}"
-                        if key in closing_map:
-                            closing_map[key] += supplied_qty
-                        else:
-                            key_default = f"{product_id}_"
-                            if key_default in closing_map:
-                                closing_map[key_default] += supplied_qty
-                            else:
-                                closing_map[key] = supplied_qty
-        
-        has_closing_data = len(closing_map) > 0
-        
-        # Z3: Helper function for outlier detection and minimum-sample guard
-        def calculate_robust_average(qty_per_date: dict, product_name: str):
-            """
-            Calculate average with outlier detection and minimum-sample guard.
-            
-            Returns: (avg_qty, confidence, capped_outliers)
-            - avg_qty: The calculated average (after outlier removal)
-            - confidence: 'high' (2+ samples), 'low' (1 sample - no buffer applied)
-            - capped_outliers: List of dates where values were capped
-            """
-            values = list(qty_per_date.values())
-            dates = list(qty_per_date.keys())
-            
-            if len(values) == 0:
-                return 0, 'none', []
-            
-            if len(values) == 1:
-                # Z3: Single sample - flag as low confidence, don't apply buffer
-                return values[0], 'low', []
-            
-            # Z3: Outlier detection using 3x median rule
-            sorted_values = sorted(values)
-            median = sorted_values[len(sorted_values) // 2]
-            
-            # Cap values more than 3x the median
-            capped_values = []
-            capped_outliers = []
-            cap_threshold = median * 3
-            
-            for i, val in enumerate(values):
-                if val > cap_threshold and len(values) > 2:
-                    # Cap to 3x median
-                    capped_values.append(cap_threshold)
-                    capped_outliers.append({
-                        "date": dates[i],
-                        "original": val,
-                        "capped_to": cap_threshold
-                    })
-                else:
-                    capped_values.append(val)
-            
-            avg = sum(capped_values) / len(capped_values)
-            return avg, 'high', capped_outliers
-        
-        # Create indent items: avg * buffer_multiplier ceiling (NO closing subtraction)
-        indent_items = []
-        low_confidence_items = []
-        capped_outlier_items = []
-        
-        for key, data in product_weight_totals.items():
-            qty_per_date = data.get("qty_per_date", {})
-            product_name = data["product_name"]
-            
-            # Z3: Use robust averaging with outlier detection
-            avg_qty, confidence, capped_outliers = calculate_robust_average(qty_per_date, product_name)
-            
-            if capped_outliers:
-                capped_outlier_items.append({
-                    "product": product_name,
-                    "outliers": capped_outliers
-                })
-            
-            # Z3: For low confidence (single sample), don't apply buffer
-            if confidence == 'low':
-                base_qty = math.ceil(avg_qty)  # No buffer for single data point
-                low_confidence_items.append(product_name)
-            else:
-                base_qty = math.ceil(avg_qty * buffer_multiplier)   # Apply buffer_pct safety buffer, round up
-            
-            # Subtract closing inventory if available (kept for future rollback, but NOT used)
-            product_id = data["product_id"]
-            variant_id = data["latest_variant_id"] or ""
-            closing_key = f"{product_id}_{variant_id}"
-            closing_qty = closing_map.get(closing_key, 0)
-            
-            # Also try without variant for generic match
-            if closing_qty == 0:
-                for ck, cq in closing_map.items():
-                    if ck.startswith(f"{product_id}_"):
-                        closing_qty = cq
-                        break
-            
-            # Calculate final quantity needed: avg * buffer_multiplier ceiling, no closing subtraction
-            recommended_qty = base_qty
-            
-            if recommended_qty > 0:
-                final_variant_id = data["latest_variant_id"] or ""
-                final_variant_name = data["latest_variant_name"] or ""
-                
-                # If no variant_id but have variant_name, look it up
-                if not final_variant_id and final_variant_name:
-                    variant_name_lower = final_variant_name.strip().lower()
-                    for pkg in packaging_variants:
-                        if pkg.get("name", "").strip().lower() == variant_name_lower:
-                            final_variant_id = pkg.get("id", "")
-                            break
-                
-                item_entry = {
-                    "product_id": product_id,
-                    "product_name": data["product_name"],
-                    "variant_id": final_variant_id,
-                    "variant_name": final_variant_name,
-                    "quantity": recommended_qty,
-                    "status": "pending"
-                }
-                
-                # Z3: Add confidence flag for response tracking
-                if confidence == 'low':
-                    item_entry["low_confidence"] = True
-                
-                indent_items.append(item_entry)
-        
-        if not indent_items:
-            return {
-                "success": False,
-                "message": f"No products with positive quantities found for {retailer_name}" + (" (all items fully stocked per closing)" if has_closing_data else "")
-            }
-        
-        # Sort by product name
-        indent_items.sort(key=lambda x: x["product_name"])
-        
-        # Build remarks with closing adjustment info
-        is_field_team = current_user.get("role") == "field_team"
-        generated_by = "Field Team" if is_field_team else "Admin"
-        
-        # Get the user's name from database
-        user_info = await db.users.find_one(
-            {"id": current_user.get("user_id")},
-            {"_id": 0, "name": 1}
+        # Sales basis -> new statistical engine (or legacy if FORECAST_ENGINE=v1_weekday_avg)
+        from forecasting import generate_auto_indent_for_retailer
+        return await generate_auto_indent_for_retailer(
+            db=db,
+            retailer=retailer,
+            target_date=target_date,
         )
-        generated_by_name = user_info.get("name", "") if user_info else ""
-        
-        base_remarks = f"Auto-generated based on {len(same_weekday_invoices)} weeks of {weekday_names[target_weekday]} invoice data"
-        if has_closing_data:
-            base_remarks += f" (Closing: {yesterday_str})"
-            if dispatch_adjustment_applied:
-                base_remarks += " [Dispatch items added to closing]"
-        else:
-            base_remarks += " (No closing data - full historical avg)"
-        
-        # Create the indent
-        new_indent = {
-            "id": str(uuid.uuid4()),
-            "retailer_id": retailer_id,
-            "retailer_name": retailer_name,
-            "indent_date": target_date.isoformat(),
-            "items": indent_items,
-            "total_qty": sum(item["quantity"] for item in indent_items),
-            "status": "pending",
-            "remarks": base_remarks,
-            "is_auto_generated": True,
-            "generation_basis": "sales",  # Historical sales based
-            "generated_by": generated_by,  # Track who generated (Field Team or Admin)
-            "generated_by_user_id": current_user.get("user_id"),
-            "generated_by_name": generated_by_name,
-            "closing_date_used": yesterday_str if has_closing_data else None,
-            "dispatch_adjustment_applied": dispatch_adjustment_applied,
-            "last_closing_time": last_closing_time if has_closing_data else None,
-            "last_dispatch_time": last_dispatch_time if dispatch_adjustment_applied else None,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        }
-        
-        await db.retailer_indents.insert_one(new_indent)
-        
-        # Z3: Build response with confidence and outlier info
-        generation_label = f"Auto Generated by {generated_by}. Sales Based"
-        response = {
-            "success": True,
-            "message": f"Auto indent created for {retailer_name} with {len(indent_items)} products ({generation_label})",
-            "retailer_name": retailer_name,
-            "indent_id": new_indent["id"],
-            "products_count": len(indent_items),
-            "total_qty": new_indent["total_qty"],
-            "generated_by": generated_by
-        }
-        
-        # Z3: Add warnings about low confidence items (single data point)
-        if low_confidence_items:
-            response["low_confidence_warning"] = {
-                "message": f"{len(low_confidence_items)} products have only 1 data point (no buffer applied)",
-                "products": low_confidence_items[:10]  # Limit to first 10 for brevity
-            }
-        
-        # Z3: Add info about capped outliers
-        if capped_outlier_items:
-            response["outliers_capped"] = {
-                "message": f"{len(capped_outlier_items)} products had outlier values capped (>3x median)",
-                "details": capped_outlier_items[:5]  # Limit to first 5 for brevity
-            }
-        
-        return response
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -8757,6 +7960,7 @@ async def generate_single_auto_indent(
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
+
 
 
 async def generate_plan_based_indent(retailer: dict, retailer_name: str, target_date, current_user: dict):

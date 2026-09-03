@@ -711,6 +711,9 @@ export default function RetailerOrders() {
   const [showAutoIndentModal, setShowAutoIndentModal] = useState(false);
   const [autoIndentDate, setAutoIndentDate] = useState(getISTDateWithOffset(1)); // Tomorrow in IST
   const [autoIndentRetailerId, setAutoIndentRetailerId] = useState('');
+  // Multi-select: selected retailer IDs and search query
+  const [autoIndentSelectedIds, setAutoIndentSelectedIds] = useState([]);
+  const [autoIndentSearch, setAutoIndentSearch] = useState('');
   const [autoIndentLoading, setAutoIndentLoading] = useState(false);
   const [autoIndentBasis, setAutoIndentBasis] = useState('sales'); // 'sales' or 'plan'
   const [autoIndentBufferPct, setAutoIndentBufferPct] = useState(0); // Default 0 — user opts into any increase
@@ -4290,34 +4293,73 @@ export default function RetailerOrders() {
   };
 
   // ==================== AUTO INDENT CREATION ====================
+  // Handles both single and multi-retailer generation from the modal.
   const handleAutoIndentCreation = async () => {
-    if (!autoIndentRetailerId) {
-      toast.error('Please select a retailer');
+    // Merge single-selection (legacy) with the new multi-select checkbox list
+    const uniqueIds = Array.from(new Set([
+      ...(autoIndentSelectedIds || []),
+      ...(autoIndentRetailerId ? [autoIndentRetailerId] : []),
+    ])).filter(Boolean);
+
+    if (uniqueIds.length === 0) {
+      toast.error('Please select at least one retailer');
       return;
     }
-    
+
     setAutoIndentLoading(true);
+    let created = 0;
+    const skipped = [];
+    const failed = [];
     try {
-      const response = await api.post('/api/admin/generate-auto-indent', {
-        retailer_id: autoIndentRetailerId,
-        target_date: autoIndentDate,
-        basis: autoIndentBasis, // 'sales' or 'plan'
-        buffer_pct: autoIndentBufferPct // Safety buffer percentage for sales-based indent
+      // Look up retailer names once for friendlier messages
+      const idToName = {};
+      (activeRetailers || []).forEach(r => {
+        idToName[r.id] = r.company_name || r.name || 'Unknown';
       });
-      
-      if (response.data.success) {
-        toast.success(response.data.message || `Auto indent created successfully for ${response.data.retailer_name}`);
-        setShowAutoIndentModal(false);
-        setAutoIndentRetailerId('');
-        setAutoIndentBasis('sales');
-        setAutoIndentBufferPct(0); // Reset to default (0)
-        loadIndents();
-      } else {
-        toast.error(response.data.message || 'Failed to create auto indent');
+
+      for (const rid of uniqueIds) {
+        const rName = idToName[rid] || 'Unknown';
+        try {
+          const response = await api.post('/api/admin/generate-auto-indent', {
+            retailer_id: rid,
+            target_date: autoIndentDate,
+            basis: autoIndentBasis,
+            buffer_pct: autoIndentBufferPct,
+          });
+          if (response.data.success) {
+            created += 1;
+          } else {
+            skipped.push(rName);
+          }
+        } catch (err) {
+          failed.push(rName);
+        }
       }
-    } catch (error) {
-      console.error('Auto indent creation error:', error);
-      toast.error(error.response?.data?.detail || 'Failed to create auto indent. Check if retailer has required data.');
+
+      // Compose a single, informative toast
+      if (uniqueIds.length === 1) {
+        if (created === 1) {
+          toast.success(`Auto indent created for ${idToName[uniqueIds[0]]}`);
+        } else if (skipped.length === 1) {
+          toast.info(`Skipped: ${skipped[0]} (indent may already exist or no history)`);
+        } else {
+          toast.error(`Failed for ${idToName[uniqueIds[0]]}`);
+        }
+      } else {
+        toast.success(
+          `Auto indent for ${autoIndentDate}: ${created} created` +
+          (skipped.length ? `, ${skipped.length} skipped` : '') +
+          (failed.length ? `, ${failed.length} failed` : '')
+        );
+      }
+
+      setShowAutoIndentModal(false);
+      setAutoIndentRetailerId('');
+      setAutoIndentSelectedIds([]);
+      setAutoIndentSearch('');
+      setAutoIndentBasis('sales');
+      setAutoIndentBufferPct(0);
+      loadIndents();
     } finally {
       setAutoIndentLoading(false);
     }
@@ -4353,6 +4395,8 @@ export default function RetailerOrders() {
       toast.success(`Auto indent for ${autoIndentDate}: ${created} created, ${skipped.length} skipped, ${failed.length} failed`);
       setShowAutoIndentModal(false);
       setAutoIndentRetailerId('');
+      setAutoIndentSelectedIds([]);
+      setAutoIndentSearch('');
       setAutoIndentBasis('sales');
       setAutoIndentBufferPct(0);
       loadIndents();
@@ -20023,25 +20067,123 @@ export default function RetailerOrders() {
                   )}
                 </Button>
                 <p className="text-xs text-gray-500 -mt-2">
-                  Generates an indent for <strong>every active retailer</strong> for the selected Indent Date, using the Order Basis and "Increase Qty by (%)" chosen below. Retailers that already have an indent for that date are skipped. The single "Generate Indent" button below still creates one indent for the chosen retailer only.
+                  Generates an indent for <strong>every active retailer</strong> for the selected Indent Date, using the Order Basis and "Increase Qty by (%)" chosen below. Retailers that already have an indent for that date are skipped. Use the checkbox list below to generate for one or more specific retailers only.
                 </p>
                 <div className="border-b border-gray-200" />
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Select Retailer *
+                    Select Retailers *
+                    <span className="ml-2 text-xs text-gray-500 font-normal">
+                      ({autoIndentSelectedIds.length} selected)
+                    </span>
                   </label>
-                  <select
-                    value={autoIndentRetailerId}
-                    onChange={(e) => setAutoIndentRetailerId(e.target.value)}
-                    className="w-full h-10 px-3 rounded-md border border-gray-200 text-sm"
-                    required
+                  {/* Search box */}
+                  <Input
+                    type="text"
+                    placeholder="Search retailers by name..."
+                    value={autoIndentSearch}
+                    onChange={(e) => setAutoIndentSearch(e.target.value)}
+                    className="w-full mb-2"
+                    data-testid="auto-indent-retailer-search"
+                  />
+                  {/* Checkbox list */}
+                  <div
+                    className="border border-gray-200 rounded-md max-h-56 overflow-y-auto bg-white"
+                    data-testid="auto-indent-retailer-list"
                   >
-                    <option value="">-- Choose a Retailer --</option>
-                    {activeRetailers.map(r => (
-                      <option key={r.id} value={r.id}>{r.company_name || r.name}</option>
-                    ))}
-                  </select>
+                    {(() => {
+                      const q = (autoIndentSearch || '').trim().toLowerCase();
+                      const filtered = (activeRetailers || []).filter(r => {
+                        if (!q) return true;
+                        const name = (r.company_name || r.name || '').toLowerCase();
+                        const zone = (r.zone || '').toLowerCase();
+                        const area = (r.area || '').toLowerCase();
+                        return name.includes(q) || zone.includes(q) || area.includes(q);
+                      });
+                      if (filtered.length === 0) {
+                        return (
+                          <div className="p-3 text-sm text-gray-500 text-center">
+                            No retailers match "{autoIndentSearch}"
+                          </div>
+                        );
+                      }
+                      const allFilteredSelected = filtered.every(r => autoIndentSelectedIds.includes(r.id));
+                      return (
+                        <>
+                          {/* Select all (of currently filtered) row */}
+                          <label
+                            className="flex items-center gap-2 px-3 py-2 border-b bg-gray-50 sticky top-0 cursor-pointer hover:bg-gray-100 text-xs font-medium text-gray-700"
+                            data-testid="auto-indent-select-all-toggle"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={allFilteredSelected}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  const ids = filtered.map(r => r.id);
+                                  setAutoIndentSelectedIds(prev => Array.from(new Set([...prev, ...ids])));
+                                } else {
+                                  const ids = new Set(filtered.map(r => r.id));
+                                  setAutoIndentSelectedIds(prev => prev.filter(id => !ids.has(id)));
+                                }
+                              }}
+                              className="w-4 h-4"
+                            />
+                            {allFilteredSelected ? 'Deselect all' : 'Select all'}
+                            <span className="ml-auto text-gray-500 font-normal">
+                              {filtered.length} retailer{filtered.length !== 1 ? 's' : ''}
+                            </span>
+                          </label>
+                          {filtered.map(r => {
+                            const isChecked = autoIndentSelectedIds.includes(r.id);
+                            return (
+                              <label
+                                key={r.id}
+                                className={`flex items-center gap-2 px-3 py-2 border-b last:border-b-0 cursor-pointer text-sm hover:bg-purple-50 ${
+                                  isChecked ? 'bg-purple-50' : ''
+                                }`}
+                                data-testid={`auto-indent-retailer-item-${r.id}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setAutoIndentSelectedIds(prev => Array.from(new Set([...prev, r.id])));
+                                    } else {
+                                      setAutoIndentSelectedIds(prev => prev.filter(id => id !== r.id));
+                                    }
+                                  }}
+                                  className="w-4 h-4"
+                                />
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-medium truncate">
+                                    {r.company_name || r.name}
+                                  </div>
+                                  {(r.zone || r.area) && (
+                                    <div className="text-xs text-gray-500 truncate">
+                                      {[r.zone, r.area].filter(Boolean).join(' · ')}
+                                    </div>
+                                  )}
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </>
+                      );
+                    })()}
+                  </div>
+                  {autoIndentSelectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setAutoIndentSelectedIds([])}
+                      className="text-xs text-blue-600 hover:text-blue-800 mt-1"
+                      data-testid="auto-indent-clear-selection"
+                    >
+                      Clear selection ({autoIndentSelectedIds.length})
+                    </button>
+                  )}
                 </div>
                 
                 <div>
@@ -20080,7 +20222,7 @@ export default function RetailerOrders() {
                       />
                       <div>
                         <div className="font-medium text-sm">Historical Sales</div>
-                        <div className="text-xs text-gray-500">4 weekday avg + {autoIndentBufferPct}%</div>
+                        <div className="text-xs text-gray-500">Statistical model + {autoIndentBufferPct}%</div>
                       </div>
                     </label>
                     <label className={`flex-1 flex items-center gap-2 p-3 rounded-lg border-2 cursor-pointer transition-all ${
@@ -20131,7 +20273,7 @@ export default function RetailerOrders() {
                     : 'bg-green-50 text-green-700'
                 }`}>
                   {autoIndentBasis === 'sales' ? (
-                    <>This will create an indent based on the retailer's <strong>average sales from the last 4 identical weekdays + {autoIndentBufferPct}% buffer</strong>.</>
+                    <>This will create an indent using the <strong>v2 statistical demand model</strong> (Zone-Prior / ETS / LightGBM based on retailer maturity), with outlier taming and zone-aware caps. Buffer added: <strong>{autoIndentBufferPct}%</strong>.</>
                   ) : (
                     <>This will create an indent based on the <strong>subscribed Retail Plan quantities minus yesterday's closing inventory</strong>. Closing inventory is required.</>
                   )}
@@ -20144,6 +20286,7 @@ export default function RetailerOrders() {
                     onClick={() => setShowAutoIndentModal(false)} 
                     className="flex-1"
                     disabled={autoIndentLoading}
+                    data-testid="auto-indent-cancel-button"
                   >
                     Cancel
                   </Button>
@@ -20151,7 +20294,8 @@ export default function RetailerOrders() {
                     type="button" 
                     onClick={handleAutoIndentCreation}
                     className={`flex-1 ${autoIndentBasis === 'sales' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-green-600 hover:bg-green-700'}`}
-                    disabled={autoIndentLoading || !autoIndentRetailerId}
+                    disabled={autoIndentLoading || (autoIndentSelectedIds.length === 0 && !autoIndentRetailerId)}
+                    data-testid="auto-indent-generate-button"
                   >
                     {autoIndentLoading ? (
                       <span className="flex items-center gap-2">
@@ -20161,7 +20305,9 @@ export default function RetailerOrders() {
                     ) : (
                       <span className="flex items-center gap-2">
                         <Zap size={14} />
-                        Generate Indent
+                        {autoIndentSelectedIds.length > 1
+                          ? `Generate for ${autoIndentSelectedIds.length} retailers`
+                          : 'Generate Indent'}
                       </span>
                     )}
                   </Button>

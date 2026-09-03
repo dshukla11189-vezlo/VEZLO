@@ -24,6 +24,7 @@ from .config import (
     AUTO_INDENT_BUFFER_PCT, AUTO_INDENT_MIN_QTY,
     ALERT_DORMANT, ALERT_NONE,
     DISPATCH_FREQUENCY_MIN_THRESHOLD,
+    RECENT_ACTIVITY_MIN_DAYS,
 )
 from .db import get_db
 
@@ -153,10 +154,11 @@ async def _generate_auto_indent_v2(
     tier = forecasts[0].get("retailer_tier", "New")
     model_used = forecasts[0].get("model_used", "unknown")
 
-    dormant_products = 0
-    filtered_infrequent = 0
     alert_counts = {}
     indent_items = []
+    # Track filtered products (with reasons) so the UI can display them
+    # in an expandable section for operator review.
+    filtered_products = []   # each: {product_name, product_id, reason, ...}
 
     def _num(v, default=0.0):
         try:
@@ -171,28 +173,72 @@ async def _generate_auto_indent_v2(
         alert = f.get("alert_flag", ALERT_NONE)
         alert_counts[alert] = alert_counts.get(alert, 0) + 1
 
-        # Skip DORMANT recommendations (retailer has 5+ zero-sale days for this product)
-        if alert == ALERT_DORMANT:
-            dormant_products += 1
-            continue
-
-        # Filter out ad-hoc products — those dispatched too infrequently to
-        # this retailer in the recent window (< threshold). These are one-off
-        # orders, not routine demand.
-        frequency = f.get("dispatch_frequency")
-        if frequency is not None and frequency < DISPATCH_FREQUENCY_MIN_THRESHOLD:
-            filtered_infrequent += 1
-            continue
-
+        pname = f.get("product_name") or ""
+        pid = f["product_id"]
+        frequency = f.get("dispatch_frequency") or 0
+        days_recent = int(f.get("days_dispatched_recent") or 0)
+        days_last_7 = int(f.get("days_dispatched_last_7") or 0)
         qty_raw = _num(f.get("forecast_qty"))
+
+        # --- DORMANT: skip completely (5+ consecutive settled zero-sale days) ---
+        if alert == ALERT_DORMANT:
+            filtered_products.append({
+                "product_id":   pid,
+                "product_name": pname,
+                "reason":       "dormant",
+                "reason_label": "Dormant (5+ zero-sale days)",
+                "days_dispatched_30d": days_recent,
+                "days_dispatched_7d":  days_last_7,
+                "forecast_qty": round(qty_raw, 2),
+                "alert_flag":   alert,
+            })
+            continue
+
+        # --- Frequency filter with seasonality override ---
+        # Include if EITHER:
+        #   (a) 30-day frequency meets the routine threshold, OR
+        #   (b) product was dispatched at least once in the last 7 days
+        #       (recent activity => seasonal / newly active)
+        keep_routine  = frequency >= DISPATCH_FREQUENCY_MIN_THRESHOLD
+        keep_seasonal = days_last_7 >= RECENT_ACTIVITY_MIN_DAYS
+        if not (keep_routine or keep_seasonal):
+            filtered_products.append({
+                "product_id":   pid,
+                "product_name": pname,
+                "reason":       "infrequent",
+                "reason_label": (
+                    f"Dispatched only {days_recent}/30 days "
+                    f"and 0 in last 7 days"
+                ),
+                "days_dispatched_30d": days_recent,
+                "days_dispatched_7d":  days_last_7,
+                "forecast_qty": round(qty_raw, 2),
+                "alert_flag":   alert,
+            })
+            continue
+
         qty_buffered = qty_raw * (1.0 + AUTO_INDENT_BUFFER_PCT)
         recommended = int(round(qty_buffered))
         if recommended < AUTO_INDENT_MIN_QTY:
+            # Also record these — model predicted below min qty
+            filtered_products.append({
+                "product_id":   pid,
+                "product_name": pname,
+                "reason":       "below_min_qty",
+                "reason_label": f"Forecast qty {qty_raw:.2f} rounds below minimum",
+                "days_dispatched_30d": days_recent,
+                "days_dispatched_7d":  days_last_7,
+                "forecast_qty": round(qty_raw, 2),
+                "alert_flag":   alert,
+            })
             continue
 
+        # Was this product kept via the seasonal override? Tag it in the item.
+        is_seasonal = keep_seasonal and not keep_routine
+
         indent_items.append({
-            "product_id":     f["product_id"],
-            "product_name":   f.get("product_name") or "",
+            "product_id":     pid,
+            "product_name":   pname,
             "variant_id":     "",
             "variant_name":   "",
             "quantity":       recommended,
@@ -200,21 +246,31 @@ async def _generate_auto_indent_v2(
             "forecast_lower": round(_num(f.get("forecast_lower")), 2),
             "forecast_upper": round(_num(f.get("forecast_upper")), 2),
             "model_used":     f.get("model_used", model_used),
-            "dispatch_frequency": round(frequency or 0, 3),
+            "dispatch_frequency": round(frequency, 3),
+            "days_dispatched_7d": days_last_7,
+            "is_seasonal_pick": is_seasonal,
         })
 
     # Build indent items
     # (items list is built in the loop above, no additional aggregation needed)
+
+    # Split filtered_products by reason for the response / storage
+    dormant_list    = [p for p in filtered_products if p["reason"] == "dormant"]
+    infrequent_list = [p for p in filtered_products if p["reason"] == "infrequent"]
+    below_min_list  = [p for p in filtered_products if p["reason"] == "below_min_qty"]
+    seasonal_picks  = [it for it in indent_items if it.get("is_seasonal_pick")]
 
     if not indent_items:
         return {
             "success": False,
             "message": (
                 f"Statistical model produced no positive recommendations for {retailer_name}. "
-                f"(Dormant products skipped: {dormant_products}, "
-                f"infrequent products filtered: {filtered_infrequent}). "
+                f"(Dormant products skipped: {len(dormant_list)}, "
+                f"infrequent products filtered: {len(infrequent_list)}, "
+                f"below-min-qty: {len(below_min_list)}). "
                 "This retailer may need manual review."
             ),
+            "filtered_products": filtered_products,
         }
 
     indent_items.sort(key=lambda x: x["product_name"])
@@ -225,10 +281,12 @@ async def _generate_auto_indent_v2(
     ]
     if fallback_used:
         remarks_parts.append("on-demand fallback")
-    if dormant_products:
-        remarks_parts.append(f"{dormant_products} dormant products skipped")
-    if filtered_infrequent:
-        remarks_parts.append(f"{filtered_infrequent} infrequent products filtered")
+    if dormant_list:
+        remarks_parts.append(f"{len(dormant_list)} dormant products skipped")
+    if infrequent_list:
+        remarks_parts.append(f"{len(infrequent_list)} infrequent products filtered")
+    if seasonal_picks:
+        remarks_parts.append(f"{len(seasonal_picks)} seasonal picks included")
     alert_summary = ", ".join(f"{k}:{v}" for k, v in alert_counts.items() if k != ALERT_NONE)
     if alert_summary:
         remarks_parts.append(f"alerts=[{alert_summary}]")
@@ -246,6 +304,14 @@ async def _generate_auto_indent_v2(
         "auto_indent_engine": "v2_statistical",
         "auto_indent_model": model_used,
         "auto_indent_tier": tier,
+        # Full transparency: filtered products with reasons
+        "filtered_products": filtered_products,
+        "filtered_products_summary": {
+            "dormant_count":    len(dormant_list),
+            "infrequent_count": len(infrequent_list),
+            "below_min_count":  len(below_min_list),
+            "seasonal_picks":   len(seasonal_picks),
+        },
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }

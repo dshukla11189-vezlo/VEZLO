@@ -34,6 +34,7 @@ from .config import (
     CONSECUTIVE_ZERO_DAYS_DORMANCY,
     REJECTION_WINDOW_DAYS, REJECTION_WINDOW_DEFAULT,
     DISPATCH_FREQUENCY_WINDOW_DAYS,
+    RECENT_ACTIVITY_WINDOW_DAYS,
     AGGREGATE_AT_PRODUCT_LEVEL,
 )
 from .db import get_db
@@ -426,6 +427,25 @@ def _add_rolling_features(df: pd.DataFrame) -> pd.DataFrame:
         )
     df["days_dispatched_recent"] = df.get("days_dispatched_recent", 0).fillna(0).astype(int)
     df["dispatch_frequency"] = df.get("dispatch_frequency", 0.0).fillna(0.0)
+
+    # --- Short-term recent activity (captures seasonality) ---
+    # For each (retailer, product, variant), count DISTINCT dispatch days in
+    # the last RECENT_ACTIVITY_WINDOW_DAYS days. Nonzero -> currently active
+    # (seasonal spike, new item, or just resumed).
+    if today is not None:
+        recent_cutoff = today - timedelta(days=RECENT_ACTIVITY_WINDOW_DAYS)
+        recent_short = df[df["dispatch_date"] >= recent_cutoff]
+        recent_freq = (
+            recent_short.groupby(["retailer_id", "product_id", "variant_id"])["dispatch_date"]
+            .nunique()
+            .reset_index()
+            .rename(columns={"dispatch_date": "days_dispatched_last_7"})
+        )
+        df = df.merge(
+            recent_freq[["retailer_id", "product_id", "variant_id", "days_dispatched_last_7"]],
+            on=["retailer_id", "product_id", "variant_id"], how="left",
+        )
+    df["days_dispatched_last_7"] = df.get("days_dispatched_last_7", 0).fillna(0).astype(int)
     return df
 
 

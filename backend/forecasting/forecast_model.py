@@ -253,6 +253,8 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
     # to "avg per calendar day" and to filter ad-hoc items downstream.
     dispatch_frequency = float(latest.get("dispatch_frequency", 0) or 0)
     days_dispatched_recent = int(latest.get("days_dispatched_recent", 0) or 0)
+    # Short-term activity: days dispatched in last 7d (seasonality signal)
+    days_dispatched_last_7 = int(latest.get("days_dispatched_last_7", 0) or 0)
 
     horizon = len(forecast_dates)
 
@@ -351,6 +353,7 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
             "pending_exposure":  round(pending_exposure, 2),
             "dispatch_frequency":     round(dispatch_frequency, 4),
             "days_dispatched_recent": days_dispatched_recent,
+            "days_dispatched_last_7": days_dispatched_last_7,
             "alert_flag":        primary_alert,
             "generated_at":      datetime.now(timezone.utc).isoformat(),
         })

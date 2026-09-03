@@ -168,7 +168,8 @@ AGGREGATE_AT_PRODUCT_LEVEL = True
 #
 # For each (retailer, product), compute the fraction of days in the recent
 # window where the product was dispatched. Products dispatched below the
-# threshold are treated as ad-hoc orders and skipped from the auto-indent.
+# threshold are treated as ad-hoc orders and skipped from the auto-indent
+# UNLESS there's a recent-activity override (see below).
 #
 # NOTE: We no longer SCALE forecast_qty by this frequency — that was the
 # earlier bug that made "high-frequency but daily-variable" products (like
@@ -176,3 +177,15 @@ AGGREGATE_AT_PRODUCT_LEVEL = True
 # =============================================================================
 DISPATCH_FREQUENCY_WINDOW_DAYS = 30      # look back window for frequency calc
 DISPATCH_FREQUENCY_MIN_THRESHOLD = 0.15  # drop products dispatched <15% (<~5/30 days)
+
+# =============================================================================
+# Recent-activity override (captures seasonality / new items)
+#
+# A product that was dispatched in the last 7 days is treated as "currently
+# active" even if its 30-day frequency is low. This catches:
+#   * Seasonal spikes (Pooja flowers, festival items)
+#   * Newly introduced products (new SKUs)
+#   * Seasonal fruits (mango season, guava season, etc.)
+# =============================================================================
+RECENT_ACTIVITY_WINDOW_DAYS = 7          # how far back "recent" means
+RECENT_ACTIVITY_MIN_DAYS    = 1          # >= this many days => keep it in indent

@@ -1,6 +1,56 @@
 # Vezlo - Product Requirements Document
 
 
+### September 3, 2026 (Update 2) - Auto Indent: Seasonality + Filtered-Products Transparency ✅
+
+**Two follow-up bug fixes + feature enhancements based on user testing on Tamanna Mart and Welcome Supermart:**
+
+**Bug 1: Model qty was too low for high-frequency products (Coriander predicted 6 for Fri, actual avg = 12)**
+- Root cause: Frequency-scaling was mistakenly multiplying forecast_qty by `days_dispatched/30`, dragging down predictions for products that ARE routine but variable day-to-day.
+- Fix: Removed frequency scaling from forecast_model post-processing. Auto-indent asks "how much to send WHEN we dispatch on this day" — the raw per-dispatch prediction is correct.
+
+**Bug 2: Variant fragmentation was splitting single products into sparse time series**
+- Root cause: Coriander was dispatched under 4 variant names historically ("With Roots", "190-210 gm", "90-110 gm", "100+ gm"). Model treated each as a separate series → sparse data → bad predictions.
+- Fix: Added `AGGREGATE_AT_PRODUCT_LEVEL=True` config flag. Pipeline now collapses variants into product-level rows before joining/enriching. Model sees the full product history regardless of pack size changes.
+
+**Feature 1: Seasonality override (Pooja flowers, festival items, seasonal fruits)**
+- Products with `dispatched_in_last_7_days >= 1` are now included in the indent EVEN IF their 30-day frequency is below 15%.
+- This catches: Marigolds, Chrysanthemums (Pooja flowers), Tender Coconut, seasonal fruits (mango, guava seasons).
+- Config: `RECENT_ACTIVITY_WINDOW_DAYS=7`, `RECENT_ACTIVITY_MIN_DAYS=1`
+- Included items are tagged with `is_seasonal_pick: true` for UI badging.
+
+**Feature 2: Filtered-products transparency**
+- Every auto-indent now stores a `filtered_products` array + `filtered_products_summary` object on the indent document.
+- Each filtered product carries: product_id, product_name, reason (dormant / infrequent / below_min_qty), reason_label, days_dispatched_7d, days_dispatched_30d, forecast_qty.
+- Admin UI (RetailerOrders.js): New collapsible `<details>` section under Remarks — "Show filtered products (N)" — displays a table of all filtered products with color coding (red=dormant, amber=infrequent) so operators can see WHY a product was skipped and add it back manually if needed.
+
+**Live Results for Welcome Supermart on 2026-09-04:**
+- Before: 45 products, 21 pooja/seasonal items dropped as "infrequent"
+- After: **55 products (9 seasonal picks re-included)**, 12 truly-inactive items still filtered with full visibility.
+
+**Live Results for Tamanna Mart on 2026-09-04:**
+- Before: Coriander qty=5 (user expected 10-15)
+- After: **Coriander qty=9** (upper=13.3), inside confidence range. Total indent: 44 products / 142 qty (matches historical ~30 products / ~120 qty daily).
+
+**Files Modified:**
+- `/app/backend/forecasting/config.py`: Added `AGGREGATE_AT_PRODUCT_LEVEL`, `RECENT_ACTIVITY_WINDOW_DAYS`, `RECENT_ACTIVITY_MIN_DAYS`; raised threshold to 0.15.
+- `/app/backend/forecasting/pipeline_feature_table.py`: Added `_collapse_to_product_level()` step; added `days_dispatched_last_7` feature computation.
+- `/app/backend/forecasting/forecast_model.py`: Removed frequency scaling; surface `days_dispatched_last_7` in forecast rows.
+- `/app/backend/forecasting/service.py`: Added seasonality override; store `filtered_products` + `filtered_products_summary` on indent; tag `is_seasonal_pick`.
+- `/app/frontend/src/pages/admin/RetailerOrders.js`: Added collapsible "Show filtered products" section on auto-indent rows (line ~12070).
+- `/app/backend/tests/test_forecasting_v2.py`: 15/15 tests still pass.
+
+**Tunable Config Knobs:**
+- `AUTO_INDENT_BUFFER_PCT` (0.05): Safety buffer above model output.
+- `DISPATCH_FREQUENCY_MIN_THRESHOLD` (0.15): Below this and no recent activity → filter.
+- `RECENT_ACTIVITY_WINDOW_DAYS` (7): Look-back for seasonal override.
+- `AGGREGATE_AT_PRODUCT_LEVEL` (True): Collapse variants; set False to forecast per-variant.
+
+**⚠️ REDEPLOY REQUIRED**
+
+---
+
+
 ### September 3, 2026 - Statistical Demand Forecasting v2 (Auto Indent Engine) ✅
 
 **Feature Implemented:**

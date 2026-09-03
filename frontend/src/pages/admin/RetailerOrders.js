@@ -12070,6 +12070,73 @@ export default function RetailerOrders() {
                                         <strong>Remarks:</strong> {indent.remarks}
                                       </div>
                                     )}
+
+                                    {/* v2 Auto-Indent transparency: filtered products */}
+                                    {indent.is_auto_generated && indent.filtered_products && indent.filtered_products.length > 0 && (
+                                      <details
+                                        className="mt-2 border-t pt-2"
+                                        data-testid={`auto-indent-filtered-details-${indent.id}`}
+                                      >
+                                        <summary
+                                          className="cursor-pointer text-xs font-medium text-blue-700 hover:text-blue-900 select-none"
+                                          data-testid={`auto-indent-filtered-summary-${indent.id}`}
+                                        >
+                                          Show filtered products ({indent.filtered_products.length})
+                                          {indent.filtered_products_summary && (
+                                            <span className="ml-1 text-gray-500 font-normal">
+                                              — Dormant: {indent.filtered_products_summary.dormant_count || 0},
+                                              {' '}Infrequent: {indent.filtered_products_summary.infrequent_count || 0}
+                                              {indent.filtered_products_summary.below_min_count ? `, Below min qty: ${indent.filtered_products_summary.below_min_count}` : ''}
+                                              {indent.filtered_products_summary.seasonal_picks ? ` — ${indent.filtered_products_summary.seasonal_picks} seasonal picks included in indent` : ''}
+                                            </span>
+                                          )}
+                                        </summary>
+                                        <div className="mt-2 max-h-64 overflow-y-auto">
+                                          <table className="w-full text-xs">
+                                            <thead className="sticky top-0 bg-gray-100 text-gray-700">
+                                              <tr>
+                                                <th className="p-1.5 text-left">Product</th>
+                                                <th className="p-1.5 text-left">Reason</th>
+                                                <th className="p-1.5 text-center">Days (7d)</th>
+                                                <th className="p-1.5 text-center">Days (30d)</th>
+                                                <th className="p-1.5 text-right">Model qty</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {indent.filtered_products.map((fp, idx) => (
+                                                <tr
+                                                  key={`${indent.id}-fp-${idx}`}
+                                                  className={`border-t ${fp.reason === 'dormant' ? 'bg-red-50' : fp.reason === 'infrequent' ? 'bg-amber-50' : 'bg-gray-50'}`}
+                                                  data-testid={`filtered-product-row-${indent.id}-${idx}`}
+                                                >
+                                                  <td className="p-1.5">{fp.product_name}</td>
+                                                  <td className="p-1.5">
+                                                    <span
+                                                      className={`px-1.5 py-0.5 rounded font-medium ${
+                                                        fp.reason === 'dormant' ? 'bg-red-200 text-red-800' :
+                                                        fp.reason === 'infrequent' ? 'bg-amber-200 text-amber-800' :
+                                                        'bg-gray-200 text-gray-800'
+                                                      }`}
+                                                    >
+                                                      {fp.reason_label || fp.reason}
+                                                    </span>
+                                                  </td>
+                                                  <td className="p-1.5 text-center">{fp.days_dispatched_7d ?? '-'}</td>
+                                                  <td className="p-1.5 text-center">{fp.days_dispatched_30d ?? '-'}</td>
+                                                  <td className="p-1.5 text-right">
+                                                    {typeof fp.forecast_qty === 'number' ? fp.forecast_qty.toFixed(2) : '-'}
+                                                  </td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                          <p className="mt-2 text-[10px] text-gray-500 italic">
+                                            Dormant = 5+ consecutive zero-sale days · Infrequent = dispatched &lt;15% of last 30 days AND 0 in last 7 days.
+                                            {' '}Add manually via Edit if needed.
+                                          </p>
+                                        </div>
+                                      </details>
+                                    )}
                                   </div>
                                 );
                               })()}

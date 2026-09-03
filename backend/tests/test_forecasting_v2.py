@@ -276,6 +276,81 @@ async def test_auto_indent_filters_infrequent_variants():
 
 
 @pytest.mark.asyncio
+async def test_auto_indent_attaches_current_variant_for_downstream_flows():
+    """
+    Regression test: auto-indent items MUST carry the current-in-use variant
+    (variant_id + variant_name) so that dispatch, procurement, and invoicing
+    can work correctly downstream. Product-level forecasting is fine for the
+    model, but the indent output cannot have empty variants.
+    """
+    from forecasting import generate_auto_indent_for_retailer
+    db = _db()
+
+    fc = await db.vf_forecasts.find_one({"retailer_tier": "Established", "alert_flag": "OK"})
+    if not fc:
+        pytest.skip("No Established retailer with OK forecasts in DB.")
+    rid, target_str = fc["retailer_id"], fc["forecast_date"]
+    from datetime import datetime as dt
+    target = dt.strptime(target_str, "%Y-%m-%d").date()
+
+    retailer = await db.users.find_one({"id": rid, "role": "retailer"}, {"_id": 0})
+    await db.retailer_indents.delete_many({
+        "retailer_id": rid, "indent_date": target_str, "is_auto_generated": True,
+    })
+
+    result = await generate_auto_indent_for_retailer(db, retailer, target)
+    if not result.get("success"):
+        pytest.skip(f"Auto-indent failed: {result}")
+
+    created = await db.retailer_indents.find_one({"id": result["indent_id"]})
+    # At least 80% of items should have a variant_name (some brand-new products may lack history)
+    with_variant = sum(1 for it in created["items"] if it.get("variant_name"))
+    total = len(created["items"])
+    assert total > 0
+    assert (with_variant / total) >= 0.80, (
+        f"Only {with_variant}/{total} items have variant_name — "
+        "downstream dispatch/invoice flows will break."
+    )
+
+    # Cleanup
+    await db.retailer_indents.delete_one({"id": result["indent_id"]})
+
+
+@pytest.mark.asyncio
+async def test_auto_indent_stores_filtered_products_metadata():
+    """Filtered products must be attached to the indent for UI transparency."""
+    from forecasting import generate_auto_indent_for_retailer
+    db = _db()
+
+    fc = await db.vf_forecasts.find_one({"retailer_tier": "Established"})
+    if not fc:
+        pytest.skip("No Established retailer in DB.")
+    rid, target_str = fc["retailer_id"], fc["forecast_date"]
+    from datetime import datetime as dt
+    target = dt.strptime(target_str, "%Y-%m-%d").date()
+
+    retailer = await db.users.find_one({"id": rid, "role": "retailer"}, {"_id": 0})
+    await db.retailer_indents.delete_many({
+        "retailer_id": rid, "indent_date": target_str, "is_auto_generated": True,
+    })
+
+    result = await generate_auto_indent_for_retailer(db, retailer, target)
+    if not result.get("success"):
+        pytest.skip(f"Auto-indent failed: {result}")
+
+    created = await db.retailer_indents.find_one({"id": result["indent_id"]})
+    assert "filtered_products" in created
+    assert "filtered_products_summary" in created
+    summary = created["filtered_products_summary"]
+    assert "dormant_count" in summary
+    assert "infrequent_count" in summary
+    assert "seasonal_picks" in summary
+
+    # Cleanup
+    await db.retailer_indents.delete_one({"id": result["indent_id"]})
+
+
+@pytest.mark.asyncio
 async def test_auto_indent_ondemand_fallback_for_far_future_date():
     """Requesting a date beyond the 7-day horizon triggers on-demand fallback."""
     from forecasting import generate_auto_indent_for_retailer

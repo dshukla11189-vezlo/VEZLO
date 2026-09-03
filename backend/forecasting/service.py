@@ -80,6 +80,45 @@ async def run_daily_forecast_pipeline(today: Optional[date] = None) -> dict:
 # =============================================================================
 # On-demand forecast for a single retailer (fallback path)
 # =============================================================================
+async def _get_current_variants_map(db, retailer_id: str) -> dict:
+    """
+    For a given retailer, return a map of product_id -> {variant_id, variant_name}
+    representing the MOST RECENTLY DISPATCHED variant per product.
+
+    Auto-indent forecasts run at product level (to avoid variant fragmentation),
+    but downstream flows (dispatch, procurement, invoicing) need the specific
+    variant. So we attach the current-in-use variant to each indent item.
+
+    If no dispatch exists for a product, returns empty strings for that entry.
+    """
+    pipeline = [
+        {"$match": {"retailer_id": retailer_id}},
+        {"$unwind": "$items"},
+        {"$project": {
+            "_id": 0,
+            "product_id":   "$items.product_id",
+            "variant_id":   {"$ifNull": ["$items.variant_id", ""]},
+            "variant_name": {"$ifNull": ["$items.variant_name", ""]},
+            "dispatch_date": "$dispatch_date",
+        }},
+        {"$sort": {"dispatch_date": -1}},
+        {"$group": {
+            "_id": "$product_id",
+            "variant_id":   {"$first": "$variant_id"},
+            "variant_name": {"$first": "$variant_name"},
+            "last_dispatch_date": {"$first": "$dispatch_date"},
+        }},
+    ]
+    docs = await db.retailer_dispatches.aggregate(pipeline).to_list(2000)
+    return {
+        d["_id"]: {
+            "variant_id": d.get("variant_id") or "",
+            "variant_name": d.get("variant_name") or "",
+        }
+        for d in docs
+    }
+
+
 def _run_on_demand_sync(retailer_id: str, target_date: date, today: date) -> dict:
     """
     On-demand forecast for a single retailer for a specific target_date.
@@ -147,6 +186,9 @@ async def _generate_auto_indent_v2(
                 "This retailer may have no dispatch history yet."
             ),
         }
+
+    # Map product_id -> currently-in-use variant (for downstream dispatch/invoice)
+    variants_map = await _get_current_variants_map(db, retailer_id)
 
     # --- Step 2: build indent items ---
     # NOTE: forecasts are now at PRODUCT LEVEL (variants collapsed in pipeline).
@@ -236,11 +278,16 @@ async def _generate_auto_indent_v2(
         # Was this product kept via the seasonal override? Tag it in the item.
         is_seasonal = keep_seasonal and not keep_routine
 
+        # Attach current-in-use variant so downstream flows (dispatch, procurement,
+        # invoicing) work correctly. Forecast is product-level; variant is taken
+        # from the retailer's most recent dispatch of this product.
+        current_variant = variants_map.get(pid, {"variant_id": "", "variant_name": ""})
+
         indent_items.append({
             "product_id":     pid,
             "product_name":   pname,
-            "variant_id":     "",
-            "variant_name":   "",
+            "variant_id":     current_variant["variant_id"],
+            "variant_name":   current_variant["variant_name"],
             "quantity":       recommended,
             "status":         "pending",
             "forecast_lower": round(_num(f.get("forecast_lower")), 2),

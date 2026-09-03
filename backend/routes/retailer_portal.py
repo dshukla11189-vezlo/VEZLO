@@ -7899,6 +7899,10 @@ async def generate_single_auto_indent(
     retailer_id = request.get("retailer_id")
     target_date_str = request.get("target_date")
     basis = request.get("basis", "sales")
+    try:
+        extra_buffer_pct = float(request.get("buffer_pct") or 0)
+    except (TypeError, ValueError):
+        extra_buffer_pct = 0.0
 
     if not retailer_id:
         raise HTTPException(status_code=400, detail="retailer_id is required")
@@ -7951,6 +7955,7 @@ async def generate_single_auto_indent(
             db=db,
             retailer=retailer,
             target_date=target_date,
+            extra_buffer_pct=extra_buffer_pct,
         )
 
     except HTTPException:

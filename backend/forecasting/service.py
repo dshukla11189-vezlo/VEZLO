@@ -148,6 +148,7 @@ async def _generate_auto_indent_v2(
     retailer: dict,
     target_date: date,
     today: date,
+    extra_buffer_pct: float = 0.0,
 ) -> dict:
     """
     Build an indent for a retailer on target_date using the v2 statistical model.
@@ -259,7 +260,13 @@ async def _generate_auto_indent_v2(
             })
             continue
 
-        qty_buffered = qty_raw * (1.0 + AUTO_INDENT_BUFFER_PCT)
+        # Compose total buffer: default safety margin + user-requested increase.
+        # extra_buffer_pct is in percent (e.g. 10 => 10%).
+        try:
+            extra_frac = max(0.0, float(extra_buffer_pct)) / 100.0
+        except (TypeError, ValueError):
+            extra_frac = 0.0
+        qty_buffered = qty_raw * (1.0 + AUTO_INDENT_BUFFER_PCT) * (1.0 + extra_frac)
         recommended = int(round(qty_buffered))
         if recommended < AUTO_INDENT_MIN_QTY:
             # Also record these — model predicted below min qty
@@ -328,6 +335,12 @@ async def _generate_auto_indent_v2(
     ]
     if fallback_used:
         remarks_parts.append("on-demand fallback")
+    try:
+        _ebp = float(extra_buffer_pct or 0)
+    except (TypeError, ValueError):
+        _ebp = 0.0
+    if _ebp > 0:
+        remarks_parts.append(f"user buffer +{_ebp:.0f}%")
     if dormant_list:
         remarks_parts.append(f"{len(dormant_list)} dormant products skipped")
     if infrequent_list:
@@ -389,6 +402,7 @@ async def generate_auto_indent_for_retailer(
     retailer: dict,
     target_date: date,
     today: Optional[date] = None,
+    extra_buffer_pct: float = 0.0,
 ) -> dict:
     """
     Generate an auto-indent for a single retailer for target_date.
@@ -399,6 +413,8 @@ async def generate_auto_indent_for_retailer(
         retailer: retailer document (must have 'id')
         target_date: date for which to build the indent
         today: reference date for settlement calc (default: date.today())
+        extra_buffer_pct: user-selected additional safety buffer on top of
+            the default AUTO_INDENT_BUFFER_PCT (e.g. 10 => +10%).
 
     Returns:
         dict {success, message, ...}
@@ -411,4 +427,5 @@ async def generate_auto_indent_for_retailer(
         return await generate_auto_indent_v1(db, retailer, target_date)
 
     # Default: v2 statistical
-    return await _generate_auto_indent_v2(db, retailer, target_date, today)
+    return await _generate_auto_indent_v2(db, retailer, target_date, today,
+                                          extra_buffer_pct=extra_buffer_pct)

@@ -355,6 +355,9 @@ export default function RetailerOrders() {
     items: [{ product_id: '', product_name: '', variant_id: '', variant_name: '', quantity: '', status: 'pending' }],
     remarks: ''
   });
+  // v2 model suggested-order (for the Create Indent modal)
+  const [indentSuggestionLoading, setIndentSuggestionLoading] = useState(false);
+  const [indentSuggestionMeta, setIndentSuggestionMeta] = useState(null);
   
   // Dispatches state
   const [dispatches, setDispatches] = useState([]);
@@ -4188,6 +4191,8 @@ export default function RetailerOrders() {
     });
     setRetailerSearch('');
     setShowRetailerDropdown(false);
+    setIndentSuggestionMeta(null);
+    setIndentSuggestionLoading(false);
   };
 
   // Function to load previous indent items for retailer
@@ -4221,12 +4226,74 @@ export default function RetailerOrders() {
           status: 'pending'
         }));
         setIndentForm(prev => ({ ...prev, items: previousItems }));
+        setIndentSuggestionMeta(null);
         toast.success(`Loaded ${previousItems.length} items from previous indent. Please enter quantities.`);
       } else {
         toast.info('No previous indent found for this retailer');
       }
     } catch (error) {
       console.log('No previous indent found');
+    }
+  };
+
+  // Load AI-suggested order (v2 statistical model) into the indent form.
+  // Requires both retailer and date to be selected.
+  const loadSuggestedOrderForIndent = async () => {
+    const targetRetailerId = indentForm.retailer_id;
+    const targetDate = indentForm.indent_date;
+    if (!targetRetailerId) {
+      toast.error('Please select a retailer first');
+      return;
+    }
+    if (!targetDate) {
+      toast.error('Please select a date first');
+      return;
+    }
+
+    setIndentSuggestionLoading(true);
+    try {
+      const res = await api.get(`/api/order-suggestions/${targetRetailerId}`, {
+        params: { target_date: targetDate, buffer_pct: 0 },
+      });
+      const data = res.data || {};
+      if (!data.success) {
+        toast.info(data.message || 'No suggestions available for this retailer.');
+        setIndentSuggestionMeta({ success: false, message: data.message });
+        return;
+      }
+      const suggestedItems = (data.items || [])
+        .filter(it => it.quantity > 0)
+        .map(it => ({
+          product_id: it.product_id || '',
+          product_name: it.product_name || '',
+          variant_id: it.variant_id || '',
+          variant_name: it.variant_name || '',
+          quantity: it.quantity,
+          status: 'pending',
+          is_seasonal_pick: !!it.is_seasonal_pick,
+          forecast_lower: it.forecast_lower,
+          forecast_upper: it.forecast_upper,
+        }));
+      if (suggestedItems.length === 0) {
+        toast.info('AI has no confident suggestions for this retailer/date.');
+        setIndentSuggestionMeta({ success: false, message: 'No confident suggestions' });
+        return;
+      }
+      setIndentForm(prev => ({ ...prev, items: suggestedItems }));
+      setIndentSuggestionMeta({
+        success: true,
+        item_count: suggestedItems.length,
+        tier: data.tier,
+        model_used: data.model_used,
+        seasonal_picks: data.filtered_products_summary?.seasonal_picks || 0,
+      });
+      toast.success(`Loaded ${suggestedItems.length} AI-suggested products. Review and edit before saving.`);
+    } catch (error) {
+      console.error('Suggested order load error:', error);
+      toast.error(error?.response?.data?.detail || 'Failed to load suggested order');
+      setIndentSuggestionMeta({ success: false, message: 'Failed to load suggestions' });
+    } finally {
+      setIndentSuggestionLoading(false);
     }
   };
 
@@ -17703,7 +17770,29 @@ export default function RetailerOrders() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-sm font-medium text-gray-700">Items *</label>
-                    <div className="flex gap-2">
+                    <div className="flex gap-2 flex-wrap justify-end">
+                      {!editingIndent && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={loadSuggestedOrderForIndent}
+                          disabled={indentSuggestionLoading}
+                          className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+                          data-testid="admin-suggested-order-btn"
+                        >
+                          {indentSuggestionLoading ? (
+                            <>
+                              <div className="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin mr-1"></div>
+                              Loading…
+                            </>
+                          ) : (
+                            <>
+                              <Zap size={14} className="mr-1" /> Suggested Order
+                            </>
+                          )}
+                        </Button>
+                      )}
                       {!editingIndent && (
                         <Button 
                           type="button" 
@@ -17720,6 +17809,36 @@ export default function RetailerOrders() {
                       </Button>
                     </div>
                   </div>
+
+                  {/* Inline banner shown after Suggested Order loads */}
+                  {indentSuggestionMeta?.success && (
+                    <div
+                      className="mb-3 rounded-lg border px-3 py-2 flex items-start gap-2"
+                      style={{
+                        background: 'linear-gradient(90deg, rgba(16,185,129,0.10), rgba(20,184,166,0.10))',
+                        borderColor: 'rgba(16,185,129,0.35)',
+                      }}
+                      data-testid="admin-ai-suggestion-banner"
+                    >
+                      <Zap size={16} className="text-emerald-700 flex-shrink-0 mt-0.5" />
+                      <div className="flex-1 min-w-0 text-xs">
+                        <div className="font-semibold text-emerald-900 flex flex-wrap items-center gap-2">
+                          <span>AI-suggested quantities pre-filled for {indentSuggestionMeta.item_count} products</span>
+                          {indentSuggestionMeta.seasonal_picks > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                              {indentSuggestionMeta.seasonal_picks} seasonal
+                            </span>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded bg-white/60 text-emerald-800 font-medium">
+                            Model: {indentSuggestionMeta.model_used} · Tier: {indentSuggestionMeta.tier}
+                          </span>
+                        </div>
+                        <div className="text-emerald-800 leading-snug mt-0.5">
+                          💡 Going ahead with suggested qty will reduce wastage and <strong>increase your margin</strong>.
+                        </div>
+                      </div>
+                    </div>
+                  )}
                   <div className="space-y-2">
                     {indentForm.items.map((item, index) => {
                       // Get display name based on language - look up from productMap if needed

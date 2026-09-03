@@ -2929,7 +2929,7 @@ export default function FieldTeamDashboard() {
                         )}
                       </p>
                       <p className="text-xs text-emerald-800 mt-0.5">
-                        💡 Going ahead with suggested qty will reduce wastage and increase your margin.
+                        💡 Going ahead with suggested qty will reduce wastage and <strong>increase your margin</strong>.
                         You can adjust the quantities below before confirming.
                       </p>
                       <p className="text-[10px] text-emerald-700 mt-1">

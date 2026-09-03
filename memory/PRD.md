@@ -1,6 +1,66 @@
 # Vezlo - Product Requirements Document
 
 
+### September 3, 2026 (Update 4) - Admin "Suggested Order" Button in Create Indent + Bold Margin Callout ✅
+
+**User request:**
+> In the admin "Create Indent for Retailer" modal, add a "Suggested Order" button just before "Load Previous" so admin/staff can load AI suggestions on demand. Also bold "increase your margin" in the retailer banner message.
+
+**Feature implemented:**
+
+1. **"Suggested Order" button in Admin/Staff Create Indent modal**
+   - Placed just before "Load Previous" (emerald outlined, `Zap` icon).
+   - Requires both retailer + date to be selected; otherwise a helpful toast
+     is shown ("Please select a retailer first" / "Please select a date first").
+   - Calls `GET /api/order-suggestions/{retailer_id}?target_date=YYYY-MM-DD` and
+     replaces `indentForm.items` with the suggested products (only those with
+     `quantity > 0`).
+   - Shows a spinner + "Loading…" while in flight.
+   - Persists tier / model / seasonal count on the resulting banner:
+     "AI-suggested quantities pre-filled for N products · X seasonal · Model:
+     lgbm · Tier: Mature" plus the wastage-margin message.
+   - `data-testid="admin-suggested-order-btn"` and
+     `data-testid="admin-ai-suggestion-banner"`.
+
+2. **Bold "increase your margin"** in all three banner locations for a stronger
+   UX cue (uses `<strong>` in JSX):
+   - Retailer `placeorder` tab banner (EN/HI/MR strings).
+   - Field-Team Auto-Indent review modal.
+   - Admin Create Indent modal (new banner).
+
+**Behavior verified live on Preview:**
+- Admin → Retailer Orders → New Indent → search "Tamanna" → select Tamanna
+  Mart → date 2026-09-04 → click **Suggested Order** →
+  * API called: `/api/order-suggestions/a400f104…?target_date=2026-09-04&buffer_pct=0` returns 200
+  * Banner appears with "AI-suggested quantities pre-filled for 51 products · 7
+    seasonal · Model: lgbm · Tier: Mature" and bold "increase your margin"
+  * `indentForm.items` populated with 51 rows (Apple 5, Avocado 1, Baby Corn
+    1, Beetroot 2, …), each with product name, variant, and qty editable.
+- Retailer Tamanna Mart → Create Order → banner shows bold "increase your margin".
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/RetailerOrders.js`
+  * Added `indentSuggestionLoading` / `indentSuggestionMeta` state (line ~358).
+  * Added `loadSuggestedOrderForIndent()` (line ~4236).
+  * Cleared suggestion state in `resetIndentForm()` (line ~4185).
+  * Reset `indentSuggestionMeta` when `Load Previous` is used (line ~4227).
+  * Added "Suggested Order" button + inline banner UI in the modal (line ~17709).
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+  * Bold "increase your margin" (and its Hindi/Marathi equivalents) in the
+    placeorder tab banner (line ~4660).
+- `/app/frontend/src/pages/field_team/Dashboard.js`
+  * Bold "increase your margin" in the Auto-Indent review modal (line ~2932).
+
+**Testing:**
+- Backend: no changes; `/api/order-suggestions/{retailer_id}` reused as-is.
+- Frontend: Manual Playwright smoke-test verified admin flow end-to-end
+  (screenshots captured showing 51 items pre-filled, banner + bold callout).
+
+**⚠️ REDEPLOY REQUIRED**
+
+---
+
+
 ### September 3, 2026 (Update 3) - Fixed AI Suggestions in Retailer/FT Create-Order Flow ✅
 
 **Critical bug fix** on top of the Sept-3 forecasting rollout: the AI-suggestion

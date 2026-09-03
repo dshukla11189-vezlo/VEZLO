@@ -4654,10 +4654,10 @@ export default function RetailerDashboard({
                       </div>
                       <div className="text-xs text-emerald-800 leading-snug mt-0.5">
                         {catalogueLanguage === 'hi'
-                          ? '💡 सुझाई गई मात्रा के साथ आगे बढ़ने से अपशिष्ट कम होगा और आपका मार्जिन बढ़ेगा।'
+                          ? <>💡 सुझाई गई मात्रा के साथ आगे बढ़ने से अपशिष्ट कम होगा और <strong>आपका मार्जिन बढ़ेगा</strong>।</>
                           : catalogueLanguage === 'mr'
-                            ? '💡 सुचवलेल्या मात्रेसह पुढे गेल्यास अपव्यय कमी होईल आणि तुमचा नफा वाढेल.'
-                            : '💡 Going ahead with suggested qty will reduce wastage and increase your margin.'}
+                            ? <>💡 सुचवलेल्या मात्रेसह पुढे गेल्यास अपव्यय कमी होईल आणि <strong>तुमचा नफा वाढेल</strong>.</>
+                            : <>💡 Going ahead with suggested qty will reduce wastage and <strong>increase your margin</strong>.</>}
                       </div>
                     </>
                   ) : (

@@ -62,8 +62,24 @@ CONSECUTIVE_ZERO_DAYS_DORMANCY   = 5
 # Zone Sanity Bounds
 # =============================================================================
 ZONE_CAP_MULTIPLIER = 1.5
-ZONE_FLAG_HIGH      = 2.0
+ZONE_FLAG_HIGH      = 1.5   # forecast above 1.5x zone median => outlier flag + clip
 ZONE_FLAG_LOW       = 0.3
+
+# =============================================================================
+# Outlier taming (Winsorization)
+#
+# Historical spikes (festival stock-ups, wholesale orders) skew ETS and LGBM
+# predictions. We cap each (retailer, product) settled_net_sales series at
+# MAX(90th_percentile, 2.0x median). This preserves natural weekly variation
+# while clipping true outliers.
+#
+# Example: Onion series [1, 4, 5, 6, 10, 10, 10, 12, 13, 15, 19, 30]
+#   median = 10, 2x median = 20, 90th pct = 19.9  -> cap = 20
+#   -> 30 becomes 20, 19 stays.  Preserves normal variation.
+# =============================================================================
+OUTLIER_CAP_PERCENTILE      = 0.90   # 90th percentile
+OUTLIER_CAP_MEDIAN_MULT     = 2.0    # floor: at least 2x median
+OUTLIER_MIN_POINTS          = 6      # only apply if group has >= 6 settled points
 
 # =============================================================================
 # Rejection Settlement Window (days after dispatch_date)

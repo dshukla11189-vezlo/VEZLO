@@ -142,19 +142,42 @@ def test_lifecycle_bias_applied():
 
 
 def test_zone_cap_clips_outliers():
-    """Zone cap must clip forecasts above 1.5x zone median."""
+    """Zone cap must clip forecasts above 1.5x zone median (when retailer own median is low)."""
     import numpy as np
     from forecasting.forecast_model import _apply_zone_cap
     from forecasting.config import ALERT_ZONE_OUTLIER, ALERT_ZONE_LOW
 
-    # Above 2x median -> outlier + capped at 1.5x
-    p, alert = _apply_zone_cap(np.array([50.0, 50.0]), zone_median=10.0)
+    # Above 1.5x median AND retailer has no history -> outlier + capped at 1.5x zone median
+    p, alert = _apply_zone_cap(np.array([50.0, 50.0]), zone_median=10.0, retailer_own_median=0.0)
     assert alert == ALERT_ZONE_OUTLIER
     assert p.max() == 15.0  # 1.5 * 10
 
     # Below 0.3x median -> zone_low flag
     p2, alert2 = _apply_zone_cap(np.array([1.0, 1.0]), zone_median=10.0)
     assert alert2 == ALERT_ZONE_LOW
+
+
+def test_zone_cap_respects_high_volume_retailer():
+    """
+    Regression: a high-volume retailer whose OWN history exceeds the zone
+    median must NOT be pulled down by the zone cap.
+
+    E.g., Tamanna's Coriander median = 10 but zone median = 4. The effective
+    cap should be MAX(4*1.5, 10*1.2) = MAX(6, 12) = 12, not 6.
+    """
+    import numpy as np
+    from forecasting.forecast_model import _apply_zone_cap
+    from forecasting.config import ALERT_ZONE_OUTLIER
+
+    # Retailer's own median is 10, zone median is 4.
+    # Forecast of 9 should NOT be clipped (well below retailer's own norm).
+    p, alert = _apply_zone_cap(np.array([9.0, 9.0]), zone_median=4.0, retailer_own_median=10.0)
+    assert p.max() == 9.0  # unchanged
+    assert alert != ALERT_ZONE_OUTLIER
+
+    # Forecast of 15 should be clipped to 12 (retailer's own median * 1.2)
+    p2, _ = _apply_zone_cap(np.array([15.0, 15.0]), zone_median=4.0, retailer_own_median=10.0)
+    assert p2.max() == 12.0
 
 
 # =============================================================================

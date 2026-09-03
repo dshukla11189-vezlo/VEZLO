@@ -132,7 +132,18 @@ def _load_lgbm():
 # =============================================================================
 # Forecast strategies
 # =============================================================================
-def _forecast_ets(series: pd.Series, horizon: int):
+def _forecast_ets(series: pd.Series, horizon: int, weekdays: list = None,
+                  series_weekdays: list = None):
+    """
+    Forecast using Holt-Winters ETS with weekly seasonality.
+    Falls back to a ROBUST weekday-median approach when data is sparse.
+
+    Args:
+        series: settled_net_sales values (chronological order).
+        horizon: number of days to forecast.
+        weekdays: list of weekday numbers (0=Mon..6=Sun) for each forecast day.
+        series_weekdays: list of weekday numbers for each observed data point.
+    """
     series = series.dropna().reset_index(drop=True)
     n = len(series)
     if n >= 14:
@@ -148,16 +159,48 @@ def _forecast_ets(series: pd.Series, horizon: int):
             upper = point + 1.28 * resid_std
             return point.values, np.maximum(lower.values, 0), upper.values
         except Exception as e:
-            log.debug(f"[ETS] Failed, falling back to EWM: {e}")
+            log.debug(f"[ETS] Failed, falling back to robust median: {e}")
 
-    # Fallback: EWM
+    # --- Sparse-data fallback: robust weekday-median ---
+    # For each forecast day (with known weekday), use median of last few
+    # same-weekday observations. This is far more stable than EWM against
+    # single-day spikes in sparse series (e.g., festival stock-ups).
     if n == 0:
         return np.zeros(horizon), np.zeros(horizon), np.zeros(horizon)
-    alpha = 0.4
-    ewm_val = series.ewm(alpha=alpha, adjust=False).mean().iloc[-1]
-    std_val = float(series.std()) if n > 1 else abs(ewm_val * 0.2)
-    point = np.full(horizon, max(float(ewm_val), 0))
-    return point, np.maximum(point - 1.28 * std_val, 0), point + 1.28 * std_val
+
+    overall_median = float(series.median())
+    overall_std = float(series.std()) if n > 1 else abs(overall_median * 0.25)
+
+    point = np.zeros(horizon)
+    lower = np.zeros(horizon)
+    upper = np.zeros(horizon)
+
+    for i in range(horizon):
+        # Find same-weekday historical values if we know weekdays
+        weekday_vals = None
+        if weekdays is not None and series_weekdays is not None and len(series_weekdays) == n:
+            target_wd = weekdays[i]
+            weekday_vals = [
+                float(v) for v, wd in zip(series, series_weekdays)
+                if wd == target_wd
+            ]
+
+        if weekday_vals and len(weekday_vals) >= 2:
+            # Use median of last 6 same-weekday values (most recent bias)
+            recent = weekday_vals[-6:]
+            median_val = float(np.median(recent))
+            std_val = float(np.std(recent)) if len(recent) > 1 else abs(median_val * 0.25)
+        else:
+            # Fall back to overall median (robust against outliers)
+            recent_all = series.tail(14).tolist()
+            median_val = float(np.median(recent_all)) if recent_all else 0.0
+            std_val = overall_std
+
+        point[i] = max(median_val, 0.0)
+        lower[i] = max(median_val - 1.28 * std_val, 0.0)
+        upper[i] = median_val + 1.28 * std_val
+
+    return point, lower, upper
 
 
 def _forecast_zone_prior(retailer_age: int, own_history: pd.DataFrame,
@@ -216,15 +259,34 @@ def _apply_lifecycle_bias(point, lower, upper, lifecycle_duration: str):
     return point * factor, lower * factor, upper * factor
 
 
-def _apply_zone_cap(point, zone_median: float):
+def _apply_zone_cap(point, zone_median: float, retailer_own_median: float = 0.0):
+    """
+    Sanity-cap the forecast so a bad model prediction cannot produce absurd
+    quantities.
+
+    Effective cap = MAX(zone_median * ZONE_CAP_MULTIPLIER,
+                        retailer_own_recent_median * 1.2)
+
+    This respects high-volume retailers (whose own history exceeds zone
+    median) while still preventing outlier explosions.
+    """
     alert = ALERT_NONE
-    if zone_median and zone_median > 0:
-        cap = zone_median * ZONE_CAP_MULTIPLIER
-        if (point > zone_median * ZONE_FLAG_HIGH).any():
+    if not zone_median or zone_median <= 0:
+        return point, alert
+
+    zone_cap = zone_median * ZONE_CAP_MULTIPLIER
+    retailer_cap = (retailer_own_median or 0) * 1.2
+    effective_cap = max(zone_cap, retailer_cap)
+
+    if effective_cap > 0 and (point > effective_cap).any():
+        # Only flag as outlier if BOTH the zone AND the retailer's own history
+        # say it's high (protects legitimate high-volume retailers).
+        if (point > zone_median * ZONE_FLAG_HIGH).any() and retailer_own_median <= zone_median * 1.2:
             alert = ALERT_ZONE_OUTLIER
-            point = np.minimum(point, cap)
-        elif (point < zone_median * ZONE_FLAG_LOW).all() and point.mean() > 0:
-            alert = ALERT_ZONE_LOW
+        point = np.minimum(point, effective_cap)
+
+    if (point < zone_median * ZONE_FLAG_LOW).all() and point.mean() > 0:
+        alert = ALERT_ZONE_LOW
     return point, alert
 
 
@@ -267,7 +329,15 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
         point, lower, upper = _forecast_zone_prior(retailer_age, settled_grp, zone_stats, horizon)
         model_used = "zone_prior"
     elif tier in (TIER_GROWING, TIER_ESTABLISHED):
-        point, lower, upper = _forecast_ets(net_sales_series, horizon)
+        # Provide weekday info so the sparse-data fallback can use
+        # same-weekday medians (much more stable than EWM).
+        settled_weekdays = pd.to_datetime(settled_grp["dispatch_date"]).dt.dayofweek.tolist()
+        forecast_weekdays = [fd.weekday() for fd in forecast_dates]
+        point, lower, upper = _forecast_ets(
+            net_sales_series, horizon,
+            weekdays=forecast_weekdays,
+            series_weekdays=settled_weekdays,
+        )
         model_used = "ets"
     elif tier == TIER_MATURE and lgbm_model is not None:
         feature_rows = []
@@ -297,13 +367,27 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
         upper = point + 1.28 * std_approx
         model_used = "lgbm"
     else:
-        point, lower, upper = _forecast_ets(net_sales_series, horizon)
+        settled_weekdays = pd.to_datetime(settled_grp["dispatch_date"]).dt.dayofweek.tolist() if not settled_grp.empty else []
+        forecast_weekdays = [fd.weekday() for fd in forecast_dates]
+        point, lower, upper = _forecast_ets(
+            net_sales_series, horizon,
+            weekdays=forecast_weekdays,
+            series_weekdays=settled_weekdays,
+        )
         model_used = "ets_fallback"
 
     # ---- Post-processing ----
     point, lower, upper, rej_alert = _apply_rejection_dampener(point, lower, upper, recent_rej_rate, grp)
     point, lower, upper = _apply_lifecycle_bias(point, lower, upper, lifecycle_dur)
-    point, zone_alert = _apply_zone_cap(point, zone_median)
+
+    # Compute retailer's own recent median from settled history so the zone
+    # cap doesn't unfairly pull down high-volume retailers.
+    if not settled_grp.empty:
+        settled_qtys = settled_grp["settled_net_sales"].dropna()
+        retailer_own_median = float(settled_qtys.median()) if not settled_qtys.empty else 0.0
+    else:
+        retailer_own_median = 0.0
+    point, zone_alert = _apply_zone_cap(point, zone_median, retailer_own_median)
 
     # NOTE: We do NOT scale by dispatch_frequency here.
     # An auto-indent is asking "how much to send WHEN we dispatch on this day",

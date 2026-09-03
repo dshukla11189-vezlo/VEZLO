@@ -36,6 +36,7 @@ from .config import (
     DISPATCH_FREQUENCY_WINDOW_DAYS,
     RECENT_ACTIVITY_WINDOW_DAYS,
     AGGREGATE_AT_PRODUCT_LEVEL,
+    OUTLIER_CAP_PERCENTILE, OUTLIER_CAP_MEDIAN_MULT, OUTLIER_MIN_POINTS,
 )
 from .db import get_db
 
@@ -296,6 +297,53 @@ def _join_and_enrich(dispatches: pd.DataFrame,
     # --- Net sales ---
     df["provisional_net_sales"] = (df["supplied_qty"] - df["total_rejected_qty"]).clip(lower=0)
     df["settled_net_sales"] = np.where(df["is_settled"], df["provisional_net_sales"], np.nan)
+
+    # --- Outlier taming (Winsorization at 1.5x group median) ---
+    # Historical spikes (festival stock-ups, wholesale orders) skew ETS/LGBM.
+    # We keep the raw values in settled_net_sales_raw for audit, then cap
+    # settled_net_sales at OUTLIER_CAP_MULTIPLIER * per-group median.
+    df["settled_net_sales_raw"] = df["settled_net_sales"]
+
+    settled_mask = df["settled_net_sales"].notna()
+    group_cols = ["retailer_id", "product_id", "variant_id"]
+    # Per-group cap = MAX(90th percentile, 2.0 * median).
+    # Preserves natural variability, clips true outliers.
+    grp_median = (
+        df.loc[settled_mask]
+        .groupby(group_cols)["settled_net_sales"]
+        .median()
+        .rename("_grp_median")
+    )
+    grp_pct = (
+        df.loc[settled_mask]
+        .groupby(group_cols)["settled_net_sales"]
+        .quantile(OUTLIER_CAP_PERCENTILE)
+        .rename("_grp_pct")
+    )
+    grp_count = (
+        df.loc[settled_mask]
+        .groupby(group_cols)["settled_net_sales"]
+        .count()
+        .rename("_grp_count")
+    )
+    df = df.merge(grp_median, on=group_cols, how="left")
+    df = df.merge(grp_pct, on=group_cols, how="left")
+    df = df.merge(grp_count, on=group_cols, how="left")
+
+    # Effective cap = max(percentile, median * multiplier)
+    df["_grp_cap"] = np.maximum(
+        df["_grp_pct"].fillna(0),
+        df["_grp_median"].fillna(0) * OUTLIER_CAP_MEDIAN_MULT,
+    )
+
+    winsor_mask = (
+        settled_mask
+        & (df["_grp_count"] >= OUTLIER_MIN_POINTS)
+        & (df["_grp_cap"] > 0)
+        & (df["settled_net_sales"] > df["_grp_cap"])
+    )
+    df.loc[winsor_mask, "settled_net_sales"] = df.loc[winsor_mask, "_grp_cap"]
+    df.drop(columns=["_grp_median", "_grp_pct", "_grp_count", "_grp_cap"], inplace=True)
 
     # --- Rejection rate (settled only) ---
     df["rejection_rate"] = np.where(

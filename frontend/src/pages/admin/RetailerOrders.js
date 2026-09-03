@@ -20037,8 +20037,8 @@ export default function RetailerOrders() {
         {/* ==================== AUTO INDENT MODAL ==================== */}
         {showAutoIndentModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-lg shadow-xl w-full max-w-md">
-              <div className="flex items-center justify-between p-4 border-b">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-md max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between p-4 border-b flex-shrink-0">
                 <h3 className="text-lg font-semibold flex items-center gap-2">
                   <Zap size={20} className="text-purple-600" />
                   Auto Indent Creation
@@ -20047,7 +20047,7 @@ export default function RetailerOrders() {
                   <X size={20} />
                 </button>
               </div>
-              <div className="p-4 space-y-4">
+              <div className="p-4 space-y-4 overflow-y-auto flex-1">
                 {/* Bulk action: generate for every active retailer for the selected date */}
                 <Button
                   type="button"
@@ -20278,40 +20278,41 @@ export default function RetailerOrders() {
                     <>This will create an indent based on the <strong>subscribed Retail Plan quantities minus yesterday's closing inventory</strong>. Closing inventory is required.</>
                   )}
                 </div>
+              </div>
 
-                <div className="flex gap-2 pt-4">
-                  <Button 
-                    type="button" 
-                    variant="outline" 
-                    onClick={() => setShowAutoIndentModal(false)} 
-                    className="flex-1"
-                    disabled={autoIndentLoading}
-                    data-testid="auto-indent-cancel-button"
-                  >
-                    Cancel
-                  </Button>
-                  <Button 
-                    type="button" 
-                    onClick={handleAutoIndentCreation}
-                    className={`flex-1 ${autoIndentBasis === 'sales' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-green-600 hover:bg-green-700'}`}
-                    disabled={autoIndentLoading || (autoIndentSelectedIds.length === 0 && !autoIndentRetailerId)}
-                    data-testid="auto-indent-generate-button"
-                  >
-                    {autoIndentLoading ? (
-                      <span className="flex items-center gap-2">
-                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                        Generating...
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-2">
-                        <Zap size={14} />
-                        {autoIndentSelectedIds.length > 1
-                          ? `Generate for ${autoIndentSelectedIds.length} retailers`
-                          : 'Generate Indent'}
-                      </span>
-                    )}
-                  </Button>
-                </div>
+              {/* Sticky footer: always accessible even when modal content overflows */}
+              <div className="flex gap-2 p-4 border-t bg-white flex-shrink-0">
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  onClick={() => setShowAutoIndentModal(false)} 
+                  className="flex-1"
+                  disabled={autoIndentLoading}
+                  data-testid="auto-indent-cancel-button"
+                >
+                  Cancel
+                </Button>
+                <Button 
+                  type="button" 
+                  onClick={handleAutoIndentCreation}
+                  className={`flex-1 ${autoIndentBasis === 'sales' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-green-600 hover:bg-green-700'}`}
+                  disabled={autoIndentLoading || (autoIndentSelectedIds.length === 0 && !autoIndentRetailerId)}
+                  data-testid="auto-indent-generate-button"
+                >
+                  {autoIndentLoading ? (
+                    <span className="flex items-center gap-2">
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      Generating...
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <Zap size={14} />
+                      {autoIndentSelectedIds.length > 1
+                        ? `Generate for ${autoIndentSelectedIds.length} retailers`
+                        : 'Generate Indent'}
+                    </span>
+                  )}
+                </Button>
               </div>
             </div>
           </div>

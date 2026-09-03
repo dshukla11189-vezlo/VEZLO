@@ -18,6 +18,7 @@ import string
 
 from forecasting import (
     generate_auto_indent_for_retailer,
+    get_order_suggestions,
     run_daily_forecast_pipeline,
     get_forecast_engine,
 )
@@ -109,6 +110,69 @@ async def generate_single_auto_indent(
 # ============================================================================
 # Forecast pipeline admin endpoints (manual trigger + status)
 # ============================================================================
+# ============================================================================
+# Order Suggestions (v2 model, no side effects)
+#
+# Powers the "pre-populated Create Order" UX in the Retailer and Field Team
+# portals. Returns the same items that would be in an auto-indent, but does
+# NOT insert into retailer_indents.
+# ============================================================================
+@router.get("/order-suggestions/{retailer_id}")
+async def get_retailer_order_suggestions(
+    retailer_id: str,
+    target_date: str = None,
+    buffer_pct: float = 0.0,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Return v2 statistical model suggestions for a retailer on a given date.
+
+    Auth:
+        - Retailer role -> can only fetch for themselves
+        - Admin / Staff / Field Team -> can fetch for any retailer
+    """
+    # --- Authorization ---
+    role = current_user.get("role")
+    if role == "retailer":
+        if current_user.get("user_id") != retailer_id:
+            raise HTTPException(status_code=403, detail="Retailers can only fetch their own suggestions")
+    elif role not in ("admin", "staff", "field_team"):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    # --- Parse date ---
+    try:
+        if target_date:
+            tgt = datetime.strptime(target_date, "%Y-%m-%d").date()
+        else:
+            tgt = (datetime.now(timezone.utc) + timedelta(days=1)).date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="target_date must be YYYY-MM-DD")
+
+    # --- Fetch retailer ---
+    retailer = await db.users.find_one({"id": retailer_id, "role": "retailer"}, {"_id": 0})
+    if not retailer:
+        raise HTTPException(status_code=404, detail="Retailer not found")
+
+    try:
+        result = await get_order_suggestions(
+            db=db,
+            retailer=retailer,
+            target_date=tgt,
+            extra_buffer_pct=buffer_pct,
+        )
+        return {
+            "retailer_id": retailer_id,
+            "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
+            "target_date": tgt.isoformat(),
+            "engine": get_forecast_engine(),
+            **result,
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/admin/rebuild-forecasts")
 async def rebuild_forecasts(current_user: dict = Depends(get_current_user)):
     """

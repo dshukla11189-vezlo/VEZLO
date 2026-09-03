@@ -141,9 +141,9 @@ async def _run_on_demand(retailer_id: str, target_date: date, today: date) -> di
 
 
 # =============================================================================
-# Auto-Indent generation (v2 engine)
+# Suggestions helper (used by both auto-indent creation and order-suggestions endpoint)
 # =============================================================================
-async def _generate_auto_indent_v2(
+async def _compute_order_suggestions(
     db,
     retailer: dict,
     target_date: date,
@@ -151,16 +151,29 @@ async def _generate_auto_indent_v2(
     extra_buffer_pct: float = 0.0,
 ) -> dict:
     """
-    Build an indent for a retailer on target_date using the v2 statistical model.
+    Compute the forecast-based product suggestions for a retailer on target_date.
 
-    Flow:
-        1. Look up vf_forecasts for (retailer_id, target_date).
-        2. If missing/empty -> trigger on-demand pipeline for this retailer.
-        3. Build indent items from forecast_qty, filtered by alert_flag rules.
+    This is a READ-ONLY helper — it does NOT create an indent. Used both by:
+      * Auto-Indent creation flow (which then inserts a retailer_indents doc)
+      * Retailer/FT "Create Order" pre-population (returns suggestions to UI)
+
+    Returns:
+        {
+          success: bool,
+          items: [ {product_id, product_name, variant_id, variant_name,
+                    quantity, forecast_lower, forecast_upper, model_used,
+                    dispatch_frequency, days_dispatched_7d, is_seasonal_pick} ],
+          filtered_products: [ ... ],
+          filtered_products_summary: { ... },
+          tier: str,
+          model_used: str,
+          fallback_used: bool,
+          alert_counts: dict,
+          message: str (only on failure),
+        }
     """
     retailer_id = retailer["id"]
     retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
-
     target_iso = target_date.isoformat()
 
     # --- Step 1: try to read pre-computed forecasts ---
@@ -171,7 +184,7 @@ async def _generate_auto_indent_v2(
 
     fallback_used = False
     if not forecasts:
-        log.info(f"[AUTO_INDENT_V2] No pre-computed forecast for {retailer_name} on {target_iso}. Running on-demand.")
+        log.info(f"[SUGGESTIONS] No pre-computed forecast for {retailer_name} on {target_iso}. Running on-demand.")
         await _run_on_demand(retailer_id, target_date, today)
         forecasts = await db[COLLECTION_FORECASTS].find({
             "retailer_id": retailer_id,
@@ -186,22 +199,23 @@ async def _generate_auto_indent_v2(
                 f"No forecast could be generated for {retailer_name} on {target_iso}. "
                 "This retailer may have no dispatch history yet."
             ),
+            "items": [],
+            "filtered_products": [],
+            "filtered_products_summary": {},
+            "tier": "Unknown",
+            "model_used": "none",
+            "fallback_used": fallback_used,
         }
 
     # Map product_id -> currently-in-use variant (for downstream dispatch/invoice)
     variants_map = await _get_current_variants_map(db, retailer_id)
 
-    # --- Step 2: build indent items ---
-    # NOTE: forecasts are now at PRODUCT LEVEL (variants collapsed in pipeline).
-    # So each forecast row represents one product for one date.
     tier = forecasts[0].get("retailer_tier", "New")
     model_used = forecasts[0].get("model_used", "unknown")
 
     alert_counts = {}
-    indent_items = []
-    # Track filtered products (with reasons) so the UI can display them
-    # in an expandable section for operator review.
-    filtered_products = []   # each: {product_name, product_id, reason, ...}
+    items = []
+    filtered_products = []
 
     def _num(v, default=0.0):
         try:
@@ -211,6 +225,11 @@ async def _generate_auto_indent_v2(
             return x
         except (TypeError, ValueError):
             return default
+
+    try:
+        extra_frac = max(0.0, float(extra_buffer_pct)) / 100.0
+    except (TypeError, ValueError):
+        extra_frac = 0.0
 
     for f in forecasts:
         alert = f.get("alert_flag", ALERT_NONE)
@@ -223,7 +242,6 @@ async def _generate_auto_indent_v2(
         days_last_7 = int(f.get("days_dispatched_last_7") or 0)
         qty_raw = _num(f.get("forecast_qty"))
 
-        # --- DORMANT: skip completely (5+ consecutive settled zero-sale days) ---
         if alert == ALERT_DORMANT:
             filtered_products.append({
                 "product_id":   pid,
@@ -237,11 +255,6 @@ async def _generate_auto_indent_v2(
             })
             continue
 
-        # --- Frequency filter with seasonality override ---
-        # Include if EITHER:
-        #   (a) 30-day frequency meets the routine threshold, OR
-        #   (b) product was dispatched at least once in the last 7 days
-        #       (recent activity => seasonal / newly active)
         keep_routine  = frequency >= DISPATCH_FREQUENCY_MIN_THRESHOLD
         keep_seasonal = days_last_7 >= RECENT_ACTIVITY_MIN_DAYS
         if not (keep_routine or keep_seasonal):
@@ -260,16 +273,9 @@ async def _generate_auto_indent_v2(
             })
             continue
 
-        # Compose total buffer: default safety margin + user-requested increase.
-        # extra_buffer_pct is in percent (e.g. 10 => 10%).
-        try:
-            extra_frac = max(0.0, float(extra_buffer_pct)) / 100.0
-        except (TypeError, ValueError):
-            extra_frac = 0.0
         qty_buffered = qty_raw * (1.0 + AUTO_INDENT_BUFFER_PCT) * (1.0 + extra_frac)
         recommended = int(round(qty_buffered))
         if recommended < AUTO_INDENT_MIN_QTY:
-            # Also record these — model predicted below min qty
             filtered_products.append({
                 "product_id":   pid,
                 "product_name": pname,
@@ -282,15 +288,10 @@ async def _generate_auto_indent_v2(
             })
             continue
 
-        # Was this product kept via the seasonal override? Tag it in the item.
         is_seasonal = keep_seasonal and not keep_routine
-
-        # Attach current-in-use variant so downstream flows (dispatch, procurement,
-        # invoicing) work correctly. Forecast is product-level; variant is taken
-        # from the retailer's most recent dispatch of this product.
         current_variant = variants_map.get(pid, {"variant_id": "", "variant_name": ""})
 
-        indent_items.append({
+        items.append({
             "product_id":     pid,
             "product_name":   pname,
             "variant_id":     current_variant["variant_id"],
@@ -305,31 +306,91 @@ async def _generate_auto_indent_v2(
             "is_seasonal_pick": is_seasonal,
         })
 
-    # Build indent items
-    # (items list is built in the loop above, no additional aggregation needed)
+    items.sort(key=lambda x: x["product_name"])
 
-    # Split filtered_products by reason for the response / storage
     dormant_list    = [p for p in filtered_products if p["reason"] == "dormant"]
     infrequent_list = [p for p in filtered_products if p["reason"] == "infrequent"]
     below_min_list  = [p for p in filtered_products if p["reason"] == "below_min_qty"]
-    seasonal_picks  = [it for it in indent_items if it.get("is_seasonal_pick")]
+    seasonal_picks  = [it for it in items if it.get("is_seasonal_pick")]
 
-    if not indent_items:
+    return {
+        "success": True,
+        "items": items,
+        "filtered_products": filtered_products,
+        "filtered_products_summary": {
+            "dormant_count":    len(dormant_list),
+            "infrequent_count": len(infrequent_list),
+            "below_min_count":  len(below_min_list),
+            "seasonal_picks":   len(seasonal_picks),
+        },
+        "tier": tier,
+        "model_used": model_used,
+        "fallback_used": fallback_used,
+        "alert_counts": alert_counts,
+    }
+
+
+async def get_order_suggestions(
+    db,
+    retailer: dict,
+    target_date: date,
+    today: Optional[date] = None,
+    extra_buffer_pct: float = 0.0,
+) -> dict:
+    """Public entrypoint: compute order suggestions (no side effects)."""
+    today = today or date.today()
+    return await _compute_order_suggestions(db, retailer, target_date, today, extra_buffer_pct)
+
+
+# =============================================================================
+# Auto-Indent generation (v2 engine)
+# =============================================================================
+async def _generate_auto_indent_v2(
+    db,
+    retailer: dict,
+    target_date: date,
+    today: date,
+    extra_buffer_pct: float = 0.0,
+) -> dict:
+    """
+    Build an indent for a retailer on target_date using the v2 statistical model.
+    Delegates suggestion computation to _compute_order_suggestions(), then
+    inserts the resulting items as a retailer_indents document.
+    """
+    retailer_id = retailer["id"]
+    retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
+    target_iso = target_date.isoformat()
+
+    result = await _compute_order_suggestions(db, retailer, target_date, today, extra_buffer_pct)
+    if not result.get("success"):
+        return {
+            "success": False,
+            "message": result.get("message"),
+            "filtered_products": result.get("filtered_products", []),
+        }
+
+    items = result["items"]
+    filtered_products = result["filtered_products"]
+    filtered_products_summary = result["filtered_products_summary"]
+    tier = result["tier"]
+    model_used = result["model_used"]
+    fallback_used = result["fallback_used"]
+    alert_counts = result["alert_counts"]
+
+    if not items:
         return {
             "success": False,
             "message": (
                 f"Statistical model produced no positive recommendations for {retailer_name}. "
-                f"(Dormant products skipped: {len(dormant_list)}, "
-                f"infrequent products filtered: {len(infrequent_list)}, "
-                f"below-min-qty: {len(below_min_list)}). "
+                f"(Dormant: {filtered_products_summary['dormant_count']}, "
+                f"infrequent: {filtered_products_summary['infrequent_count']}, "
+                f"below-min-qty: {filtered_products_summary['below_min_count']}). "
                 "This retailer may need manual review."
             ),
             "filtered_products": filtered_products,
         }
 
-    indent_items.sort(key=lambda x: x["product_name"])
-
-    # --- Step 3: compose remarks with model metadata ---
+    # --- Compose remarks with model metadata ---
     remarks_parts = [
         f"Auto-generated (v2 statistical model, tier={tier}, engine={model_used})",
     ]
@@ -341,12 +402,12 @@ async def _generate_auto_indent_v2(
         _ebp = 0.0
     if _ebp > 0:
         remarks_parts.append(f"user buffer +{_ebp:.0f}%")
-    if dormant_list:
-        remarks_parts.append(f"{len(dormant_list)} dormant products skipped")
-    if infrequent_list:
-        remarks_parts.append(f"{len(infrequent_list)} infrequent products filtered")
-    if seasonal_picks:
-        remarks_parts.append(f"{len(seasonal_picks)} seasonal picks included")
+    if filtered_products_summary["dormant_count"]:
+        remarks_parts.append(f"{filtered_products_summary['dormant_count']} dormant products skipped")
+    if filtered_products_summary["infrequent_count"]:
+        remarks_parts.append(f"{filtered_products_summary['infrequent_count']} infrequent products filtered")
+    if filtered_products_summary["seasonal_picks"]:
+        remarks_parts.append(f"{filtered_products_summary['seasonal_picks']} seasonal picks included")
     alert_summary = ", ".join(f"{k}:{v}" for k, v in alert_counts.items() if k != ALERT_NONE)
     if alert_summary:
         remarks_parts.append(f"alerts=[{alert_summary}]")
@@ -356,8 +417,8 @@ async def _generate_auto_indent_v2(
         "retailer_id": retailer_id,
         "retailer_name": retailer_name,
         "indent_date": target_iso,
-        "items": indent_items,
-        "total_qty": sum(it["quantity"] for it in indent_items),
+        "items": items,
+        "total_qty": sum(it["quantity"] for it in items),
         "status": "pending",
         "remarks": " | ".join(remarks_parts),
         "is_auto_generated": True,
@@ -366,12 +427,7 @@ async def _generate_auto_indent_v2(
         "auto_indent_tier": tier,
         # Full transparency: filtered products with reasons
         "filtered_products": filtered_products,
-        "filtered_products_summary": {
-            "dormant_count":    len(dormant_list),
-            "infrequent_count": len(infrequent_list),
-            "below_min_count":  len(below_min_list),
-            "seasonal_picks":   len(seasonal_picks),
-        },
+        "filtered_products_summary": filtered_products_summary,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -380,12 +436,12 @@ async def _generate_auto_indent_v2(
     return {
         "success": True,
         "message": (
-            f"Auto indent created for {retailer_name} with {len(indent_items)} products "
+            f"Auto indent created for {retailer_name} with {len(items)} products "
             f"(tier={tier}, model={model_used})"
         ),
         "retailer_name": retailer_name,
         "indent_id": new_indent["id"],
-        "products_count": len(indent_items),
+        "products_count": len(items),
         "total_qty": new_indent["total_qty"],
         "engine": "v2_statistical",
         "model_used": model_used,

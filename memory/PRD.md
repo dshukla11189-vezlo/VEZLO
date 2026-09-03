@@ -1,6 +1,88 @@
 # Vezlo - Product Requirements Document
 
 
+### September 3, 2026 (Update 3) - Fixed AI Suggestions in Retailer/FT Create-Order Flow ✅
+
+**Critical bug fix** on top of the Sept-3 forecasting rollout: the AI-suggestion
+pre-fill logic from update-1 was wired to a legacy modal component
+(`showCreateIndentModal`) that is never opened. The real Create-Order flow uses
+a cart-based **tab** (`activeTab === 'placeorder'`) that had no suggestion
+integration at all — so retailers/FT saw an empty cart with no wastage banner
+or "Suggested qty" markers.
+
+**Bugs fixed:**
+1. **Runtime crash `user is not defined`** in `retailer/Dashboard.js`
+   `fetchOrderSuggestions` — replaced with the canonical retailer-id resolver
+   `fieldTeamMode ? selectedRetailerId : dashboardData?.retailer?.id`.
+2. **Duplicate JSX closing tags** in `field_team/Dashboard.js` (lines 3052-3053)
+   were breaking the entire frontend compile — extra `</DialogContent></Dialog>`
+   removed.
+3. **AI suggestions never applied to the actual cart** — legacy modal was dead
+   code; now the placeorder tab is wired.
+
+**Feature (rewired):**
+- `fetchOrderSuggestions` now (a) sets the `suggestedItems` map for badges,
+  (b) inserts suggested items into the `cart` state (idempotent — only if the
+  slot is empty), and (c) auto-expands the affected catalogue categories via
+  `setExpandedCatalogueCategories`.
+- A new `useEffect` fires the fetch once when the user opens the placeorder tab
+  in create-new mode (no editing, empty cart, catalogue ready, retailer id
+  available). Guarded by `suggestionsMeta === null` to avoid loops.
+- Variant matching handles both weight-variants and unit_-prefixed
+  Piece/Packet products (cart uses `unit_piece` / `unit_packet` for those).
+
+**UI additions in `placeorder` tab:**
+- **Banner** (top of tab, above tentative-MRP warning):
+  * Loading spinner: "Loading AI-suggested quantities..."
+  * Success: "AI-suggested quantities pre-filled for N products" + seasonal
+    badge + "💡 Going ahead with suggested qty will reduce wastage and increase
+    your margin."
+  * Failure: quiet italic "AI suggestions unavailable" (never blocks flow)
+  * Tri-lingual (English / हिंदी / मराठी) via `catalogueLanguage`.
+- **"Suggested: N" pill** next to every variant button (weight-variants and
+  Piece/Packet unit) whose product appears in the AI suggestion map.
+  `data-testid="suggested-qty-{product_id}"`.
+
+**Field-Team parity:**
+- FT auto-indent modal (`showAutoIndentModal`, from earlier session)
+  continues to work — verified via Playwright: opens 2-step modal, loads 51
+  suggestions for Tamanna Mart, tier=Mature, model=lgbm, 7 seasonal items,
+  editable qty column, confidence-range column, Confirm & Create button.
+- FT → View Dashboard → Create Order (retailer view in `fieldTeamMode`) now
+  gets the same pre-fill + badge experience as retailer's own view (49
+  suggested products verified end-to-end for Tamanna Mart).
+
+**Verified live (Preview) end-to-end:**
+- Retailer login (Tamanna Mart) → dashboard renders (no crash) → Create Order
+  → 145 items pre-filled from AI, 49 "Suggested: N" pills, banner visible,
+  Vegetables auto-expanded ("120 in cart").
+- Field-Team login (Ayaz) → expand Tamanna row → Auto Indent → 2-step modal →
+  51 AI-suggested products with seasonal tags, confidence ranges, edit qty.
+- Field-Team login → View Retailer Dashboard for Tamanna → Create Order → same
+  49 pre-filled products.
+
+**Files Modified:**
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+  * `fetchOrderSuggestions` — rewritten to pre-fill `cart` and expand
+    `expandedCatalogueCategories` (in addition to `suggestedItems`)
+  * New `useEffect` at line ~1717 to auto-trigger on tab entry
+  * Banner UI at ~line 4620 (placeorder tab)
+  * "Suggested: N" pill at ~line 4832 (Piece/Packet) and ~line 4903 (weight
+    variants) with `data-testid="suggested-qty-{product_id}"`
+- `/app/frontend/src/pages/field_team/Dashboard.js`
+  * Removed duplicate `</DialogContent></Dialog>` at lines 3052-3053 that were
+    blocking the whole frontend compile.
+
+**Testing:**
+- Backend: 18/18 pytest tests in `test_forecasting_v2.py` still pass.
+- Frontend: Manual smoke test via Playwright verified end-to-end for both
+  Retailer and Field-Team flows (screenshots captured).
+
+**⚠️ REDEPLOY REQUIRED**
+
+---
+
+
 ### September 3, 2026 (Update 2) - Auto Indent: Seasonality + Filtered-Products Transparency ✅
 
 **Two follow-up bug fixes + feature enhancements based on user testing on Tamanna Mart and Welcome Supermart:**

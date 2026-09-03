@@ -16,12 +16,14 @@ Rollback: The FORECAST_ENGINE env var switches between engines.
 """
 from .service import (
     generate_auto_indent_for_retailer,
+    get_order_suggestions,
     run_daily_forecast_pipeline,
     get_forecast_engine,
 )
 
 __all__ = [
     "generate_auto_indent_for_retailer",
+    "get_order_suggestions",
     "run_daily_forecast_pipeline",
     "get_forecast_engine",
 ]

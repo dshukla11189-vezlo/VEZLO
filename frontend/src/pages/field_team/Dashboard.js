@@ -88,6 +88,11 @@ export default function FieldTeamDashboard() {
   const [autoIndentRetailer, setAutoIndentRetailer] = useState(null);
   const [autoIndentDate, setAutoIndentDate] = useState('');
   const [autoIndentLoading, setAutoIndentLoading] = useState(false);
+  // Suggestion preview state (populated after fetching suggestions)
+  const [autoIndentItems, setAutoIndentItems] = useState([]); // editable list
+  const [autoIndentSuggestions, setAutoIndentSuggestions] = useState({}); // product_id -> original qty
+  const [autoIndentMeta, setAutoIndentMeta] = useState(null); // tier, model_used, filtered_products_summary
+  const [autoIndentStep, setAutoIndentStep] = useState('date'); // 'date' | 'review'
   
   // ========== INDENTS MODAL ==========
   const [showIndentsModal, setShowIndentsModal] = useState(false);
@@ -380,7 +385,123 @@ export default function FieldTeamDashboard() {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     setAutoIndentDate(tomorrow.toISOString().split('T')[0]);
+    setAutoIndentItems([]);
+    setAutoIndentSuggestions({});
+    setAutoIndentMeta(null);
+    setAutoIndentStep('date');
     setShowAutoIndentModal(true);
+  };
+
+  // Step 1: Fetch v2 model suggestions (read-only, no DB write)
+  const handleLoadSuggestions = async () => {
+    if (!autoIndentRetailer || !autoIndentDate) {
+      toast.error('Please select a date');
+      return;
+    }
+    setAutoIndentLoading(true);
+    try {
+      const resp = await api.get(`/api/order-suggestions/${autoIndentRetailer.retailer_id}`, {
+        params: { target_date: autoIndentDate, buffer_pct: 0 },
+      });
+      const data = resp.data || {};
+      if (!data.success) {
+        toast.info(data.message || 'No suggestions available for this retailer.');
+        return;
+      }
+      const items = (data.items || []).map(it => ({
+        product_id: it.product_id,
+        product_name: it.product_name,
+        variant_id: it.variant_id || '',
+        variant_name: it.variant_name || '',
+        quantity: it.quantity,
+        forecast_lower: it.forecast_lower,
+        forecast_upper: it.forecast_upper,
+        is_seasonal_pick: !!it.is_seasonal_pick,
+      }));
+      const suggMap = {};
+      items.forEach(it => { suggMap[it.product_id] = it.quantity; });
+      setAutoIndentItems(items);
+      setAutoIndentSuggestions(suggMap);
+      setAutoIndentMeta({
+        tier: data.tier,
+        model_used: data.model_used,
+        filtered_products_summary: data.filtered_products_summary,
+        item_count: items.length,
+      });
+      setAutoIndentStep('review');
+    } catch (err) {
+      console.error('Load suggestions error:', err);
+      toast.error(err.response?.data?.detail || 'Failed to load suggestions');
+    } finally {
+      setAutoIndentLoading(false);
+    }
+  };
+
+  const updateAutoIndentItemQty = (productId, newQty) => {
+    const q = parseInt(newQty) || 0;
+    setAutoIndentItems(prev => prev.map(it =>
+      it.product_id === productId ? { ...it, quantity: q } : it
+    ));
+  };
+
+  const removeAutoIndentItem = (productId) => {
+    setAutoIndentItems(prev => prev.filter(it => it.product_id !== productId));
+  };
+
+  const resetItemToSuggestion = (productId) => {
+    const suggQty = autoIndentSuggestions[productId];
+    if (typeof suggQty === 'number') {
+      updateAutoIndentItemQty(productId, suggQty);
+    }
+  };
+
+  // Step 2: Confirm the indent -- creates retailer_indents doc with FT-edited items
+  const handleConfirmAutoIndent = async () => {
+    if (!autoIndentRetailer || !autoIndentDate) {
+      toast.error('Missing retailer or date');
+      return;
+    }
+    const nonZeroItems = autoIndentItems.filter(it => it.quantity > 0);
+    if (nonZeroItems.length === 0) {
+      toast.error('No products with positive quantities. Adjust the list first.');
+      return;
+    }
+    setAutoIndentLoading(true);
+    try {
+      // Create the indent directly with FT-edited items (existing endpoint)
+      const response = await api.post(
+        `/api/field-team/retailer/${autoIndentRetailer.retailer_id}/indent`,
+        {
+          retailer_id: autoIndentRetailer.retailer_id,
+          indent_date: autoIndentDate,
+          items: nonZeroItems.map(it => ({
+            product_id: it.product_id,
+            product_name: it.product_name,
+            variant_id: it.variant_id || '',
+            variant_name: it.variant_name || '',
+            quantity: it.quantity,
+          })),
+          remarks: `Field-team assisted (v2 model tier=${autoIndentMeta?.tier}, model=${autoIndentMeta?.model_used})`,
+        }
+      );
+      if (response.data?.id) {
+        toast.success(`Indent created for ${autoIndentRetailer.retailer_name} with ${nonZeroItems.length} products`);
+        setShowAutoIndentModal(false);
+        setAutoIndentRetailer(null);
+        setAutoIndentItems([]);
+        setAutoIndentSuggestions({});
+        setAutoIndentMeta(null);
+        setAutoIndentStep('date');
+        await fetchPortfolioData();
+      } else {
+        toast.error(response.data?.message || 'Failed to create indent');
+      }
+    } catch (err) {
+      console.error('Confirm indent error:', err);
+      toast.error(err.response?.data?.detail || 'Failed to create indent');
+    } finally {
+      setAutoIndentLoading(false);
+    }
   };
 
   // Generate Auto Indent
@@ -2715,23 +2836,25 @@ export default function FieldTeamDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* ==================== AUTO INDENT MODAL ==================== */}
+        {/* ==================== AUTO INDENT MODAL (2-step: Date -> Review) ==================== */}
         <Dialog open={showAutoIndentModal} onOpenChange={setShowAutoIndentModal}>
-          <DialogContent className="max-w-md">
-            <DialogHeader>
+          <DialogContent className={autoIndentStep === 'review' ? "max-w-3xl max-h-[90vh] flex flex-col" : "max-w-md"}>
+            <DialogHeader className="flex-shrink-0">
               <DialogTitle className="flex items-center gap-2 text-orange-700">
                 <Zap size={20} />
-                Auto Indent Generation
+                {autoIndentStep === 'review'
+                  ? `Review AI-Suggested Order · ${autoIndentRetailer?.retailer_name || ''}`
+                  : 'Create Order for Retailer'}
               </DialogTitle>
             </DialogHeader>
-            
-            {autoIndentRetailer && (
+
+            {autoIndentRetailer && autoIndentStep === 'date' && (
               <div className="space-y-4">
                 <div className="bg-gray-50 p-3 rounded-lg">
                   <p className="text-sm text-gray-600">Retailer</p>
                   <p className="font-semibold text-lg">{autoIndentRetailer.retailer_name}</p>
                 </div>
-                
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Select Date for Indent
@@ -2741,52 +2864,188 @@ export default function FieldTeamDashboard() {
                     value={autoIndentDate}
                     onChange={(e) => setAutoIndentDate(e.target.value)}
                     className="w-full"
+                    data-testid="ft-auto-indent-date"
                   />
                 </div>
-                
+
                 <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
                   <div className="flex items-start gap-2">
                     <Calendar className="w-5 h-5 text-blue-600 mt-0.5" />
                     <div>
-                      <p className="font-medium text-blue-800">Historical Sales Method</p>
+                      <p className="font-medium text-blue-800">v2 Statistical Model</p>
                       <p className="text-sm text-blue-600 mt-1">
-                        Indent will be generated based on the average of the last 4 same weekdays 
-                        from historical sales data.
+                        Products will be pre-filled with AI-suggested quantities based on
+                        historical patterns, seasonality and rejection trends. You can
+                        review and edit before creating the indent.
                       </p>
                     </div>
                   </div>
                 </div>
-                
+
                 <div className="flex gap-3 pt-2">
                   <Button
                     variant="outline"
                     className="flex-1"
-                    onClick={() => {
-                      setShowAutoIndentModal(false);
-                      setAutoIndentRetailer(null);
-                    }}
+                    onClick={() => { setShowAutoIndentModal(false); setAutoIndentRetailer(null); }}
+                    data-testid="ft-auto-indent-cancel"
                   >
                     Cancel
                   </Button>
                   <Button
                     className="flex-1 bg-orange-600 hover:bg-orange-700"
-                    onClick={handleGenerateAutoIndent}
+                    onClick={handleLoadSuggestions}
                     disabled={autoIndentLoading || !autoIndentDate}
+                    data-testid="ft-auto-indent-load"
                   >
                     {autoIndentLoading ? (
                       <>
                         <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
-                        Generating...
+                        Loading...
                       </>
                     ) : (
                       <>
                         <Zap className="w-4 h-4 mr-1" />
-                        Generate Indent
+                        Load Suggestions
                       </>
                     )}
                   </Button>
                 </div>
               </div>
+            )}
+
+            {autoIndentRetailer && autoIndentStep === 'review' && (
+              <>
+                {/* Wastage/margin message + meta */}
+                <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-lg p-3 flex-shrink-0">
+                  <div className="flex items-start gap-2">
+                    <Zap className="w-5 h-5 text-emerald-700 mt-0.5 flex-shrink-0" />
+                    <div className="flex-1">
+                      <p className="text-sm font-semibold text-emerald-900">
+                        {autoIndentMeta?.item_count} AI-suggested products for {autoIndentDate}
+                        {autoIndentMeta?.filtered_products_summary?.seasonal_picks > 0 && (
+                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                            {autoIndentMeta.filtered_products_summary.seasonal_picks} seasonal
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-emerald-800 mt-0.5">
+                        💡 Going ahead with suggested qty will reduce wastage and increase your margin.
+                        You can adjust the quantities below before confirming.
+                      </p>
+                      <p className="text-[10px] text-emerald-700 mt-1">
+                        Model: {autoIndentMeta?.model_used} · Tier: {autoIndentMeta?.tier}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Editable items table */}
+                <div className="overflow-y-auto flex-1 border rounded-lg" data-testid="ft-auto-indent-items">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-100 sticky top-0 z-10">
+                      <tr>
+                        <th className="p-2 text-left">Product</th>
+                        <th className="p-2 text-left">Variant</th>
+                        <th className="p-2 text-center">Suggested</th>
+                        <th className="p-2 text-center">Qty</th>
+                        <th className="p-2 text-center">Range</th>
+                        <th className="p-2 w-8"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {autoIndentItems.map((it) => {
+                        const suggQty = autoIndentSuggestions[it.product_id];
+                        const differs = typeof suggQty === 'number' && it.quantity !== suggQty;
+                        return (
+                          <tr
+                            key={it.product_id}
+                            className={`border-t ${it.is_seasonal_pick ? 'bg-amber-50/40' : ''}`}
+                            data-testid={`ft-item-row-${it.product_id}`}
+                          >
+                            <td className="p-2 font-medium">
+                              {it.product_name}
+                              {it.is_seasonal_pick && (
+                                <span className="ml-1 text-[10px] px-1 py-0.5 rounded bg-amber-100 text-amber-800">seasonal</span>
+                              )}
+                            </td>
+                            <td className="p-2 text-xs text-gray-600">{it.variant_name || '-'}</td>
+                            <td className="p-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => resetItemToSuggestion(it.product_id)}
+                                title="Tap to reset to suggested qty"
+                                className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${
+                                  differs ? 'bg-amber-100 text-amber-800 hover:bg-amber-200' : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                                data-testid={`ft-suggested-${it.product_id}`}
+                              >
+                                {suggQty}
+                              </button>
+                            </td>
+                            <td className="p-2 text-center">
+                              <Input
+                                type="number"
+                                min="0"
+                                value={it.quantity}
+                                onChange={(e) => updateAutoIndentItemQty(it.product_id, e.target.value)}
+                                className={`w-20 h-8 text-center text-sm mx-auto ${differs ? 'border-amber-400' : ''}`}
+                                data-testid={`ft-qty-${it.product_id}`}
+                              />
+                            </td>
+                            <td className="p-2 text-center text-[10px] text-gray-500">
+                              [{it.forecast_lower?.toFixed?.(1) ?? '-'}, {it.forecast_upper?.toFixed?.(1) ?? '-'}]
+                            </td>
+                            <td className="p-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => removeAutoIndentItem(it.product_id)}
+                                className="text-gray-400 hover:text-red-600"
+                                title="Remove this product"
+                                data-testid={`ft-remove-${it.product_id}`}
+                              >
+                                <X size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  {autoIndentItems.length === 0 && (
+                    <div className="p-6 text-center text-sm text-gray-500">
+                      All products removed. Go back or reload suggestions.
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 pt-2 flex-shrink-0 border-t bg-white">
+                  <Button
+                    variant="outline"
+                    onClick={() => setAutoIndentStep('date')}
+                    disabled={autoIndentLoading}
+                    data-testid="ft-review-back"
+                  >
+                    ← Back
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => { setShowAutoIndentModal(false); setAutoIndentRetailer(null); setAutoIndentStep('date'); }}
+                    disabled={autoIndentLoading}
+                    data-testid="ft-review-cancel"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    className="flex-1 bg-orange-600 hover:bg-orange-700"
+                    onClick={handleConfirmAutoIndent}
+                    disabled={autoIndentLoading || autoIndentItems.filter(it => it.quantity > 0).length === 0}
+                    data-testid="ft-review-confirm"
+                  >
+                    {autoIndentLoading ? 'Creating…' : `Confirm & Create (${autoIndentItems.filter(it => it.quantity > 0).length})`}
+                  </Button>
+                </div>
+              </>
             )}
           </DialogContent>
         </Dialog>

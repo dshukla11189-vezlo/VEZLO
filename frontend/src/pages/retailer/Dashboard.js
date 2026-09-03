@@ -13,7 +13,7 @@ import {
   ChevronDown, ChevronRight, Calendar, ShoppingBag, BarChart3,
   ClipboardList, Save, Trash2, RefreshCw, Pencil, Search, Check, Edit2,
   Menu, User, IndianRupee, Wallet, CreditCard, BoxesIcon, LogOut, ImageIcon, ZoomIn,
-  ShoppingCart
+  ShoppingCart, Zap
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
@@ -270,6 +270,12 @@ export default function RetailerDashboard({
     return getLocalDateString(tomorrow);
   });
   const [createIndentItems, setCreateIndentItems] = useState({});
+  // v2 suggestion overlay: keyed by product_id -> {suggested_qty, suggested_variant_id,
+  // suggested_variant_name, is_seasonal_pick, tier, model_used}
+  const [suggestedItems, setSuggestedItems] = useState({});
+  const [suggestionsMeta, setSuggestionsMeta] = useState(null); // {tier, model_used, filtered_products_summary, ...}
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [suggestionsHiddenNote, setSuggestionsHiddenNote] = useState(false);
   const [expandedCreateTypes, setExpandedCreateTypes] = useState({});
   const [productTypes, setProductTypes] = useState([]);
   const [savingIndent, setSavingIndent] = useState(false);
@@ -1590,17 +1596,155 @@ export default function RetailerDashboard({
     }
   };
 
+  // Fetch v2 model suggestions and pre-populate the Create Order cart.
+  // Only runs in create-new mode (not edit mode) so we don't overwrite what
+  // the retailer already saved.
+  const fetchOrderSuggestions = useCallback(async (targetDate, applyToCart = true) => {
+    const retailerId = fieldTeamMode ? selectedRetailerId : dashboardData?.retailer?.id;
+    if (!retailerId || !targetDate) return;
+    setLoadingSuggestions(true);
+    setSuggestedItems({});
+    setSuggestionsMeta(null);
+    try {
+      const resp = await api.get(`/api/order-suggestions/${retailerId}`, {
+        params: { target_date: targetDate, buffer_pct: 0 },
+      });
+      const data = resp.data || {};
+      if (!data.success) {
+        setSuggestionsMeta({ success: false, message: data.message });
+        return;
+      }
+      // Build product_id -> suggestion map for the badge overlay
+      const suggMap = {};
+      const expandCats = {};
+      const newCartEntries = {};
+      (data.items || []).forEach(it => {
+        suggMap[it.product_id] = {
+          suggested_qty: it.quantity,
+          suggested_variant_id: it.variant_id || '',
+          suggested_variant_name: it.variant_name || '',
+          is_seasonal_pick: !!it.is_seasonal_pick,
+          model_used: it.model_used,
+          forecast_lower: it.forecast_lower,
+          forecast_upper: it.forecast_upper,
+        };
+
+        // Find catalogue entry so we can build a proper cart line.
+        const catItem = catalogue.find(c => c.product_id === it.product_id);
+        if (!catItem || !it.quantity || it.quantity <= 0) return;
+        expandCats[catItem.category || 'Others'] = true;
+
+        // Determine the variant to pre-fill:
+        //  - For Piece/Packet products, cart uses `unit_${purchase_unit.toLowerCase()}`
+        //  - Otherwise use the suggested variant_id if it belongs to the catalogue,
+        //    else the FIRST available variant.
+        let variantId = '';
+        let variantName = '';
+        const hasUnitWithWeight = ['Piece', 'Packet'].includes(catItem.purchase_unit) &&
+          (catItem.purchase_weights?.length > 0 || catItem.purchase_weight_variant);
+        if (hasUnitWithWeight) {
+          variantId = `unit_${catItem.purchase_unit.toLowerCase()}`;
+          variantName = catItem.purchase_unit === 'Piece' ? 'Pieces' : 'Packets';
+        } else {
+          const catVariants = (catItem.variants || []).filter(v => !v.startsWith('unit_'));
+          if (it.variant_id && catVariants.includes(it.variant_id)) {
+            variantId = it.variant_id;
+          } else if (catVariants.length > 0) {
+            variantId = catVariants[0];
+          }
+          if (variantId) {
+            variantName = getVariantName(variantId, it.product_id) || '';
+          }
+        }
+        if (!variantId) return;
+
+        // Purchase weight display for pieces/packets
+        let purchaseWeightName = '';
+        if (['Piece', 'Packet'].includes(catItem.purchase_unit)) {
+          const weightId = catItem.purchase_weights?.[0] || catItem.purchase_weight_variant;
+          if (weightId) {
+            const pkg = packagings.find(p => p.id === weightId);
+            purchaseWeightName = pkg ? pkg.name : '';
+          }
+        }
+
+        newCartEntries[`${catItem.product_id}_${variantId}`] = {
+          product_id: catItem.product_id,
+          product_name: catItem.product_name,
+          product_name_hi: catItem.product_name_hi,
+          product_name_mr: catItem.product_name_mr,
+          category: catItem.category,
+          image_url: catItem.image_url,
+          variant_id: variantId,
+          variant_name: variantName,
+          purchase_unit: catItem.purchase_unit || '',
+          purchase_weight_name: purchaseWeightName,
+          quantity: it.quantity,
+          suggested_by_ai: true,
+        };
+      });
+      setSuggestedItems(suggMap);
+      if (applyToCart) {
+        // Only pre-fill items the user hasn't already added. This is defensive —
+        // we always call this from a "cart is empty" path, but preserve safety.
+        setCart(prev => {
+          const merged = { ...prev };
+          Object.entries(newCartEntries).forEach(([k, v]) => {
+            if (!(k in merged)) merged[k] = v;
+          });
+          return merged;
+        });
+        setExpandedCatalogueCategories(prev => ({ ...prev, ...expandCats }));
+      }
+      setSuggestionsMeta({
+        success: true,
+        tier: data.tier,
+        model_used: data.model_used,
+        filtered_products_summary: data.filtered_products_summary,
+        fallback_used: data.fallback_used,
+        item_count: (data.items || []).length,
+        cart_prefilled_count: Object.keys(newCartEntries).length,
+      });
+    } catch (err) {
+      // Suggestions are optional — a failure shouldn't block the flow
+      console.warn('Order suggestions unavailable:', err?.response?.data?.detail || err.message);
+      setSuggestionsMeta({ success: false, message: 'Could not load suggestions' });
+    } finally {
+      setLoadingSuggestions(false);
+    }
+  }, [fieldTeamMode, selectedRetailerId, dashboardData?.retailer?.id, catalogue, packagings]);
+
+  // Auto-fetch AI suggestions when the retailer opens the placeorder tab in
+  // create-new mode. Runs once per (retailer, catalogue-ready) — subsequent
+  // manual cart edits will not re-trigger it.
+  useEffect(() => {
+    if (activeTab !== 'placeorder') return;
+    if (editingIndentId) return;
+    if (catalogueLoading || catalogue.length === 0) return;
+    if (suggestionsMeta !== null) return; // already tried
+    if (loadingSuggestions) return;
+    if (Object.keys(cart).length > 0) return; // user already has items
+    const retailerId = fieldTeamMode ? selectedRetailerId : dashboardData?.retailer?.id;
+    if (!retailerId) return;
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const targetDate = getLocalDateString(tomorrow);
+    fetchOrderSuggestions(targetDate, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, editingIndentId, catalogueLoading, catalogue.length, dashboardData?.retailer?.id, selectedRetailerId, fieldTeamMode]);
+
   const openCreateIndentModal = (existingIndent = null) => {
     // Set date to tomorrow by default
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
-    
+
     if (existingIndent) {
-      // Edit mode
+      // Edit mode — do NOT pre-populate with model suggestions
       setEditingIndentId(existingIndent.id);
       setCreateIndentDate(existingIndent.indent_date?.split('T')[0] || getLocalDateString(tomorrow));
-      
-      // Convert existing items to format {productId: {variantId, quantity}}
+      setSuggestedItems({});
+      setSuggestionsMeta(null);
+
       const items = {};
       (existingIndent.items || []).forEach(item => {
         items[item.product_id] = {
@@ -1609,8 +1753,7 @@ export default function RetailerDashboard({
         };
       });
       setCreateIndentItems(items);
-      
-      // Expand all categories that have items
+
       const expandCats = {};
       products.forEach(p => {
         if (items[p.id]) {
@@ -1619,13 +1762,16 @@ export default function RetailerDashboard({
       });
       setExpandedCreateTypes(expandCats);
     } else {
-      // Create new mode
+      // Create new mode — pre-populate with v2 model suggestions
       setEditingIndentId(null);
-      setCreateIndentDate(getLocalDateString(tomorrow));
+      const targetDate = getLocalDateString(tomorrow);
+      setCreateIndentDate(targetDate);
       setCreateIndentItems({});
       setExpandedCreateTypes({});
+      // Fire the async fetch (state gets populated when it resolves)
+      fetchOrderSuggestions(targetDate, false);
     }
-    setIndentSearchQuery(''); // Reset search
+    setIndentSearchQuery('');
     setShowCreateIndentModal(true);
   };
 
@@ -4469,6 +4615,64 @@ export default function RetailerDashboard({
               </div>
             </div>
 
+            {/* AI Suggestions Banner (create-new mode only) */}
+            {!editingIndentId && (loadingSuggestions || suggestionsMeta) && (
+              <div
+                className="rounded-lg border px-4 py-3 flex items-start gap-2"
+                style={{
+                  background: 'linear-gradient(90deg, rgba(16,185,129,0.08), rgba(20,184,166,0.08))',
+                  borderColor: 'rgba(16,185,129,0.35)',
+                }}
+                data-testid="retailer-ai-suggestions-banner"
+              >
+                <Zap size={18} className="text-emerald-700 flex-shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  {loadingSuggestions ? (
+                    <div className="flex items-center gap-2 text-sm text-emerald-900">
+                      <div className="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin"></div>
+                      {catalogueLanguage === 'hi'
+                        ? 'AI द्वारा सुझाई गई मात्रा लोड हो रही है...'
+                        : catalogueLanguage === 'mr'
+                          ? 'AI ने सुचवलेली मात्रा लोड होत आहे...'
+                          : 'Loading AI-suggested quantities...'}
+                    </div>
+                  ) : suggestionsMeta?.success ? (
+                    <>
+                      <div className="text-sm font-semibold text-emerald-900 flex flex-wrap items-center gap-2">
+                        <span>
+                          {catalogueLanguage === 'hi'
+                            ? `${suggestionsMeta.cart_prefilled_count} उत्पादों के लिए AI-सुझाई मात्रा भरी गई`
+                            : catalogueLanguage === 'mr'
+                              ? `${suggestionsMeta.cart_prefilled_count} उत्पादांसाठी AI-सुचवलेली मात्रा भरली आहे`
+                              : `AI-suggested quantities pre-filled for ${suggestionsMeta.cart_prefilled_count} products`}
+                        </span>
+                        {suggestionsMeta.filtered_products_summary?.seasonal_picks > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                            {suggestionsMeta.filtered_products_summary.seasonal_picks} seasonal
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-emerald-800 leading-snug mt-0.5">
+                        {catalogueLanguage === 'hi'
+                          ? '💡 सुझाई गई मात्रा के साथ आगे बढ़ने से अपशिष्ट कम होगा और आपका मार्जिन बढ़ेगा।'
+                          : catalogueLanguage === 'mr'
+                            ? '💡 सुचवलेल्या मात्रेसह पुढे गेल्यास अपव्यय कमी होईल आणि तुमचा नफा वाढेल.'
+                            : '💡 Going ahead with suggested qty will reduce wastage and increase your margin.'}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-xs text-gray-600 italic">
+                      {catalogueLanguage === 'hi'
+                        ? 'AI सुझाव उपलब्ध नहीं। मात्रा मैन्युअली दर्ज करें।'
+                        : catalogueLanguage === 'mr'
+                          ? 'AI सूचना उपलब्ध नाहीत. मात्रा स्वतः प्रविष्ट करा.'
+                          : 'AI suggestions unavailable. Enter quantities manually.'}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Warning Message about tentative MRP - Translated */}
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex items-start gap-2">
               <AlertTriangle size={18} className="text-amber-600 flex-shrink-0 mt-0.5" />
@@ -4626,7 +4830,8 @@ export default function RetailerDashboard({
                                         const cartItem = getCartItem(item.product_id, unitVariantId);
                                         const mrp = getMrp(item.product_id, unitVariantId);
                                         const totalValue = cartItem ? mrp * cartItem.quantity : 0;
-                                        
+                                        const sugg = !editingIndentId ? suggestedItems[item.product_id] : null;
+
                                         return (
                                           <div className="flex items-center gap-2">
                                             {cartItem ? (
@@ -4651,6 +4856,15 @@ export default function RetailerDashboard({
                                                 {mrp > 0 && (
                                                   <span className="text-sm font-bold text-green-700">₹{totalValue.toFixed(0)}</span>
                                                 )}
+                                                {sugg?.suggested_qty > 0 && (
+                                                  <span
+                                                    className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium flex items-center gap-0.5"
+                                                    title="AI-suggested quantity"
+                                                    data-testid={`suggested-qty-${item.product_id}`}
+                                                  >
+                                                    <Zap size={10} /> Suggested: {sugg.suggested_qty}
+                                                  </span>
+                                                )}
                                               </div>
                                             ) : (
                                               <div className="flex items-center gap-2">
@@ -4663,6 +4877,15 @@ export default function RetailerDashboard({
                                                 </button>
                                                 {mrp > 0 && (
                                                   <span className="text-sm font-bold text-[#14532D]">₹{mrp}</span>
+                                                )}
+                                                {sugg?.suggested_qty > 0 && (
+                                                  <span
+                                                    className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium flex items-center gap-0.5"
+                                                    title="AI-suggested quantity"
+                                                    data-testid={`suggested-qty-${item.product_id}`}
+                                                  >
+                                                    <Zap size={10} /> Suggested: {sugg.suggested_qty}
+                                                  </span>
                                                 )}
                                               </div>
                                             )}
@@ -4678,7 +4901,9 @@ export default function RetailerDashboard({
                                           const cartItem = getCartItem(item.product_id, variantId);
                                           const mrp = getMrp(item.product_id, variantId);
                                           const totalValue = cartItem ? mrp * cartItem.quantity : 0;
-                                          
+                                          const sugg = !editingIndentId ? suggestedItems[item.product_id] : null;
+                                          const isSuggVariant = sugg && (sugg.suggested_variant_id === variantId || cartItem?.suggested_by_ai);
+
                                           return (
                                             <div key={variantId} className="flex items-center gap-2">
                                               {cartItem ? (
@@ -4703,6 +4928,15 @@ export default function RetailerDashboard({
                                                   {mrp > 0 && (
                                                     <span className="text-sm font-bold text-green-700">₹{totalValue.toFixed(0)}</span>
                                                   )}
+                                                  {isSuggVariant && sugg?.suggested_qty > 0 && (
+                                                    <span
+                                                      className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium flex items-center gap-0.5"
+                                                      title="AI-suggested quantity"
+                                                      data-testid={`suggested-qty-${item.product_id}`}
+                                                    >
+                                                      <Zap size={10} /> Suggested: {sugg.suggested_qty}
+                                                    </span>
+                                                  )}
                                                 </div>
                                               ) : (
                                                 <div className="flex items-center gap-2">
@@ -4715,6 +4949,15 @@ export default function RetailerDashboard({
                                                   </button>
                                                   {mrp > 0 && (
                                                     <span className="text-sm font-bold text-[#14532D]">₹{mrp}</span>
+                                                  )}
+                                                  {isSuggVariant && sugg?.suggested_qty > 0 && (
+                                                    <span
+                                                      className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium flex items-center gap-0.5"
+                                                      title="AI-suggested quantity"
+                                                      data-testid={`suggested-qty-${item.product_id}`}
+                                                    >
+                                                      <Zap size={10} /> Suggested: {sugg.suggested_qty}
+                                                    </span>
                                                   )}
                                                 </div>
                                               )}
@@ -7806,7 +8049,7 @@ export default function RetailerDashboard({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setShowCreateIndentModal(false)}
+                    onClick={() => { setShowCreateIndentModal(false); setSuggestedItems({}); setSuggestionsMeta(null); }}
                     className="text-white hover:bg-white/20 h-8 w-8 p-0"
                   >
                     <X size={20} />
@@ -7821,12 +8064,63 @@ export default function RetailerDashboard({
                   <Input
                     type="date"
                     value={createIndentDate}
-                    onChange={(e) => setCreateIndentDate(e.target.value)}
+                    onChange={(e) => {
+                      const newDate = e.target.value;
+                      setCreateIndentDate(newDate);
+                      // Only in create-new mode, refetch suggestions when the date changes.
+                      if (!editingIndentId && newDate) {
+                        fetchOrderSuggestions(newDate, false);
+                      }
+                    }}
                     className="w-full sm:w-40 h-9"
                     min={getLocalDateString()}
                   />
                 </div>
               </div>
+
+              {/* v2 Suggestion Banner (create-new mode only) */}
+              {!editingIndentId && (
+                <div
+                  className="px-3 sm:px-4 py-2.5 border-b bg-gradient-to-r from-emerald-50 to-teal-50 flex-shrink-0"
+                  data-testid="ai-suggestions-banner"
+                >
+                  {loadingSuggestions ? (
+                    <div className="flex items-center gap-2 text-xs sm:text-sm text-emerald-800">
+                      <div className="w-3 h-3 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin"></div>
+                      {i18n.language === 'hi'
+                        ? 'AI द्वारा सुझाई गई मात्रा लोड हो रही है...'
+                        : 'Loading AI-suggested quantities...'}
+                    </div>
+                  ) : suggestionsMeta?.success ? (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-2 text-xs sm:text-sm">
+                        <Zap size={14} className="text-emerald-700 flex-shrink-0" />
+                        <span className="font-semibold text-emerald-900">
+                          {i18n.language === 'hi'
+                            ? `${suggestionsMeta.item_count} उत्पादों के लिए AI-सुझाई गई मात्रा पहले से भरी गई है`
+                            : `AI-suggested quantities pre-filled for ${suggestionsMeta.item_count} products`}
+                        </span>
+                        {suggestionsMeta.filtered_products_summary?.seasonal_picks > 0 && (
+                          <span className="text-[10px] sm:text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                            {suggestionsMeta.filtered_products_summary.seasonal_picks} seasonal
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] sm:text-xs text-emerald-800 leading-snug">
+                        {i18n.language === 'hi'
+                          ? '💡 सुझाई गई मात्रा के साथ आगे बढ़ने से अपशिष्ट कम होगा और आपका मार्जिन बढ़ेगा। आप नीचे मात्रा को समायोजित कर सकते हैं।'
+                          : '💡 Going ahead with suggested qty will reduce wastage and increase your margin. You can adjust the quantities below.'}
+                      </div>
+                    </div>
+                  ) : suggestionsMeta && !suggestionsMeta.success ? (
+                    <div className="text-[10px] sm:text-xs text-gray-600 italic">
+                      {i18n.language === 'hi'
+                        ? 'AI सुझाव उपलब्ध नहीं हैं। मात्रा मैन्युअल रूप से दर्ज करें।'
+                        : 'AI suggestions unavailable. Enter quantities manually.'}
+                    </div>
+                  ) : null}
+                </div>
+              )}
               
               {/* Search Box */}
               <div className="px-3 sm:px-4 py-2 border-b bg-white flex-shrink-0">
@@ -7897,6 +8191,13 @@ export default function RetailerDashboard({
                                 ? `${process.env.REACT_APP_BACKEND_URL}${product.image_url}` 
                                 : product.image_url;
                               const isHindi = i18n.language === 'hi';
+                              // v2 model suggestion for this product (create-new mode only)
+                              const suggestion = !editingIndentId ? suggestedItems[product.id] : null;
+                              const suggestedQty = suggestion?.suggested_qty;
+                              const differsFromSuggestion =
+                                suggestion &&
+                                itemData.quantity !== suggestedQty &&
+                                itemData.quantity > 0;
                               
                               return (
                                 <div key={product.id} className="p-2 sm:p-3 hover:bg-gray-50">
@@ -7952,14 +8253,39 @@ export default function RetailerDashboard({
                                               <option key={v.id} value={v.id}>{v.name}</option>
                                             ))}
                                         </select>
-                                        <Input
-                                          type="number"
-                                          min="0"
-                                          placeholder={isHindi ? 'मात्रा' : 'Qty'}
-                                          value={itemData.quantity || ''}
-                                          onChange={(e) => updateCreateIndentItem(product.id, 'quantity', parseInt(e.target.value) || 0)}
-                                          className="w-16 sm:w-20 h-8 text-center text-sm"
-                                        />
+                                        <div className="flex flex-col items-center gap-0.5">
+                                          <Input
+                                            type="number"
+                                            min="0"
+                                            placeholder={isHindi ? 'मात्रा' : 'Qty'}
+                                            value={itemData.quantity || ''}
+                                            onChange={(e) => updateCreateIndentItem(product.id, 'quantity', parseInt(e.target.value) || 0)}
+                                            className={`w-16 sm:w-20 h-8 text-center text-sm ${
+                                              suggestion ? (differsFromSuggestion ? 'border-amber-400' : 'border-emerald-400') : ''
+                                            }`}
+                                            data-testid={`indent-qty-input-${product.id}`}
+                                          />
+                                          {typeof suggestedQty === 'number' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => updateCreateIndentItem(product.id, 'quantity', suggestedQty)}
+                                              title={
+                                                isHindi
+                                                  ? `AI सुझाव: ${suggestedQty}${suggestion?.is_seasonal_pick ? ' (मौसमी)' : ''} · टैप करें`
+                                                  : `AI suggested: ${suggestedQty}${suggestion?.is_seasonal_pick ? ' (seasonal)' : ''} — tap to reset`
+                                              }
+                                              className={`text-[9px] sm:text-[10px] leading-none px-1.5 py-0.5 rounded font-medium transition-colors ${
+                                                differsFromSuggestion
+                                                  ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                                  : 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                              } ${suggestion?.is_seasonal_pick ? 'ring-1 ring-amber-300' : ''}`}
+                                              data-testid={`suggested-qty-badge-${product.id}`}
+                                            >
+                                              {isHindi ? 'सुझाव' : 'Suggested'}: {suggestedQty}
+                                              {suggestion?.is_seasonal_pick ? ' •' : ''}
+                                            </button>
+                                          )}
+                                        </div>
                                       </div>
                                     </div>
                                   </div>

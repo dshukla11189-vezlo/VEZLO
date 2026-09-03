@@ -2441,18 +2441,19 @@ export default function FieldTeamDashboard() {
                     const retailerId = selectedIndentRetailer.retailer_id;
                     
                     // Get indent items for this retailer
+                    // Group by product_id ONLY (ignore variant) to handle cases where
+                    // indent has one variant but dispatch has another variant of same product
                     const retailerIndents = indentsForModal.filter(i => i.retailer_id === retailerId);
                     const indentItemsMap = new Map();
                     retailerIndents.forEach(indent => {
                       (indent.items || []).forEach(item => {
-                        const key = `${item.product_id}-${item.variant_name || ''}`;
+                        const key = item.product_id; // Group by product_id only, ignore variant
                         if (indentItemsMap.has(key)) {
                           indentItemsMap.get(key).ordered_qty += (item.quantity || item.indent_qty || 0);
                         } else {
                           indentItemsMap.set(key, {
                             product_id: item.product_id,
                             product_name: item.product_name || item.name || 'Unknown',
-                            variant_name: item.variant_name || '',
                             ordered_qty: item.quantity || item.indent_qty || 0,
                             dispatched_qty: 0
                           });
@@ -2464,15 +2465,14 @@ export default function FieldTeamDashboard() {
                     const retailerDispatches = dispatchesForModal.filter(d => d.retailer_id === retailerId);
                     retailerDispatches.forEach(dispatch => {
                       (dispatch.items || []).forEach(item => {
-                        const key = `${item.product_id}-${item.variant_name || ''}`;
+                        const key = item.product_id; // Group by product_id only, ignore variant
                         if (indentItemsMap.has(key)) {
                           indentItemsMap.get(key).dispatched_qty += (item.supplied_qty || item.quantity || 0);
                         } else {
-                          // Item was dispatched but not in indent (shouldn't happen normally)
+                          // Item was dispatched but not in indent (extra item dispatched)
                           indentItemsMap.set(key, {
                             product_id: item.product_id,
                             product_name: item.product_name || item.name || 'Unknown',
-                            variant_name: item.variant_name || '',
                             ordered_qty: 0,
                             dispatched_qty: item.supplied_qty || item.quantity || 0
                           });
@@ -2523,11 +2523,10 @@ export default function FieldTeamDashboard() {
                             {itemsList.map((item, idx) => {
                               const pending = item.ordered_qty - item.dispatched_qty;
                               return (
-                                <tr key={item.product_id + item.variant_name} className="border-b hover:bg-gray-50">
+                                <tr key={item.product_id} className="border-b hover:bg-gray-50">
                                   <td className="py-2 px-2 text-gray-500">{idx + 1}</td>
                                   <td className="py-2 px-2">
                                     <div className="font-medium">{item.product_name}</div>
-                                    {item.variant_name && <div className="text-xs text-gray-500">{item.variant_name}</div>}
                                   </td>
                                   <td className="py-2 px-2 text-center text-blue-600 font-semibold">{item.ordered_qty}</td>
                                   <td className="py-2 px-2 text-center text-green-600 font-semibold">{item.dispatched_qty}</td>

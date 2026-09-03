@@ -311,12 +311,13 @@ export default function RetailerOrders() {
   const [pendingToGoLiveRetailers, setPendingToGoLiveRetailers] = useState([]);
   const [loadingPendingRetailers, setLoadingPendingRetailers] = useState(false);
   
-  // Zero orders yesterday modal
+  // Zero indents yesterday modal
   const [showZeroOrdersModal, setShowZeroOrdersModal] = useState(false);
   const [zeroOrdersRetailers, setZeroOrdersRetailers] = useState([]);
   const [loadingZeroOrders, setLoadingZeroOrders] = useState(false);
   const [zeroOrdersDate, setZeroOrdersDate] = useState('');
   const [zeroOrdersCount, setZeroOrdersCount] = useState(0);
+  const [expandedZeroIndentZones, setExpandedZeroIndentZones] = useState({}); // Track expanded zones
   
   // Pending payments modal (retailers with >2 pending invoices)
   const [showPendingPaymentsModal, setShowPendingPaymentsModal] = useState(false);
@@ -9323,7 +9324,7 @@ export default function RetailerOrders() {
                       onClick={() => setShowZeroOrdersModal(true)}
                       className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer"
                     >
-                      {zeroOrdersCount} Retailers with 0 Orders yesterday →
+                      {zeroOrdersCount} Retailers with 0 Indents yesterday →
                     </button>
                   </div>
                 </div>
@@ -20546,17 +20547,20 @@ export default function RetailerOrders() {
         </DialogContent>
       </Dialog>
 
-      {/* Retailers with 0 Orders Yesterday Modal */}
-      <Dialog open={showZeroOrdersModal} onOpenChange={setShowZeroOrdersModal}>
+      {/* Retailers with 0 Indents Yesterday Modal */}
+      <Dialog open={showZeroOrdersModal} onOpenChange={(open) => {
+        setShowZeroOrdersModal(open);
+        if (!open) setExpandedZeroIndentZones({}); // Reset expanded zones on close
+      }}>
         <DialogContent className="max-w-3xl max-h-[80vh] overflow-hidden flex flex-col">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-red-700">
               <AlertTriangle size={20} />
-              Retailers with 0 Orders Yesterday ({zeroOrdersRetailers.length})
+              Retailers with 0 Indents Yesterday ({zeroOrdersRetailers.length})
             </DialogTitle>
           </DialogHeader>
           <p className="text-sm text-gray-500 mb-3">
-            These active retailers did not place any order on {zeroOrdersDate ? new Date(zeroOrdersDate + 'T00:00:00').toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'}) : 'yesterday'}.
+            These active retailers did not place any indent on {zeroOrdersDate ? new Date(zeroOrdersDate + 'T00:00:00').toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'}) : 'yesterday'}.
           </p>
           
           {loadingZeroOrders ? (
@@ -20566,32 +20570,80 @@ export default function RetailerOrders() {
           ) : zeroOrdersRetailers.length === 0 ? (
             <div className="text-center py-8 text-gray-500">
               <Activity size={48} className="mx-auto mb-2 text-green-500" />
-              <p>All active retailers placed orders yesterday!</p>
+              <p>All active retailers placed indents yesterday!</p>
             </div>
           ) : (
             <div className="overflow-y-auto flex-1">
-              <table className="w-full text-sm">
-                <thead className="bg-red-50 sticky top-0">
-                  <tr>
-                    <th className="p-2 text-left text-red-700 font-medium">S.No</th>
-                    <th className="p-2 text-left text-red-700 font-medium">Retailer Name</th>
-                    <th className="p-2 text-left text-red-700 font-medium">Area</th>
-                    <th className="p-2 text-left text-red-700 font-medium">Zone</th>
-                    <th className="p-2 text-left text-red-700 font-medium">Assigned To</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {zeroOrdersRetailers.map((retailer, idx) => (
-                    <tr key={retailer.id} className="border-b hover:bg-red-50">
-                      <td className="p-2 text-gray-500">{idx + 1}</td>
-                      <td className="p-2 font-medium">{retailer.name || '-'}</td>
-                      <td className="p-2 text-gray-600">{retailer.area || '-'}</td>
-                      <td className="p-2 text-gray-600">{retailer.zone || '-'}</td>
-                      <td className="p-2 text-gray-600">{retailer.assigned_to || '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {/* Group retailers by zone */}
+              {(() => {
+                // Group by zone
+                const zoneGroups = {};
+                zeroOrdersRetailers.forEach(retailer => {
+                  const zone = retailer.zone || 'Unassigned';
+                  if (!zoneGroups[zone]) {
+                    zoneGroups[zone] = [];
+                  }
+                  zoneGroups[zone].push(retailer);
+                });
+                
+                // Define zone order
+                const zoneOrder = ['Pune East', 'Pune West', 'Pune South', 'Pune North'];
+                const sortedZones = Object.keys(zoneGroups).sort((a, b) => {
+                  const aIdx = zoneOrder.indexOf(a);
+                  const bIdx = zoneOrder.indexOf(b);
+                  if (aIdx === -1 && bIdx === -1) return a.localeCompare(b);
+                  if (aIdx === -1) return 1;
+                  if (bIdx === -1) return -1;
+                  return aIdx - bIdx;
+                });
+                
+                return sortedZones.map(zone => (
+                  <div key={zone} className="mb-2 border rounded-lg overflow-hidden">
+                    <button
+                      onClick={() => setExpandedZeroIndentZones(prev => ({
+                        ...prev,
+                        [zone]: !prev[zone]
+                      }))}
+                      className="w-full flex items-center justify-between p-3 bg-red-50 hover:bg-red-100 transition-colors"
+                    >
+                      <div className="flex items-center gap-2">
+                        {expandedZeroIndentZones[zone] ? (
+                          <ChevronDown size={18} className="text-red-600" />
+                        ) : (
+                          <ChevronRight size={18} className="text-red-600" />
+                        )}
+                        <span className="font-semibold text-red-800">{zone}</span>
+                        <span className="text-sm text-red-600 bg-red-100 px-2 py-0.5 rounded-full">
+                          {zoneGroups[zone].length} retailers
+                        </span>
+                      </div>
+                    </button>
+                    
+                    {expandedZeroIndentZones[zone] && (
+                      <table className="w-full text-sm">
+                        <thead className="bg-gray-50">
+                          <tr>
+                            <th className="p-2 text-left text-gray-600 font-medium w-12">S.No</th>
+                            <th className="p-2 text-left text-gray-600 font-medium">Retailer Name</th>
+                            <th className="p-2 text-left text-gray-600 font-medium">Area</th>
+                            <th className="p-2 text-left text-gray-600 font-medium">Assigned To</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {zoneGroups[zone].map((retailer, idx) => (
+                            <tr key={retailer.id} className="border-b hover:bg-gray-50">
+                              <td className="p-2 text-gray-500">{idx + 1}</td>
+                              <td className="p-2 font-medium">{retailer.name || '-'}</td>
+                              <td className="p-2 text-gray-600">{retailer.area || '-'}</td>
+                              <td className="p-2 text-gray-600">{retailer.assigned_to || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                ));
+              })()}
             </div>
           )}
         </DialogContent>

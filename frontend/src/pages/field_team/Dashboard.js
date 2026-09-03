@@ -1379,7 +1379,7 @@ export default function FieldTeamDashboard() {
                       onClick={() => setShowZeroOrdersModal(true)}
                       className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer"
                     >
-                      {zeroOrdersCount} Retailers with 0 Orders yesterday →
+                      {zeroOrdersCount} Retailers with 0 Indents yesterday →
                     </button>
                   </div>
                 </div>
@@ -2661,17 +2661,17 @@ export default function FieldTeamDashboard() {
           </DialogContent>
         </Dialog>
 
-        {/* ==================== ZERO ORDERS YESTERDAY MODAL ==================== */}
+        {/* ==================== ZERO INDENTS YESTERDAY MODAL ==================== */}
         <Dialog open={showZeroOrdersModal} onOpenChange={setShowZeroOrdersModal}>
           <DialogContent className="max-w-xl max-h-[80vh] overflow-hidden flex flex-col">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-red-700">
                 <AlertTriangle size={20} />
-                0 Orders Yesterday ({zeroOrdersRetailers.length})
+                0 Indents Yesterday ({zeroOrdersRetailers.length})
               </DialogTitle>
             </DialogHeader>
             <p className="text-sm text-gray-500 mb-3">
-              Your assigned retailers who did not place any order on {zeroOrdersDate ? new Date(zeroOrdersDate + 'T00:00:00').toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'}) : 'yesterday'}.
+              Your assigned retailers who did not place any indent on {zeroOrdersDate ? new Date(zeroOrdersDate + 'T00:00:00').toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'}) : 'yesterday'}.
             </p>
             
             {loadingZeroOrders ? (
@@ -2681,7 +2681,7 @@ export default function FieldTeamDashboard() {
             ) : zeroOrdersRetailers.length === 0 ? (
               <div className="text-center py-8 text-gray-500">
                 <Activity size={48} className="mx-auto mb-2 text-green-500" />
-                <p>All your retailers placed orders yesterday!</p>
+                <p>All your retailers placed indents yesterday!</p>
               </div>
             ) : (
               <div className="overflow-y-auto flex-1">

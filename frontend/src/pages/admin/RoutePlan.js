@@ -130,7 +130,7 @@ const ZoneCard = ({
           </button>
           <h3 className="text-lg font-bold">{zone.zone_name}</h3>
           <span className="text-sm text-gray-600">
-            {zone.retailers.length} retailers | {zone.total_qty} qty | {zone.total_crates} crates
+            {zone.retailers.length} retailers | {zone.total_qty} qty | {zone.total_crates} crates | <span className="font-semibold text-blue-600">{zone.retailers.length > 0 ? Math.round(zone.total_qty / zone.retailers.length) : 0} avg/retailer</span>
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -572,6 +572,16 @@ const RoutePlan = ({ userRole = 'admin' }) => {
                 <span className="text-gray-500">Total Crates:</span>
                 <span className="font-bold text-lg text-orange-600">
                   {routePlan.zones.reduce((sum, z) => sum + z.total_crates, 0)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-gray-500">Avg/Retailer:</span>
+                <span className="font-bold text-lg text-blue-600">
+                  {(() => {
+                    const totalRetailers = routePlan.zones.reduce((sum, z) => sum + z.retailers.length, 0);
+                    const totalQty = routePlan.zones.reduce((sum, z) => sum + z.total_qty, 0);
+                    return totalRetailers > 0 ? Math.round(totalQty / totalRetailers) : 0;
+                  })()}
                 </span>
               </div>
               <div className="flex items-center gap-4 ml-auto">

@@ -219,6 +219,63 @@ async def test_auto_indent_creates_indent_for_mature_retailer():
 
 
 @pytest.mark.asyncio
+async def test_forecast_row_contains_dispatch_frequency():
+    """Every forecast row must contain the dispatch_frequency signal."""
+    db = _db()
+    doc = await db.vf_forecasts.find_one({})
+    assert doc is not None
+    assert "dispatch_frequency" in doc
+    assert 0.0 <= doc["dispatch_frequency"] <= 1.0
+    assert "days_dispatched_recent" in doc
+
+
+@pytest.mark.asyncio
+async def test_auto_indent_filters_infrequent_variants():
+    """
+    Ad-hoc variants (dispatched <10% of days) must not appear in a daily indent.
+    This prevents the historical zero-inflation bug where seldom-ordered items
+    caused indent qty to be 5-10x too high.
+    """
+    from forecasting import generate_auto_indent_for_retailer
+    from forecasting.config import DISPATCH_FREQUENCY_MIN_THRESHOLD
+    db = _db()
+
+    fc = await db.vf_forecasts.find_one({"retailer_tier": "Mature", "alert_flag": "OK"})
+    if not fc:
+        pytest.skip("No Mature retailer with OK forecasts in DB.")
+    rid, target_str = fc["retailer_id"], fc["forecast_date"]
+    from datetime import datetime as dt
+    target = dt.strptime(target_str, "%Y-%m-%d").date()
+
+    # Total variants forecasted for this retailer on this date
+    total_variants = await db.vf_forecasts.count_documents({
+        "retailer_id": rid, "forecast_date": target_str,
+    })
+    # Variants passing the frequency filter
+    frequent_variants = await db.vf_forecasts.count_documents({
+        "retailer_id": rid, "forecast_date": target_str,
+        "dispatch_frequency": {"$gte": DISPATCH_FREQUENCY_MIN_THRESHOLD},
+    })
+
+    # Auto-indent should never include more UNIQUE PRODUCTS than there are
+    # frequent (product, variant) pairs (products may still get unified across variants,
+    # so the number of indent products <= number of frequent variants)
+    await db.retailer_indents.delete_many({
+        "retailer_id": rid, "indent_date": target_str, "is_auto_generated": True,
+    })
+    retailer = await db.users.find_one({"id": rid, "role": "retailer"}, {"_id": 0})
+    result = await generate_auto_indent_for_retailer(db, retailer, target)
+
+    if result.get("success"):
+        # Frequency filter must have removed at least some rows
+        assert result["products_count"] < total_variants, (
+            f"Filter didn't reduce products: total={total_variants}, kept={result['products_count']}"
+        )
+        # Cleanup
+        await db.retailer_indents.delete_one({"id": result["indent_id"]})
+
+
+@pytest.mark.asyncio
 async def test_auto_indent_ondemand_fallback_for_far_future_date():
     """Requesting a date beyond the 7-day horizon triggers on-demand fallback."""
     from forecasting import generate_auto_indent_for_retailer

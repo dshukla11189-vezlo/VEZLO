@@ -23,6 +23,7 @@ from .config import (
     COLLECTION_FORECASTS, COLLECTION_FORECAST_META,
     AUTO_INDENT_BUFFER_PCT, AUTO_INDENT_MIN_QTY,
     ALERT_DORMANT, ALERT_NONE,
+    DISPATCH_FREQUENCY_MIN_THRESHOLD,
 )
 from .db import get_db
 
@@ -153,6 +154,7 @@ async def _generate_auto_indent_v2(
     # Group by product_id: unify variants (per user's earlier design decision)
     by_product = {}
     dormant_products = 0
+    filtered_infrequent = 0
     alert_counts = {}
 
     for f in forecasts:
@@ -162,6 +164,14 @@ async def _generate_auto_indent_v2(
         # Skip DORMANT recommendations (retailer has 5+ zero-sale days for this product)
         if alert == ALERT_DORMANT:
             dormant_products += 1
+            continue
+
+        # Filter out ad-hoc items — variants dispatched too infrequently
+        # (< threshold of days in the recent window) should not appear in a
+        # daily auto-indent. They're occasional orders, not routine demand.
+        frequency = f.get("dispatch_frequency")
+        if frequency is not None and frequency < DISPATCH_FREQUENCY_MIN_THRESHOLD:
+            filtered_infrequent += 1
             continue
 
         pid = f["product_id"]
@@ -222,7 +232,8 @@ async def _generate_auto_indent_v2(
             "success": False,
             "message": (
                 f"Statistical model produced no positive recommendations for {retailer_name}. "
-                f"(Dormant products skipped: {dormant_products}). "
+                f"(Dormant products skipped: {dormant_products}, "
+                f"infrequent variants filtered: {filtered_infrequent}). "
                 "This retailer may need manual review."
             ),
         }
@@ -237,6 +248,8 @@ async def _generate_auto_indent_v2(
         remarks_parts.append("on-demand fallback")
     if dormant_products:
         remarks_parts.append(f"{dormant_products} dormant products skipped")
+    if filtered_infrequent:
+        remarks_parts.append(f"{filtered_infrequent} infrequent variants filtered")
     alert_summary = ", ".join(f"{k}:{v}" for k, v in alert_counts.items() if k != ALERT_NONE)
     if alert_summary:
         remarks_parts.append(f"alerts=[{alert_summary}]")

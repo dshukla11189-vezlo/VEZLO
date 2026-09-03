@@ -43,6 +43,7 @@ from .config import (
     LGBM_PARAMS, LGBM_MIN_TRAINING_ROWS, MODEL_DIR, MODEL_SAVE_PATH,
     ALERT_OVERSUPPLY, ALERT_ZONE_OUTLIER, ALERT_ZONE_LOW, ALERT_NONE,
     ALERT_DORMANT,
+    DISPATCH_FREQUENCY_MIN_THRESHOLD,
 )
 from .db import get_db
 
@@ -247,6 +248,11 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
     zone_median     = float(latest_settled.get("zone_median_sales", 0) or 0)
     pending_exposure = float(latest.get("pending_exposure", 0) or 0)
     is_dormant_flag = bool(latest_settled.get("is_dormant", False))
+    # Dispatch frequency: fraction of days in recent window this variant
+    # was actually dispatched. Used to scale from "avg when dispatched"
+    # to "avg per calendar day" and to filter ad-hoc items downstream.
+    dispatch_frequency = float(latest.get("dispatch_frequency", 0) or 0)
+    days_dispatched_recent = int(latest.get("days_dispatched_recent", 0) or 0)
 
     horizon = len(forecast_dates)
 
@@ -297,6 +303,18 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
     point, lower, upper = _apply_lifecycle_bias(point, lower, upper, lifecycle_dur)
     point, zone_alert = _apply_zone_cap(point, zone_median)
 
+    # ---- Dispatch-frequency scaling (fixes zero-inflation) ----
+    # The model was trained only on days when this variant was actually
+    # dispatched, so it predicts "expected qty WHEN dispatched". Multiply by
+    # dispatch_frequency to convert to "expected qty PER CALENDAR DAY".
+    #
+    # We keep the raw "per-dispatch" prediction available in forecast_upper
+    # (so operators can see the max potential if they choose to send it).
+    if dispatch_frequency > 0:
+        point = point * dispatch_frequency
+        lower = lower * dispatch_frequency
+        # upper stays at per-dispatch estimate (bounded confidence signal)
+
     if is_dormant_flag:
         primary_alert = ALERT_DORMANT
     elif rej_alert != ALERT_NONE:
@@ -337,6 +355,8 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
             "rejection_rate_7d": round(recent_rej_rate, 4),
             "zone_median":       round(zone_median, 2),
             "pending_exposure":  round(pending_exposure, 2),
+            "dispatch_frequency":     round(dispatch_frequency, 4),
+            "days_dispatched_recent": days_dispatched_recent,
             "alert_flag":        primary_alert,
             "generated_at":      datetime.now(timezone.utc).isoformat(),
         })

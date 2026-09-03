@@ -33,6 +33,7 @@ from .config import (
     PRODUCT_TYPE_ENCODING, LIFECYCLE_ENCODING, RETAILER_CATEGORY_ENCODING,
     CONSECUTIVE_ZERO_DAYS_DORMANCY,
     REJECTION_WINDOW_DAYS, REJECTION_WINDOW_DEFAULT,
+    DISPATCH_FREQUENCY_WINDOW_DAYS,
 )
 from .db import get_db
 
@@ -348,6 +349,34 @@ def _add_rolling_features(df: pd.DataFrame) -> pd.DataFrame:
             on=["retailer_id", "product_id", "variant_id"], how="left",
         )
     df["pending_exposure"] = df.get("pending_exposure", 0).fillna(0)
+
+    # --- Dispatch frequency in recent window (fixes zero-inflation) ---
+    # For each (retailer, product, variant), count how many DISTINCT dispatch
+    # days occurred in the last DISPATCH_FREQUENCY_WINDOW_DAYS days.
+    # frequency = days_dispatched / window_days  →  a fraction in [0, 1].
+    # This is used to scale forecast_qty from "avg when dispatched" to
+    # "avg per calendar day".
+    today = pd.to_datetime(df["dispatch_date"]).max().date() \
+        if not df.empty else None
+    if today is not None:
+        cutoff = today - timedelta(days=DISPATCH_FREQUENCY_WINDOW_DAYS)
+        recent = df[df["dispatch_date"] >= cutoff]
+        freq = (
+            recent.groupby(["retailer_id", "product_id", "variant_id"])["dispatch_date"]
+            .nunique()
+            .reset_index()
+            .rename(columns={"dispatch_date": "days_dispatched_recent"})
+        )
+        freq["dispatch_frequency"] = (
+            freq["days_dispatched_recent"] / DISPATCH_FREQUENCY_WINDOW_DAYS
+        ).clip(upper=1.0)
+        df = df.merge(
+            freq[["retailer_id", "product_id", "variant_id",
+                  "days_dispatched_recent", "dispatch_frequency"]],
+            on=["retailer_id", "product_id", "variant_id"], how="left",
+        )
+    df["days_dispatched_recent"] = df.get("days_dispatched_recent", 0).fillna(0).astype(int)
+    df["dispatch_frequency"] = df.get("dispatch_frequency", 0.0).fillna(0.0)
     return df
 
 

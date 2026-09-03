@@ -148,3 +148,18 @@ AUTO_INDENT_BUFFER_PCT = 0.05  # +5%
 
 # Minimum recommended qty to include in an indent (drop tiny fractions)
 AUTO_INDENT_MIN_QTY = 1
+
+# =============================================================================
+# Dispatch-frequency scaling (fixes zero-inflation problem)
+#
+# The forecast model is trained on settled_net_sales, which only contains
+# rows for days a variant was actually dispatched. So the model predicts
+# "expected qty WHEN dispatched", not "expected qty PER CALENDAR DAY".
+#
+# To convert to per-calendar-day demand, we multiply by the historical
+# dispatch frequency = days_dispatched / active_window_days.
+# Additionally, variants dispatched too infrequently are dropped from the
+# indent (they're ad-hoc orders, not routine).
+# =============================================================================
+DISPATCH_FREQUENCY_WINDOW_DAYS = 30      # look back window for frequency calc
+DISPATCH_FREQUENCY_MIN_THRESHOLD = 0.10  # drop items dispatched <10% of days

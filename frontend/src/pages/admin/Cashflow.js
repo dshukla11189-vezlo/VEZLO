@@ -114,6 +114,7 @@ export default function Cashflow() {
         variableExpensesRes,
         fixedExpensesRes,
         labourSummaryRes,
+        labourPaymentsRes,
         retailInvoicesRes,
         qcGrnsRes,
         retailersRes,
@@ -126,6 +127,7 @@ export default function Cashflow() {
         api.get(`/api/expenses/variable?from_date=${fromDate}&to_date=${toDate}`),
         api.get(`/api/expenses/fixed`),
         api.get(`/api/labour-costs/summary?from_date=${fromDate}&to_date=${toDate}`),
+        api.get(`/api/labour-payments?from_date=${fromDate}&to_date=${toDate}`),  // Actual bank-hit labour payments for cashflow outflow tab
         api.get(`/api/retailer-invoices?from_date=${fromDate}&to_date=${toDate}`),
         api.get('/api/qc-grns'),
         api.get('/api/retailers'),
@@ -693,9 +695,32 @@ export default function Cashflow() {
         }
       });
       
-      // NOTE: Labour Costs are NOT included as they don't have individual payment recording
-      // Labour payments are typically made in cash daily without specific payment tracking
-      
+      // OUTFLOWS: Labour Payments (actual bank-hit disbursements)
+      // Uses same source as the top "Cash Outflow → Labour" card via /api/labour-payments
+      // so the Payments tab and header card tie out to the same rupee.
+      const labourPayments = labourPaymentsRes.data || [];
+      labourPayments.forEach(lp => {
+        const paymentDate = (lp.payment_date || '').split('T')[0];
+        const amount = lp.amount || 0;
+        if (amount > 0 && paymentDate && paymentDate >= fromDate && paymentDate <= toDate) {
+          totalOutflow += amount;
+          const period = (lp.period_from && lp.period_to)
+            ? ` (${(lp.period_from || '').slice(0,10)} → ${(lp.period_to || '').slice(0,10)})`
+            : '';
+          outflows.push({
+            type: 'Labour',
+            recipient: lp.labour_name || 'Labour',
+            date: paymentDate,
+            description: `Labour payment${period}${lp.notes ? ' • ' + lp.notes : ''}`,
+            amount: amount,
+            payment_mode: lp.payment_mode || 'Cash',
+            reference: lp.transaction_id || '-',
+            paid_by: 'Company',
+            id: lp.id
+          });
+        }
+      });
+
       // Sort by date descending
       inflows.sort((a, b) => new Date(b.date) - new Date(a.date));
       outflows.sort((a, b) => new Date(b.date) - new Date(a.date));

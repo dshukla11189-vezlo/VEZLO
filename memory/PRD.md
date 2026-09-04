@@ -1,6 +1,58 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 14) - Cashflow Payments Tab: Labour Outflows Now Included ✅
+
+**User bug report (Preview):**
+> Just recorded a ₹300 labour payment. Top "Cash Outflow" card shows it,
+> but the "Payments" tab (bottom) shows 0 outflows for 4 Sep.
+
+**Root cause** (`frontend/src/pages/admin/Cashflow.js` ~line 696):
+The Payments-tab aggregation had a stale hard-coded skip:
+```
+// Labour Costs are NOT included as they don't have individual payment recording
+```
+Labour payments DID become individually recordable via `labour_payments`
+collection + `/api/labour-payments` endpoint (already consumed by top
+Cash Outflow card via `/api/cashflow/actual`). Payments tab was orphaned.
+
+**Fix:**
+- Added `/api/labour-payments?from_date&to_date` to the parallel data
+  fetch (same source as the top card).
+- Added a Labour-outflow loop that maps each `labour_payments` row into
+  the outflows list with:
+  * type: 'Labour'
+  * recipient: labour_name
+  * date: payment_date (bank-hit date, same filter as top card)
+  * description: payment period + notes
+  * payment_mode: as recorded (Cash/Bank Transfer/…)
+  * reference: transaction_id
+  * amount / paid_by / id
+- Both surfaces now share the same source of truth so any future labour
+  payment shows up in both places instantly.
+
+**Verification (Preview, 4 Sep 2026):**
+- Inserted test payment ₹300 for Vanita Chopade (`labour_payments`
+  collection, txn=TEST-CFVERIFY-001).
+- Top card: Cash Outflow ₹300.00 (Labour ₹300.00), Net Cashflow +₹3.0K ✓
+- Payments tab: Total Outflow ₹300.00, 1 outflow txn "04 Sept 2026 |
+  1 payment(s) | -₹300.00", Net +₹3.0K ✓
+- Numbers tie out end-to-end.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/Cashflow.js`
+
+**Test artifact to clean up:** Delete the seeded ₹300 test payment
+whenever convenient:
+```
+db.labour_payments.deleteOne({"transaction_id":"TEST-CFVERIFY-001"})
+```
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production when ready.
+
+---
+
+
 ### September 4, 2026 (Update 13) - Invoice PDF Header Layout Compaction ✅
 
 **User request:** Put the logo on the left, shift VEZLO name + tagline up next

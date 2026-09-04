@@ -3005,18 +3005,20 @@ export default function RetailerOrders() {
       return acc;
     }, { qty: 0, value: 0 });
     
-    // Use filtered invoices/payments if retailer selected
+    // Use filtered invoices if retailer selected
     const filteredInvoicesForStats = selectedRetailer 
       ? invoices.filter(i => i.retailer_id === selectedRetailer)
       : invoices;
-    const filteredPaymentsForStats = selectedRetailer
-      ? filteredPayments.filter(p => p.retailer_id === selectedRetailer)
-      : filteredPayments;
     
     const filteredTotalInvoiced = filteredInvoicesForStats.reduce((sum, inv) => 
       sum + (inv.net_payable || inv.total_amount || 0), 0);
-    const filteredTotalPayments = filteredPaymentsForStats.reduce((sum, p) => 
-      sum + (p.amount || 0), 0);
+    // "Payments" summary block must match the same scope as Net Receivable and
+    // Pending (all invoices for the selected retailer, all-time), NOT the
+    // narrow rejection-loss date filter. Sum the invoice.paid_amount field
+    // instead of the payments collection so an invoice paid last month still
+    // counts.
+    const filteredTotalPayments = filteredInvoicesForStats.reduce((sum, inv) => 
+      sum + (inv.paid_amount || 0), 0);
     
     // Compute pending amount only from unpaid invoices, accounting for credit adjustments
     const filteredPendingAmount = filteredInvoicesForStats

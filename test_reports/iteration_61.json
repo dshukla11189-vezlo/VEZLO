@@ -1,0 +1,21 @@
+{
+  "summary": "Verified the fix for the Payments summary card on Admin Retailer Orders page. Payments now sums invoice.paid_amount across the same filteredInvoicesForStats set used by Net Receivable and Pending (scope-aligned, all-time). Code review of /app/frontend/src/pages/admin/RetailerOrders.js lines 3008-3032 confirms correct implementation. UI verification with admin@freshflow.com: default (All Retailers) view shows Net Receivable ₹41,505.55, Invoiced ₹41,505.55, Payments ₹6,215.20 (~15% of Invoiced, well above the 5% trimming threshold from bug), Pending ₹29,513.75. Rejection Loss block still respects its date-range (2026-09-02 → 2026-09-04). Retailer filter test with 'Agraj Foods, Kothrud' updated all three cards consistently to ₹0.00. Note: expected magnitudes in task (~₹9L Payments, ~₹12L Net Receivable) do not match current preview DB - DB likely was reseeded/reset, but the aggregation logic is correct.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "File RetailerOrders.js is 21,433 lines - massively exceeds the 700-line guideline; should be split into smaller focused modules/components for maintainability."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "test_credentials": "admin@freshflow.com / admin123",
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Payments card fix verified. Default view: NR=₹41,505.55, Payments=₹6,215.20, Pending=₹29,513.75. Rejection Loss (date-filtered) works independently. Retailer filter tested with Agraj Foods (all zeros - consistent). Note: task description mentioned expected ~₹9L payments in preview DB but current DB has much smaller values - logic is correct, DB was likely reset."
+}

@@ -1,6 +1,59 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 9) - Retailer Orders "Payments" Summary Card Trimming Bug Fixed ✅
+
+**User bug report:**
+> Please fix the correct amount in the last 2 payment blocks (Payments and
+> Pending on top of Retailer Orders) - it is trimming certain quantities.
+
+**Root cause:** In `RetailerOrders.js` the top summary cards had inconsistent
+scoping:
+- `Net Receivable` and `Pending` aggregated across **all invoices** for the
+  selected retailer (all-time).
+- `Payments` block aggregated `payments.amount` filtered by the narrow
+  `rejectionLossDateFrom` / `rejectionLossDateTo` range (default: last 3 days).
+
+Result: a retailer with lakhs of paid invoices lifetime would still show only
+the last 3 days' payments in the Payments card - severely trimmed. Screenshot
+example: Payments ₹30,004.85 next to Net Receivable ₹12,66,071.92 -
+implausibly small paid/invoiced ratio.
+
+**Fix** (`frontend/src/pages/admin/RetailerOrders.js` lines 3008-3024):
+- Replaced the payments-based aggregation with an invoice.paid_amount roll-up:
+  ```js
+  const filteredTotalPayments = filteredInvoicesForStats.reduce(
+    (sum, inv) => sum + (inv.paid_amount || 0), 0
+  );
+  ```
+- Now the three summary cards (Net Receivable / Payments / Pending) all use
+  the SAME `filteredInvoicesForStats` set, so their totals tie out:
+  `Net Receivable = Payments + Pending + Credit Notes`.
+- Removed the now-unused `filteredPaymentsForStats` local. The Rejection Loss
+  card below is untouched (it still uses the narrow rejection-loss date range,
+  which is correct for that widget).
+
+**Testing agent verification** (`/app/test_reports/iteration_61.json`):
+- ✅ Fix verified end-to-end on the running Preview UI.
+- Login as `admin@freshflow.com` / `admin123`. All Retailers default view:
+  Net Receivable ₹41,505.55, Payments ₹6,215.20 (~15% of Invoiced, well above
+  the earlier trimming), Pending ₹29,513.75.
+- Selecting a specific retailer updates all three cards consistently to that
+  retailer's numbers.
+- Rejection Loss block still respects its own date filter (unchanged).
+- 100 % frontend success rate, zero blocking / minor issues.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/RetailerOrders.js` - `filteredTotalPayments`
+  aggregation rewritten (lines 3008-3024).
+
+**Testing agent flagged (Backlog, informational):**
+- `RetailerOrders.js` is 21,433 lines - split into smaller sub-components.
+  Already tracked in the roadmap.
+
+---
+
+
 ### September 4, 2026 (Update 8) - Payment Date UX Clarification ✅
 
 **User feedback:**

@@ -319,14 +319,9 @@ ALGORITHM = "HS256"
 app = FastAPI(title="Mr Organix API")
 api_router = APIRouter(prefix="/api")
 
-# Mount static files for uploads - IMPORTANT: Must be under /api prefix for K8s ingress routing
-from fastapi.staticfiles import StaticFiles
-os.makedirs("/app/uploads/products", exist_ok=True)
-
-# Create a sub-application for uploads under /api prefix
-uploads_app = FastAPI()
-uploads_app.mount("/", StaticFiles(directory="/app/uploads"), name="uploads")
-app.mount("/api/uploads", uploads_app)
+# Product images are served exclusively from Emergent Object Storage via
+# GET /api/storage/products/{filename} (defined in routes/products_packaging.py).
+# The legacy /api/uploads static mount has been removed - do not reintroduce it.
 
 # Store recent errors for diagnostics (in-memory, last 100 errors)
 recent_errors = []

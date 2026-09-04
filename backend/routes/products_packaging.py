@@ -38,9 +38,10 @@ from object_storage import (
 
 router = APIRouter(tags=["products"])
 
-# Upload directory for product images (kept for backward compatibility during migration)
-UPLOAD_DIR = "/app/uploads/products"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+# Legacy local upload directory (only referenced by the /migrate-to-cloud
+# endpoint to read files that were uploaded before the Object Store cutover).
+# All new uploads go directly to Emergent Object Storage - no local writes.
+LEGACY_UPLOAD_DIR = "/app/uploads/products"
 
 
 def compress_and_convert_image(image_data: bytes, max_size: int = 800) -> bytes:
@@ -261,29 +262,22 @@ async def delete_product_image(
     image_url: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Delete a product image from filesystem"""
+    """
+    Clear a product image reference. New uploads live in Emergent Object
+    Storage; there is no local filesystem to prune. The image URL is expected
+    to be cleared from the product record separately (via PUT /products/{id}).
+    Orphaned cloud objects are left in place for now.
+    """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    try:
-        if image_url.startswith('data:'):
-            return {"message": "Base64 image cleared from database"}
-        
-        if '/uploads/products/' in image_url:
-            filename = image_url.split('/uploads/products/')[-1]
-            file_path = os.path.join(UPLOAD_DIR, filename)
-            
-            if os.path.exists(file_path):
-                os.remove(file_path)
-                logger.info(f"Deleted product image: {filename}")
-                return {"message": "Image deleted successfully"}
-            else:
-                return {"message": "Image file not found, but continuing"}
-        else:
-            return {"message": "Image URL not recognized, but continuing"}
-    except Exception as e:
-        logger.error(f"Failed to delete product image: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete image")
+    if not image_url:
+        return {"message": "No image URL provided"}
+    if image_url.startswith('data:'):
+        return {"message": "Base64 image cleared from database"}
+    if image_url.startswith('/api/storage/products/'):
+        return {"message": "Cloud image reference cleared. Object retained in storage."}
+    return {"message": "Legacy image reference cleared."}
 
 
 @router.delete("/products/{product_id}")
@@ -602,113 +596,11 @@ async def upload_product_image(
         raise HTTPException(status_code=500, detail=f"Failed to upload image: {str(e)}")
 
 
-@router.post("/products/migrate-images")
-async def migrate_product_images(current_user: dict = Depends(get_current_user)):
-    """Migrate existing base64 images to filesystem with compression"""
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can run migrations")
-    
-    try:
-        import base64
-        
-        products = await db.products.find(
-            {"image_url": {"$regex": "^data:"}},
-            {"_id": 0, "id": 1, "name": 1, "image_url": 1}
-        ).to_list(1000)
-        
-        migrated = 0
-        failed = 0
-        skipped = 0
-        
-        for product in products:
-            try:
-                image_url = product.get('image_url', '')
-                if not image_url.startswith('data:'):
-                    skipped += 1
-                    continue
-                
-                if ';base64,' in image_url:
-                    header, base64_data = image_url.split(';base64,', 1)
-                    image_bytes = base64.b64decode(base64_data)
-                    
-                    compressed_image = compress_and_convert_image(image_bytes, max_size=800)
-                    filename = f"{uuid.uuid4().hex}.webp"
-                    file_path = os.path.join(UPLOAD_DIR, filename)
-                    
-                    with open(file_path, 'wb') as f:
-                        f.write(compressed_image)
-                    
-                    # Use /api/uploads/ prefix for proper K8s ingress routing
-                    new_url = f"/api/uploads/products/{filename}"
-                    await db.products.update_one(
-                        {"id": product['id']},
-                        {"$set": {"image_url": new_url}}
-                    )
-                    
-                    await db.retailer_catalogue.update_many(
-                        {"product_id": product['id']},
-                        {"$set": {"image_url": new_url}}
-                    )
-                    
-                    logger.info(f"Migrated image for product: {product.get('name', product['id'])}")
-                    migrated += 1
-                else:
-                    skipped += 1
-            except Exception as e:
-                logger.error(f"Failed to migrate image for product {product.get('id')}: {e}")
-                failed += 1
-        
-        return {
-            "message": "Migration completed",
-            "migrated": migrated,
-            "failed": failed,
-            "skipped": skipped,
-            "total_processed": len(products)
-        }
-    except Exception as e:
-        logger.error(f"Migration failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Migration failed: {str(e)}")
-
-
-@router.post("/products/fix-image-urls")
-async def fix_image_urls(current_user: dict = Depends(get_current_user)):
-    """
-    Fix existing product image URLs to use /api/uploads/ prefix for proper K8s routing.
-    This only updates the database URLs, it doesn't move any files.
-    """
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can run migrations")
-    
-    try:
-        # Fix products with old /uploads/ prefix (without /api/)
-        products_result = await db.products.update_many(
-            {"image_url": {"$regex": "^/uploads/products/", "$not": {"$regex": "^/api/uploads/"}}},
-            [{"$set": {"image_url": {"$concat": ["/api", "$image_url"]}}}]
-        )
-        
-        # Fix retailer_catalogue with old /uploads/ prefix
-        catalogue_result = await db.retailer_catalogue.update_many(
-            {"image_url": {"$regex": "^/uploads/products/", "$not": {"$regex": "^/api/uploads/"}}},
-            [{"$set": {"image_url": {"$concat": ["/api", "$image_url"]}}}]
-        )
-        
-        logger.info(f"Fixed image URLs: {products_result.modified_count} products, {catalogue_result.modified_count} catalogue items")
-        
-        return {
-            "message": "Image URLs fixed successfully",
-            "products_updated": products_result.modified_count,
-            "catalogue_updated": catalogue_result.modified_count
-        }
-    except Exception as e:
-        logger.error(f"Fix image URLs failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to fix image URLs: {str(e)}")
-
-
 @router.get("/storage/products/{filename}")
 async def serve_product_image(filename: str):
     """
-    Serve product images from Cloud Object Storage.
-    This endpoint handles images stored with /api/storage/products/ prefix.
+    Serve product images from Emergent Object Storage.
+    All product images live in the cloud; there is no local filesystem fallback.
     """
     try:
         storage_path = get_storage_path("products", filename)
@@ -716,87 +608,125 @@ async def serve_product_image(filename: str):
         return Response(content=data, media_type=content_type)
     except Exception as e:
         logger.error(f"Failed to serve image {filename}: {e}")
-        # Try falling back to local storage for backward compatibility
-        local_path = os.path.join(UPLOAD_DIR, filename)
-        if os.path.exists(local_path):
-            with open(local_path, 'rb') as f:
-                return Response(content=f.read(), media_type="image/webp")
         raise HTTPException(status_code=404, detail="Image not found")
 
 
 @router.post("/products/migrate-to-cloud")
 async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)):
     """
-    Migrate existing local filesystem images to Cloud Object Storage.
-    Updates all product image_url references from /api/uploads/products/ to /api/storage/products/
+    Migrate every product image reference to Emergent Object Storage.
+    
+    Handles three legacy image_url shapes:
+    - `data:image/...;base64,...`   -> decoded, re-encoded to WebP, uploaded
+    - `/api/uploads/products/...`   -> read from legacy local dir (if present),
+                                       re-encoded to WebP, uploaded
+    - `/uploads/products/...`       -> same as above
+    
+    On success, `products.image_url` and any matching `retailer_catalogue`
+    rows are updated to `/api/storage/products/{filename}`. If a legacy local
+    file is missing, the URL is cleared to "" (user re-uploads separately).
+    Already-cloud URLs are skipped.
+    
+    Writes ONLY to Object Storage - no local filesystem writes.
     """
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can run migrations")
     
+    import base64
+    
     try:
-        # Initialize storage once
         init_storage()
         
-        migrated = 0
-        failed = 0
+        migrated_base64 = 0
+        migrated_local = 0
+        cleared_missing = 0
         already_cloud = 0
+        failed = 0
         
-        # Find all products with local upload URLs
+        # Pull every product with an image_url set - we'll dispatch by shape
         products = await db.products.find(
-            {"image_url": {"$regex": "^/api/uploads/products/"}},
+            {"image_url": {"$exists": True, "$nin": [None, ""]}},
             {"_id": 0, "id": 1, "name": 1, "image_url": 1}
         ).to_list(10000)
         
         for product in products:
+            image_url = (product.get("image_url") or "").strip()
+            pid = product.get("id")
+            
             try:
-                image_url = product.get('image_url', '')
-                if not image_url.startswith('/api/uploads/products/'):
+                if image_url.startswith("/api/storage/products/"):
                     already_cloud += 1
                     continue
                 
-                # Extract filename from URL
-                filename = image_url.split('/')[-1]
-                local_path = os.path.join(UPLOAD_DIR, filename)
+                new_url = None
                 
-                if not os.path.exists(local_path):
-                    logger.warning(f"Local file not found for product {product['id']}: {local_path}")
-                    failed += 1
+                if image_url.startswith("data:") and ";base64," in image_url:
+                    _, b64 = image_url.split(";base64,", 1)
+                    raw = base64.b64decode(b64)
+                    compressed = compress_and_convert_image(raw, max_size=800)
+                    filename = f"{uuid.uuid4().hex}.webp"
+                    put_object(get_storage_path("products", filename), compressed, "image/webp")
+                    new_url = f"/api/storage/products/{filename}"
+                    migrated_base64 += 1
+                
+                elif image_url.startswith(("/api/uploads/products/", "/uploads/products/")):
+                    filename = image_url.rsplit("/", 1)[-1]
+                    local_path = os.path.join(LEGACY_UPLOAD_DIR, filename)
+                    
+                    if os.path.exists(local_path):
+                        with open(local_path, "rb") as f:
+                            raw = f.read()
+                        # Re-encode to keep everything in WebP at ≤ 800px, and
+                        # to give a fresh filename that never collides with a
+                        # previously-uploaded broken reference.
+                        compressed = compress_and_convert_image(raw, max_size=800)
+                        new_filename = f"{uuid.uuid4().hex}.webp"
+                        put_object(get_storage_path("products", new_filename), compressed, "image/webp")
+                        new_url = f"/api/storage/products/{new_filename}"
+                        migrated_local += 1
+                    else:
+                        # File is gone from this pod (Preview vs Production
+                        # drift). Clear the reference so the UI stops
+                        # rendering a broken image; user can re-upload.
+                        new_url = ""
+                        cleared_missing += 1
+                        logger.warning(f"Legacy local file missing for product {pid}: {local_path}. Cleared image_url.")
+                else:
+                    # Unknown/foreign URL (e.g. http://... or already-cloud
+                    # under a different prefix). Leave it alone.
+                    already_cloud += 1
                     continue
                 
-                # Read local file
-                with open(local_path, 'rb') as f:
-                    image_data = f.read()
-                
-                # Upload to cloud storage
-                storage_path = get_storage_path("products", filename)
-                put_object(storage_path, image_data, "image/webp")
-                
-                # Update product URL to use cloud endpoint
-                new_url = f"/api/storage/products/{filename}"
                 await db.products.update_one(
-                    {"id": product['id']},
+                    {"id": pid},
                     {"$set": {"image_url": new_url}}
                 )
-                
-                # Also update retailer_catalogue
                 await db.retailer_catalogue.update_many(
-                    {"product_id": product['id']},
+                    {"product_id": pid},
                     {"$set": {"image_url": new_url}}
                 )
-                
-                logger.info(f"Migrated to cloud: {product.get('name', product['id'])}")
-                migrated += 1
+                logger.info(f"Migrated product {product.get('name', pid)} -> {new_url or '(cleared)'}")
                 
             except Exception as e:
-                logger.error(f"Failed to migrate product {product.get('id')}: {e}")
+                logger.error(f"Failed to migrate product {pid}: {e}")
                 failed += 1
+        
+        # Also sweep any orphan catalogue rows whose image_url still points at
+        # legacy paths but whose product_id has no matching product row.
+        legacy_cat_cleared = await db.retailer_catalogue.update_many(
+            {"image_url": {"$regex": "^/(api/)?uploads/products/"}},
+            {"$set": {"image_url": ""}}
+        )
         
         return {
             "message": "Cloud migration completed",
-            "migrated": migrated,
-            "failed": failed,
+            "migrated_base64": migrated_base64,
+            "migrated_local": migrated_local,
+            "cleared_missing_local": cleared_missing,
             "already_cloud": already_cloud,
-            "total_processed": len(products)
+            "failed": failed,
+            "orphan_catalogue_cleared": legacy_cat_cleared.modified_count,
+            "total_processed": len(products),
         }
     except Exception as e:
         logger.error(f"Cloud migration failed: {e}")
@@ -806,9 +736,11 @@ async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)
 @router.get("/products/check-images")
 async def check_product_images(current_user: dict = Depends(get_current_user)):
     """
-    Check status of all product images.
-    Returns lists of products with working vs broken image references.
-    Useful for identifying which products need image re-upload.
+    Report the storage backend of every product image_url.
+    
+    All new/migrated images live in Emergent Object Storage. This endpoint is
+    kept as a health check after migration - anything that is not
+    `cloud_storage` or `no_image` should be surfaced for follow-up.
     """
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can check image status")
@@ -819,33 +751,27 @@ async def check_product_images(current_user: dict = Depends(get_current_user)):
             {"_id": 0, "id": 1, "name": 1, "image_url": 1, "category": 1}
         ).to_list(10000)
         
-        cloud_storage = []  # /api/storage/products/ - in cloud
-        local_working = []  # /api/uploads/products/ - file exists locally
-        local_broken = []   # /api/uploads/products/ - file does NOT exist locally
-        base64_images = []  # data:image/* - inline base64
-        no_image = []       # empty or no image_url
+        cloud_storage = []
+        legacy_upload_url = []   # still pointing at /api/uploads or /uploads
+        base64_images = []
+        no_image = []
         
         for product in products:
-            image_url = product.get('image_url', '')
+            image_url = (product.get("image_url") or "").strip()
             product_info = {
-                "id": product['id'],
-                "name": product.get('name', 'Unknown'),
-                "category": product.get('category', 'Unknown'),
-                "image_url": image_url
+                "id": product["id"],
+                "name": product.get("name", "Unknown"),
+                "category": product.get("category", "Unknown"),
+                "image_url": image_url,
             }
             
-            if not image_url or image_url.lower() in ['none', 'null', '']:
+            if not image_url or image_url.lower() in ["none", "null"]:
                 no_image.append(product_info)
-            elif image_url.startswith('/api/storage/products/'):
+            elif image_url.startswith("/api/storage/products/"):
                 cloud_storage.append(product_info)
-            elif image_url.startswith('/api/uploads/products/'):
-                filename = image_url.split('/')[-1]
-                local_path = os.path.join(UPLOAD_DIR, filename)
-                if os.path.exists(local_path):
-                    local_working.append(product_info)
-                else:
-                    local_broken.append(product_info)
-            elif image_url.startswith('data:'):
+            elif image_url.startswith(("/api/uploads/products/", "/uploads/products/")):
+                legacy_upload_url.append(product_info)
+            elif image_url.startswith("data:"):
                 base64_images.append(product_info)
             else:
                 no_image.append(product_info)
@@ -853,17 +779,15 @@ async def check_product_images(current_user: dict = Depends(get_current_user)):
         return {
             "summary": {
                 "cloud_storage": len(cloud_storage),
-                "local_working": len(local_working),
-                "local_broken": len(local_broken),
+                "legacy_upload_url": len(legacy_upload_url),
                 "base64_images": len(base64_images),
                 "no_image": len(no_image),
-                "total": len(products)
+                "total": len(products),
             },
-            "cloud_storage": cloud_storage,
-            "local_working": local_working,
-            "local_broken": local_broken,
-            "base64_images": base64_images[:10],  # Limit to first 10 for response size
-            "no_image": no_image[:10]  # Limit to first 10
+            "cloud_storage": cloud_storage[:20],
+            "legacy_upload_url": legacy_upload_url,
+            "base64_images": base64_images[:10],
+            "no_image": no_image[:10],
         }
     except Exception as e:
         logger.error(f"Check images failed: {e}")

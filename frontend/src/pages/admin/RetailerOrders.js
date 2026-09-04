@@ -11870,9 +11870,18 @@ export default function RetailerOrders() {
                                   <Truck size={14} className="mr-1" /> Dispatch Remaining
                                 </Button>
                               )}
-                              <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); handleDeleteIndent(indent.id); }}>
-                                <Trash2 size={14} className="text-red-600" />
-                              </Button>
+                              {(() => {
+                                const isRetailerGenerated =
+                                  indent.created_by_retailer === true ||
+                                  indent.created_by_role === 'retailer';
+                                const canDelete = !isRetailerGenerated || getCurrentUserRole() === 'admin';
+                                if (!canDelete) return null;
+                                return (
+                                  <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); handleDeleteIndent(indent.id); }} data-testid={`delete-indent-${indent.id}`}>
+                                    <Trash2 size={14} className="text-red-600" />
+                                  </Button>
+                                );
+                              })()}
                             </div>
                           </td>
                         </tr>

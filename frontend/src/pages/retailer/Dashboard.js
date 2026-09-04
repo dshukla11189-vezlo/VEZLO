@@ -293,6 +293,11 @@ export default function RetailerDashboard({
   const [expandedCatalogueCategories, setExpandedCatalogueCategories] = useState({}); // Categories collapsed by default
   const [mrpData, setMrpData] = useState({}); // MRP lookup: "productId_variantId" -> { mrp, date }
   const [draftLoaded, setDraftLoaded] = useState(false); // Track if we've loaded the draft for this retailer
+
+  // 11:30 PM IST cutoff: when a retailer submits after this, we offer to place
+  // the order for day-after-tomorrow instead of tomorrow.
+  const [showTimeCutoffDialog, setShowTimeCutoffDialog] = useState(false);
+  const [dayAfterTomorrowDateStr, setDayAfterTomorrowDateStr] = useState('');
   
   // Get localStorage key for cart draft scoped to retailer
   const getCartDraftKey = useCallback((retailerId) => {
@@ -1451,11 +1456,37 @@ export default function RetailerDashboard({
   };
 
   // Submit cart as indent
-  const submitCartAsIndent = async () => {
+  const submitCartAsIndent = async (overrideIndentDate = null) => {
     const cartItems = Object.values(cart);
     if (cartItems.length === 0) {
       toast.error('Cart is empty. Please add products first.');
       return;
+    }
+
+    // Normalize: only accept explicit YYYY-MM-DD string; guard against React
+    // click events being passed in as the argument (e.g. onClick=submitCartAsIndent).
+    const forcedDate = (typeof overrideIndentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(overrideIndentDate))
+      ? overrideIndentDate
+      : null;
+
+    // === 11:30 PM IST cutoff (retailer role only) ===
+    // If the retailer is placing a fresh order and current IST time is >= 23:30,
+    // block "tomorrow" and prompt to switch to day-after-tomorrow instead.
+    if (!fieldTeamMode && !forcedDate) {
+      const nowIstHM = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date()); // e.g. "23:47"
+      const [hh, mm] = nowIstHM.split(':').map(Number);
+      const minutesSinceMidnight = hh * 60 + mm;
+      const CUTOFF_MINUTES = 23 * 60 + 30; // 23:30 IST
+      if (minutesSinceMidnight >= CUTOFF_MINUTES) {
+        setDayAfterTomorrowDateStr(getISTDateWithOffset(2));
+        setShowTimeCutoffDialog(true);
+        return;
+      }
     }
 
     setSavingIndent(true);
@@ -1469,22 +1500,23 @@ export default function RetailerDashboard({
         status: 'pending'
       }));
 
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      tomorrow.setHours(0, 0, 0, 0);
-      
-      // Use local date string to avoid timezone issues (YYYY-MM-DD format)
-      const tomorrowDateStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+      let indentDateStr;
+      if (forcedDate) {
+        indentDateStr = forcedDate;
+      } else {
+        // Always use IST-aware tomorrow to avoid UTC calendar-day skew
+        indentDateStr = getISTDateWithOffset(1);
+      }
 
       // Use field-team endpoint when in fieldTeamMode, regular retailer endpoint otherwise
       if (fieldTeamMode && effectiveRetailerId) {
         await api.post(`/api/field-team/retailer/${effectiveRetailerId}/indent`, {
-          indent_date: tomorrowDateStr,
+          indent_date: indentDateStr,
           items
         });
       } else {
         await api.post('/api/retailer-indents', {
-          indent_date: tomorrowDateStr,
+          indent_date: indentDateStr,
           items
         });
       }
@@ -1497,6 +1529,7 @@ export default function RetailerDashboard({
       
       setCart({});
       setShowCart(false);
+      setShowTimeCutoffDialog(false);
       await loadData(); // Reload to show new indent
       
       // Redirect to Orders tab to show the newly created order
@@ -5150,6 +5183,64 @@ export default function RetailerDashboard({
                         ? (catalogueLanguage === 'hi' ? 'ऑर्डर अपडेट करें' : catalogueLanguage === 'mr' ? 'ऑर्डर अपडेट करा' : 'Update Order')
                         : (catalogueLanguage === 'hi' ? 'ऑर्डर करें' : catalogueLanguage === 'mr' ? 'ऑर्डर करा' : 'Place Order'))
                   }
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 11:30 PM IST time-cutoff dialog for retailer orders */}
+        {showTimeCutoffDialog && (
+          <div
+            className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4"
+            data-testid="time-cutoff-dialog"
+          >
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+              <div className="bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-4 flex items-center gap-3">
+                <AlertTriangle size={22} className="text-white flex-shrink-0" />
+                <h3 className="text-white font-semibold text-base">
+                  {catalogueLanguage === 'hi'
+                    ? 'समय सीमा समाप्त'
+                    : catalogueLanguage === 'mr'
+                      ? 'वेळ मर्यादा संपली'
+                      : 'Order Cutoff Reached'}
+                </h3>
+              </div>
+              <div className="p-5 space-y-2">
+                <p className="text-sm text-gray-800 leading-relaxed">
+                  {catalogueLanguage === 'hi'
+                    ? <>कल के ऑर्डर की समय सीमा समाप्त हो चुकी है। क्या आप <strong>{dayAfterTomorrowDateStr && new Date(dayAfterTomorrowDateStr).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</strong> के लिए ऑर्डर देना चाहेंगे?</>
+                    : catalogueLanguage === 'mr'
+                      ? <>उद्याच्या ऑर्डरची वेळ मर्यादा संपली आहे. तुम्हाला <strong>{dayAfterTomorrowDateStr && new Date(dayAfterTomorrowDateStr).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</strong> साठी ऑर्डर द्यायचा आहे का?</>
+                      : <>Time limit is over for tomorrow's order. Place it for <strong>{dayAfterTomorrowDateStr && new Date(dayAfterTomorrowDateStr).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</strong>?</>}
+                </p>
+                <p className="text-xs text-gray-500">
+                  {catalogueLanguage === 'hi'
+                    ? 'ऑर्डर की समय सीमा हर रात 11:30 बजे (IST) है।'
+                    : catalogueLanguage === 'mr'
+                      ? 'ऑर्डरची वेळ मर्यादा दररोज रात्री 11:30 (IST) आहे.'
+                      : 'Order cutoff is 11:30 PM (IST) every night.'}
+                </p>
+              </div>
+              <div className="px-5 py-4 bg-gray-50 flex gap-3">
+                <Button
+                  variant="outline"
+                  className="flex-1"
+                  onClick={() => setShowTimeCutoffDialog(false)}
+                  disabled={savingIndent}
+                  data-testid="time-cutoff-no-btn"
+                >
+                  {catalogueLanguage === 'hi' ? 'नहीं' : catalogueLanguage === 'mr' ? 'नाही' : 'No'}
+                </Button>
+                <Button
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                  onClick={() => submitCartAsIndent(dayAfterTomorrowDateStr)}
+                  disabled={savingIndent || !dayAfterTomorrowDateStr}
+                  data-testid="time-cutoff-yes-btn"
+                >
+                  {savingIndent
+                    ? (catalogueLanguage === 'hi' ? 'सबमिट हो रहा है…' : catalogueLanguage === 'mr' ? 'सबमिट होत आहे…' : 'Submitting…')
+                    : (catalogueLanguage === 'hi' ? 'हाँ, ऑर्डर करें' : catalogueLanguage === 'mr' ? 'होय, ऑर्डर द्या' : 'Yes, Place Order')}
                 </Button>
               </div>
             </div>

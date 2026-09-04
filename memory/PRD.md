@@ -1,6 +1,190 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 - Product Images: Full Object-Store Cutover ✅
+
+**User request:**
+> Move all product image storage to the Emergent Object Store. For every
+> product whose image_url starts with /api/uploads/, /uploads/, or is a
+> base64 data: URL, migrate the image into the Emergent Object Store and
+> update image_url to the /api/storage/products/ path. Make sure the
+> migration writes to the Object Store, not the local filesystem, and remove
+> the local /app/uploads upload/serve path. Keep product-list and catalogue
+> endpoints from loading full image data inline so the app stays fast. The
+> flower product image files are missing from the server, so I will
+> re-upload those separately.
+
+**What changed:**
+
+1. **Removed the `/api/uploads` static mount** (`backend/server.py`)
+   - Deleted the `StaticFiles` sub-app, the `os.makedirs("/app/uploads/products")`
+     call, and the `app.mount("/api/uploads", uploads_app)` line. The comment left
+     in place warns future edits not to reintroduce it.
+   - Verified: `GET /api/uploads/products/<any>.webp` → HTTP 404.
+
+2. **Killed all local-disk writes** (`backend/routes/products_packaging.py`)
+   - `UPLOAD_DIR` → renamed to `LEGACY_UPLOAD_DIR` and used only for one-shot
+     migration reads. No `os.makedirs`, no `open(..., "wb")` writes anywhere.
+   - `POST /api/products/upload-image` already went to Object Storage — kept
+     that path, only cleaned up the docstring.
+   - `DELETE /api/products/delete-image` no longer touches the filesystem; it
+     returns a no-op OK for base64/cloud/legacy URLs (orphaned cloud objects
+     are left in place; the product record's `image_url` is cleared via the
+     regular `PUT /products/{id}`).
+   - `GET /api/storage/products/{filename}` no longer falls back to local
+     disk — 404 goes straight through.
+
+3. **Rewrote `POST /api/products/migrate-to-cloud`**
+   Handles three legacy image_url shapes in one sweep:
+   - `data:image/…;base64,…` → decoded, re-compressed to WebP ≤800px,
+     `put_object` into `vezlo-freshflow/products/{uuid}.webp`, DB URL updated
+     to `/api/storage/products/{filename}`.
+   - `/api/uploads/products/…` or `/uploads/products/…` where the file still
+     exists in `/app/uploads/products/` → read, re-compressed, uploaded with
+     a **fresh** UUID filename, DB URL updated.
+   - `/api/uploads/products/…` where the file does **not** exist → `image_url`
+     cleared to `""` so the UI stops rendering broken thumbnails. (User will
+     re-upload flower products via the Products page; the upload endpoint
+     writes them straight into the Object Store.)
+   - Already-cloud URLs are skipped.
+   Every update lands on both `products` and `retailer_catalogue` in lockstep;
+   orphan `retailer_catalogue` rows still pointing at legacy paths are also
+   cleared. Response returns per-bucket counts.
+
+4. **Rewrote `GET /api/products/check-images`**
+   Reports only what's meaningful now: `cloud_storage`, `legacy_upload_url`
+   (leftovers to migrate), `base64_images` (leftovers to migrate), `no_image`.
+   Removed the local-disk `local_working` / `local_broken` classification
+   since the disk mount is gone.
+
+5. **Removed deprecated migration endpoints:**
+   - `POST /api/products/migrate-images` (was base64 → local disk)
+   - `POST /api/products/fix-image-urls` (was `/uploads/` → `/api/uploads/`)
+
+6. **Product-list & catalogue payloads stay lightweight:**
+   - `GET /api/products` already excludes `image_url` on `include_images=false`
+     and, after migration, returns only URL strings (no inline base64) — 130
+     items now ≤ ~50 KB.
+   - `GET /api/retailer-catalogue` defaults to `include_images=false` (drops
+     `image_url` server-side); `include_images=true` returns URL strings only.
+   - Frontend continues to lazy-fetch actual thumbnail bytes via
+     `GET /api/products/images?ids=…` (per-viewport batch).
+
+**Preview migration run:**
+```
+Pre:   { cloud: 0,  legacy: 19, base64: 68, no_image: 43 }
+Run →  { migrated_base64: 68, migrated_local: 0, cleared_missing_local: 19,
+         already_cloud: 0, failed: 0, orphan_catalogue_cleared: 0 }
+Post:  { cloud: 68, legacy: 0,  base64: 0,  no_image: 62 }
+```
+All 68 previously-base64 products now serve from
+`/api/storage/products/<uuid>.webp`. The 19 broken legacy pointers (mostly
+flower products where the physical files were gone from this pod) are cleared
+— user will re-upload; new uploads go straight to the Object Store.
+
+**Live verification (Preview):**
+- Legacy path: `GET /api/uploads/products/037b4e959…webp` → **HTTP 404** ✔
+- Fresh upload: `POST /api/products/upload-image` (400×400 PNG) →
+  returns `/api/storage/products/032ecdcf34534052b25bdfe7e147e03b.webp` ✔
+- Confirmed **no** local disk write for the fresh upload
+  (`/app/uploads/products/032ecdcf…` does not exist) ✔
+- Fetch of a migrated cloud image (`/api/storage/products/f38796c93…webp`)
+  → HTTP 200, 24900 bytes, valid WebP magic (`RIFF…WEBP`) ✔
+- `GET /api/products/images?ids=…` for 10 catalogue items → 10/10 cloud URLs ✔
+- Retailer catalogue lightweight payload: 64 KB default (no image data),
+  69 KB with `include_images=true` (URL strings only, zero base64) ✔
+
+**Files Modified:**
+- `/app/backend/server.py` — removed `/api/uploads` mount + mkdir.
+- `/app/backend/routes/products_packaging.py` — rewrote migration,
+  check-images, serve, delete endpoints; dropped legacy ones.
+
+**Testing:**
+- `pytest tests/test_retailer_indent_delete_permissions.py tests/test_forecasting_v2.py` → **21/21 pass**.
+- Manual curl round-trip: legacy 404, upload, fetch — all green.
+
+**⚠️ REDEPLOY REQUIRED** — After deploy, run
+`POST /api/products/migrate-to-cloud` on **Production** (as admin) to move
+prod's base64 + local-file images into the Object Store the same way. Also
+re-upload the flower product images via Admin → Products.
+
+---
+
+
+### September 3, 2026 (Update 5) - Retailer 11:30 PM IST Cutoff + Staff-Delete Guard on Retailer Indents ✅
+
+**User request (two rules for retailer-generated orders):**
+1. Retailer should not be able to place an order after **11:30 PM IST**. Show a
+   dialog "Time limit is over for tomorrow's order. Place it for {day-after-
+   tomorrow-date}?" with Yes/No CTAs. Yes → submit for day-after-tomorrow; No
+   → return to cart.
+2. **Staff cannot delete retailer-generated indents.** Only Admin can.
+
+**Rule 1 — 11:30 PM IST cutoff (frontend guard):**
+- `submitCartAsIndent()` in `retailer/Dashboard.js` now computes the current
+  IST time via `Intl.DateTimeFormat('en-GB', {timeZone: 'Asia/Kolkata', ...})`.
+  If minutes-since-midnight ≥ 23·60+30 = 1410 AND the retailer is placing a
+  fresh (non-override) order in retailer mode (`!fieldTeamMode`), the submit
+  is paused and the "Order Cutoff Reached" dialog opens.
+- Dialog shows the day-after-tomorrow IST date (`getISTDateWithOffset(2)`)
+  formatted with weekday/month via `toLocaleDateString('en-IN', …)`, e.g.
+  "Saturday, 5 Sept 2026". Tri-lingual (EN/HI/MR).
+- **Yes** → calls `submitCartAsIndent(dayAfterTomorrowDateStr)`, which uses
+  the passed date as `indent_date` and skips the cutoff check.
+- **No** → simply closes the dialog; the cart remains intact.
+- Also fixed a latent UTC-vs-IST calendar-day skew in the previous default
+  `indent_date` computation by switching to `getISTDateWithOffset(1)`.
+- **Bug fix**: `onClick={submitCartAsIndent}` was passing a synthetic React
+  MouseEvent as first arg, making the previous `overrideIndentDate` param
+  truthy and silently bypassing the cutoff. Added a type guard
+  `typeof overrideIndentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(…)`.
+- Field-team and admin-created orders are unaffected (guarded by
+  `!fieldTeamMode`).
+
+**Rule 2 — Only admin can delete retailer-generated indents:**
+- **Backend (`retailer_portal.py`)**: `DELETE /api/retailer-indents/{id}` now
+  rejects the caller with HTTP 403 "Only admin can delete retailer-generated
+  indents. Please contact your admin." when the indent has
+  `created_by_retailer: true` (or `created_by_role: 'retailer'`) and the
+  caller's role is `staff` or `field_team`. Admins and the owning retailer
+  are unaffected.
+- **Admin frontend (`RetailerOrders.js`)**: The delete button in the indents
+  table is only rendered when either the indent is not retailer-generated OR
+  the current user is admin. Added `data-testid="delete-indent-{id}"` for
+  test coverage.
+
+**Files Modified:**
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+  * Added `showTimeCutoffDialog`, `dayAfterTomorrowDateStr` state.
+  * Rewrote `submitCartAsIndent` to (a) type-guard the override arg,
+    (b) run the 11:30 PM IST cutoff check, and (c) use `getISTDateWithOffset(1)`
+    for the default indent date.
+  * Added the "Order Cutoff Reached" dialog next to the cart modal.
+- `/app/frontend/src/pages/admin/RetailerOrders.js`
+  * Wrapped the delete button with a `getCurrentUserRole()` guard for
+    retailer-generated indents.
+- `/app/backend/routes/retailer_portal.py`
+  * Added the 403 check in `delete_retailer_indent`.
+- `/app/backend/tests/test_retailer_indent_delete_permissions.py` (NEW)
+  * 3 regression tests: staff→403, admin→200, retailer-owner→200. All pass.
+
+**Verified live (Preview):**
+- Retailer Tamanna Mart at frozen IST 23:45 Sept 3 → clicked Place Order →
+  dialog "Time limit is over for tomorrow's order. Place it for Saturday,
+  5 Sept 2026?" appeared → Yes → POST `/api/retailer-indents` with
+  `indent_date=2026-09-05` → order created → redirected to Orders tab.
+- Staff (Vanita) view on `/admin/retailer-orders → Indents`: 426 retailer-
+  generated rows, **0 delete buttons rendered**; 173 delete buttons still
+  render for auto/FT/other indents.
+- Admin view: **426 retailer-generated rows, 426 delete buttons** (full
+  parity).
+- Backend regression: 3/3 pytest tests pass.
+
+**⚠️ REDEPLOY REQUIRED**
+
+---
+
+
 ### September 3, 2026 (Update 4) - Admin "Suggested Order" Button in Create Indent + Bold Margin Callout ✅
 
 **User request:**

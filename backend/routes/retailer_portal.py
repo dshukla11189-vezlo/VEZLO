@@ -601,6 +601,17 @@ async def delete_retailer_indent(indent_id: str, current_user: dict = Depends(ge
     if current_user["role"] == "retailer" and existing["retailer_id"] != current_user["user_id"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     
+    # Retailer-generated indents can only be deleted by admin (staff/field_team blocked)
+    is_retailer_generated = (
+        existing.get("created_by_retailer") is True
+        or existing.get("created_by_role") == "retailer"
+    )
+    if is_retailer_generated and current_user["role"] in ("staff", "field_team"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only admin can delete retailer-generated indents. Please contact your admin."
+        )
+    
     # Check if there are any dispatches for this indent
     dispatches = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(100)
     if len(dispatches) > 0:

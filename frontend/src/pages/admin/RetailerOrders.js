@@ -8008,12 +8008,14 @@ export default function RetailerOrders() {
           * { margin: 0; padding: 0; box-sizing: border-box; }
           body { font-family: Arial, sans-serif; padding: 20px; max-width: 850px; margin: 0 auto; background: white; font-size: 12px; }
           
-          .tax-invoice-title { text-align: center; font-size: 14px; font-weight: bold; margin-bottom: 5px; }
+          .tax-invoice-title { text-align: right; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; }
           .company-name { text-align: center; font-size: 22px; font-weight: bold; color: #1a1a2e; margin-bottom: 15px; }
-          .brand-block { text-align: center; margin-bottom: 12px; }
-          .brand-block img { height: 60px; width: auto; display: block; margin: 0 auto 4px; }
-          .brand-block .brand-name { font-size: 24px; font-weight: bold; color: #14532D; letter-spacing: 2px; }
-          .brand-block .brand-tag { font-size: 9px; color: #6b7280; letter-spacing: 3px; margin-top: 2px; }
+          .brand-block { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; }
+          .brand-block .brand-left { display: flex; align-items: center; gap: 12px; }
+          .brand-block img { height: 54px; width: auto; display: block; }
+          .brand-block .brand-text { display: flex; flex-direction: column; line-height: 1.1; text-align: left; }
+          .brand-block .brand-name { font-size: 24px; font-weight: 700; color: #14532D; letter-spacing: 2px; }
+          .brand-block .brand-tag { font-size: 9px; color: #6b7280; letter-spacing: 2.5px; margin-top: 2px; }
           
           .header-section { border: 1px solid #000; margin-bottom: 15px; }
           .header-row { display: flex; border-bottom: 1px solid #000; }
@@ -8048,11 +8050,15 @@ export default function RetailerOrders() {
       </head>
       <body>
         <div class="brand-block">
-          <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
-          <div class="brand-name">VEZLO</div>
-          <div class="brand-tag">FRESH PACKS. DAILY.</div>
+          <div class="brand-left">
+            <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
+            <div class="brand-text">
+              <span class="brand-name">VEZLO</span>
+              <span class="brand-tag">FRESH PACKS. DAILY.</span>
+            </div>
+          </div>
+          <div class="tax-invoice-title">Tax Invoice</div>
         </div>
-        <div class="tax-invoice-title">Tax Invoice</div>
         
         <div class="header-section">
           <div class="header-row">

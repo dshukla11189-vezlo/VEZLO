@@ -2066,10 +2066,13 @@ export default function RetailerDashboard({
         <style>
           * { margin: 0; padding: 0; box-sizing: border-box; }
           body { font-family: Arial, sans-serif; padding: 20px; max-width: 850px; margin: 0 auto; font-size: 12px; }
-          .header { text-align: center; margin-bottom: 20px; }
-          .header .logo-img { height: 70px; width: auto; display: block; margin: 0 auto 6px; }
-          .header .brand { color: #14532D; margin: 0; font-size: 26px; font-weight: 700; letter-spacing: 2px; }
-          .header .tagline { color: #6b7280; font-size: 10px; letter-spacing: 3px; margin-top: 2px; }
+          .header { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; }
+          .header .brand-left { display: flex; align-items: center; gap: 12px; }
+          .header .logo-img { height: 54px; width: auto; display: block; }
+          .header .brand-text { display: flex; flex-direction: column; line-height: 1.1; }
+          .header .brand { color: #14532D; font-size: 24px; font-weight: 700; letter-spacing: 2px; }
+          .header .tagline { color: #6b7280; font-size: 9px; letter-spacing: 2.5px; margin-top: 2px; }
+          .header .doc-title { font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; }
           .info-row { display: flex; justify-content: space-between; margin-bottom: 20px; }
           .info-box { padding: 10px; border: 1px solid #ddd; border-radius: 5px; flex: 1; margin: 0 5px; }
           table { width: 100%; border-collapse: collapse; margin: 15px 0; }
@@ -2088,10 +2091,14 @@ export default function RetailerDashboard({
       </head>
       <body>
         <div class="header">
-          <img class="logo-img" src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
-          <div class="brand">VEZLO</div>
-          <div class="tagline">FRESH PACKS. DAILY.</div>
-          <p style="margin-top: 8px; font-weight: 600; letter-spacing: 1px;">TAX INVOICE</p>
+          <div class="brand-left">
+            <img class="logo-img" src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
+            <div class="brand-text">
+              <span class="brand">VEZLO</span>
+              <span class="tagline">FRESH PACKS. DAILY.</span>
+            </div>
+          </div>
+          <div class="doc-title">TAX INVOICE</div>
         </div>
         <div class="info-row">
           <div class="info-box">

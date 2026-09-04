@@ -1,6 +1,37 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 13) - Invoice PDF Header Layout Compaction ✅
+
+**User request:** Put the logo on the left, shift VEZLO name + tagline up next
+to it so the header stops "unnecessarily dragging the page down".
+
+**Fix** (`retailer/Dashboard.js` ~lines 2069-2098,
+`admin/RetailerOrders.js` ~lines 8011-8020, 8047-8055):
+- Converted the stacked centered header (logo -> VEZLO -> tagline -> TAX
+  INVOICE) into a single-row banner using `display: flex; justify-content:
+  space-between`.
+- Left column: logo (54px) + "VEZLO" heading + tagline stacked to the right
+  of the logo (line-height 1.1, compact).
+- Right column: "TAX INVOICE" label as a single 13px letter-spaced heading.
+- Added a thin `border-bottom: 1px solid #e5e7eb; padding-bottom: 10px` so
+  the banner reads as one clean strip.
+- Total header height went from ~200px to ~70px, freeing the top of every
+  invoice page.
+
+**Verification (Preview):** Rendered PDF of BAG-INV-30AUG2026-001 as a data
+URL and screenshotted - logo sits inline with brand text on the left, "TAX
+INVOICE" on the right, invoice metadata starts immediately below.
+
+**Files Modified:**
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+- `/app/frontend/src/pages/admin/RetailerOrders.js`
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production when ready.
+
+---
+
+
 ### September 4, 2026 (Update 12) - Retailer Portal: Outer Invoice List Cleanup + VEZLO Branding on Invoice PDFs ✅
 
 **User request (screenshots + text):**

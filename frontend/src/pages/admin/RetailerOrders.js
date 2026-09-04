@@ -362,6 +362,13 @@ export default function RetailerOrders() {
   const [indentSuggestionLoading, setIndentSuggestionLoading] = useState(false);
   const [indentSuggestionMeta, setIndentSuggestionMeta] = useState(null);
   
+  // AI-suggested qty cache used across the Indents tab (expanded rows +
+  // Create/Edit modal). Keyed by `${retailer_id}_${indent_date}`; each value
+  // is a lookup of `${product_id}_${variant_id||''}` -> suggested quantity.
+  // A tombstone empty {} is stored on failure so we don't retry forever.
+  const [indentSuggestionsMap, setIndentSuggestionsMap] = useState({});
+  const suggestionsInFlightRef = useRef(new Set());
+  
   // Dispatches state
   const [dispatches, setDispatches] = useState([]);
   const [filteredDispatches, setFilteredDispatches] = useState([]);
@@ -9344,8 +9351,84 @@ export default function RetailerOrders() {
     return invoice.net_payable || 0;
   };
 
-  const toggleIndentExpand = (id) => {
+  const toggleIndentExpand = (indentOrId) => {
+    // Accept either the full indent object (preferred) or a bare id, since the
+    // header row historically called this with `indent.id`. When we have the
+    // full record, warm the AI-suggestion cache on expand so the "Sug." + "Diff"
+    // columns render as soon as the row opens.
+    const id = typeof indentOrId === 'string' ? indentOrId : indentOrId?.id;
+    const wasOpen = !!expandedIndents[id];
     setExpandedIndents(prev => ({ ...prev, [id]: !prev[id] }));
+    if (!wasOpen && typeof indentOrId === 'object' && indentOrId) {
+      ensureIndentSuggestions(indentOrId);
+    }
+  };
+
+  // Build the cache key that pairs a retailer with the indent's date.
+  const getSuggestionsKey = (retailerId, indentDate) => {
+    if (!retailerId || !indentDate) return null;
+    return `${retailerId}_${String(indentDate).slice(0, 10)}`;
+  };
+
+  // Fetch AI suggestions for (retailer_id, indent_date) once and cache them.
+  // Also warms the Create/Edit modal indirectly - both surfaces read from the
+  // same map.
+  const ensureIndentSuggestions = useCallback(async (indent) => {
+    const key = getSuggestionsKey(indent?.retailer_id, indent?.indent_date);
+    if (!key) return;
+    if (suggestionsInFlightRef.current.has(key)) return;
+    // Read cache via ref-mirroring functional update: if already cached, bail.
+    let alreadyCached = false;
+    setIndentSuggestionsMap(prev => {
+      if (prev[key] !== undefined) alreadyCached = true;
+      return prev;
+    });
+    if (alreadyCached) return;
+    suggestionsInFlightRef.current.add(key);
+    try {
+      const dateOnly = String(indent.indent_date).slice(0, 10);
+      const res = await api.get(`/api/order-suggestions/${indent.retailer_id}`, {
+        params: { target_date: dateOnly, buffer_pct: 0 },
+      });
+      const items = res.data?.items || [];
+      const lookup = {};
+      for (const it of items) {
+        const qty = Number(it.quantity) || 0;
+        if (qty <= 0) continue;
+        const pid = it.product_id || '';
+        const vid = it.variant_id || '';
+        const preciseKey = `${pid}_${vid}`;
+        lookup[preciseKey] = (lookup[preciseKey] || 0) + qty;
+        // Product-only fallback so indent lines missing variant_id still resolve.
+        const productOnlyKey = `${pid}_`;
+        if (lookup[productOnlyKey] === undefined) {
+          lookup[productOnlyKey] = qty;
+        } else {
+          lookup[productOnlyKey] += qty;
+        }
+      }
+      setIndentSuggestionsMap(prev => ({ ...prev, [key]: lookup }));
+    } catch (err) {
+      // Store an empty tombstone so we don't refetch on every expand toggle.
+      setIndentSuggestionsMap(prev => ({ ...prev, [key]: {} }));
+    } finally {
+      suggestionsInFlightRef.current.delete(key);
+    }
+  }, []);
+
+  // Resolve the suggested quantity for a single indent item, or undefined if
+  // no suggestion is loaded / matched.
+  const getSuggestedQtyForItem = (retailerId, indentDate, item) => {
+    const key = getSuggestionsKey(retailerId, indentDate);
+    const map = key ? indentSuggestionsMap[key] : null;
+    if (!map) return undefined;
+    const pid = item?.product_id || '';
+    const vid = item?.variant_id || '';
+    const preciseKey = `${pid}_${vid}`;
+    if (map[preciseKey] !== undefined) return map[preciseKey];
+    // Variant fallback: match by product_id only.
+    const productOnlyKey = `${pid}_`;
+    return map[productOnlyKey];
   };
 
   const toggleInvoiceExpand = (id) => {
@@ -9363,6 +9446,18 @@ export default function RetailerOrders() {
     { id: 'rejections', label: 'Rejections', icon: AlertTriangle, count: rejections.length },
     { id: 'closingInventory', label: 'Closing Inventory', icon: ClipboardList, count: null }
   ];
+
+  // Warm the suggestions cache while the Create/Edit Indent modal is open so
+  // the per-row "Sug" marker shows up automatically, including when the user
+  // switches retailers or picks a different indent date.
+  useEffect(() => {
+    if (!showIndentModal) return;
+    if (!indentForm.retailer_id || !indentForm.indent_date) return;
+    ensureIndentSuggestions({
+      retailer_id: indentForm.retailer_id,
+      indent_date: indentForm.indent_date,
+    });
+  }, [showIndentModal, indentForm.retailer_id, indentForm.indent_date, ensureIndentSuggestions]);
 
   // Calculate totals for selected dispatches (for invoice modal)
   const selectedDispatchTotal = uninvoicedDispatches
@@ -11872,7 +11967,7 @@ export default function RetailerOrders() {
                       <tr><td colSpan={8} className="p-8 text-center text-gray-400">{(indentDateFrom || indentDateTo) ? `No indents for selected date range` : 'No indents found'}</td></tr>
                     ) : filteredIndents.map((indent, indentIdx) => (
                       <React.Fragment key={indent.id}>
-                        <tr className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => toggleIndentExpand(indent.id)}>
+                        <tr className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => toggleIndentExpand(indent)}>
                           <td className="p-3 text-center text-gray-500">{indentIdx + 1}</td>
                           <td className="p-3 text-center">
                             {expandedIndents[indent.id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -12069,6 +12164,34 @@ export default function RetailerOrders() {
                                     groupedItems[category]['all'].push(item);
                                   }
                                 });
+
+                                // Small helpers to render the "Suggested Qty" and "Diff" columns
+                                // and to sum diffs at category / type / grand-total level.
+                                // diff = qty - suggested (only counted when a suggestion exists).
+                                const diffForItem = (it) => {
+                                  const sug = getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, it);
+                                  if (sug === undefined) return null;
+                                  return (Number(it.quantity) || 0) - (Number(sug) || 0);
+                                };
+                                const sumDiffs = (items) => items.reduce((acc, it) => {
+                                  const d = diffForItem(it);
+                                  return d === null ? acc : acc + d;
+                                }, 0);
+                                const anyDiff = (items) => items.some(it => diffForItem(it) !== null);
+                                // Positive diffs = ordered exceeds suggestion → red (over-ordering).
+                                // Zero / negative diffs = within suggestion → green.
+                                const diffBadgeCls = (total) =>
+                                  total > 0 ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700';
+                                const renderDiffBadge = (items, prefix = 'Diff') => {
+                                  if (!anyDiff(items)) return null;
+                                  const total = sumDiffs(items);
+                                  const sign = total > 0 ? '+' : '';
+                                  return (
+                                    <span className={`text-xs px-1.5 py-0.5 rounded font-semibold ${diffBadgeCls(total)}`}>
+                                      {prefix}: {sign}{total}
+                                    </span>
+                                  );
+                                };
                                 
                                 const sortedCategories = Object.keys(groupedItems).sort((a, b) => {
                                   const indexA = categoryOrder.indexOf(a);
@@ -12115,6 +12238,7 @@ export default function RetailerOrders() {
                                         
                                         const totalVegItems = types.reduce((sum, t) => sum + groupedItems[category][t].length, 0);
                                         const totalVegQty = types.reduce((sum, t) => sum + groupedItems[category][t].reduce((s, item) => s + (item.quantity || 0), 0), 0);
+                                        const allVegItems = types.reduce((acc, t) => acc.concat(groupedItems[category][t]), []);
                                         
                                         return (
                                           <div key={category} className="border rounded-lg overflow-hidden" style={{width: 'fit-content', minWidth: '420px'}}>
@@ -12127,6 +12251,7 @@ export default function RetailerOrders() {
                                                 <span className="font-semibold">{category}</span>
                                                 <span className="text-xs bg-white/20 px-1.5 py-0.5 rounded">{totalVegItems} items</span>
                                                 <span className="text-xs bg-white/30 px-1.5 py-0.5 rounded font-bold">Qty: {totalVegQty}</span>
+                                                {renderDiffBadge(allVegItems)}
                                               </div>
                                             </div>
                                             {isExpanded && types.map(type => {
@@ -12146,16 +12271,19 @@ export default function RetailerOrders() {
                                                       <span>{type}</span>
                                                       <span className="text-xs bg-black/10 px-1.5 py-0.5 rounded">{items.length}</span>
                                                       <span className="text-xs bg-black/20 px-1.5 py-0.5 rounded">Qty: {typeTotal}</span>
+                                                      {renderDiffBadge(items)}
                                                     </div>
                                                   </div>
                                                   {isTypeExpanded && (
-                                                    <table className="text-xs" style={{width: 'auto', minWidth: '500px'}}>
+                                                    <table className="text-xs" style={{width: 'auto', minWidth: '620px'}}>
                                                       <thead className="bg-gray-100">
                                                         <tr>
                                                           <th className="px-2 py-1 text-center" style={{width: '30px'}}>#</th>
                                                           <th className="px-2 py-1 text-left" style={{minWidth: '180px'}}>Product</th>
                                                           <th className="px-2 py-1 text-left" style={{width: '80px'}}>Variant</th>
                                                           <th className="px-2 py-1 text-center" style={{width: '45px'}}>Qty</th>
+                                                          <th className="px-2 py-1 text-center" style={{width: '60px'}}>Sug.</th>
+                                                          <th className="px-2 py-1 text-center" style={{width: '60px'}}>Diff</th>
                                                           {showDispatchColumns && (
                                                             <>
                                                               <th className="px-2 py-1 text-center" style={{width: '40px'}}>Sup</th>
@@ -12172,12 +12300,28 @@ export default function RetailerOrders() {
                                                           const dispatched = dispatchedQtys[key] || 0;
                                                           const remaining = (item.quantity || 0) - dispatched;
                                                           const itemDispatchDates = dispatchDates[key] || [];
+                                                          const sug = getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, item);
+                                                          const diff = sug === undefined ? null : (item.quantity || 0) - sug;
                                                           return (
                                                             <tr key={idx} className={`border-b ${remaining > 0 && showDispatchColumns ? 'bg-amber-50' : ''}`}>
                                                               <td className="px-2 py-1 text-center text-gray-400">{globalIdx}</td>
                                                               <td className="px-2 py-1">{getProductNameInLang(item, indentLanguage)}</td>
                                                               <td className="px-2 py-1 text-left text-xs text-gray-600">{getIndentVariantDisplay(item)}</td>
                                                               <td className="px-2 py-1 text-center font-medium">{item.quantity}</td>
+                                                              <td className="px-2 py-1 text-center text-gray-700">{sug !== undefined ? sug : <span className="text-gray-300">-</span>}</td>
+                                                              <td className="px-2 py-1 text-center">
+                                                                {diff === null ? (
+                                                                  <span className="text-gray-300">-</span>
+                                                                ) : diff > 0 ? (
+                                                                  <span className="inline-flex items-center gap-0.5 text-red-600 font-semibold" title={`Ordered ${diff} more than suggested`}>
+                                                                    +{diff}<X size={12} strokeWidth={3} />
+                                                                  </span>
+                                                                ) : (
+                                                                  <span className="inline-flex items-center gap-0.5 text-green-700 font-semibold" title={diff === 0 ? 'Matches suggestion' : `Under-ordered by ${-diff}`}>
+                                                                    {diff}<Check size={12} strokeWidth={3} />
+                                                                  </span>
+                                                                )}
+                                                              </td>
                                                               {showDispatchColumns && (
                                                                 <>
                                                                   <td className="px-2 py-1 text-center text-green-700">{dispatched}</td>
@@ -12217,16 +12361,19 @@ export default function RetailerOrders() {
                                                 <span className="font-semibold">{category}</span>
                                                 <span className="text-xs bg-white/20 px-1.5 py-0.5 rounded">{items.length}</span>
                                                 <span className="text-xs bg-white/30 px-1.5 py-0.5 rounded font-bold">Qty: {catTotal}</span>
+                                                {renderDiffBadge(items)}
                                               </div>
                                             </div>
                                             {isExpanded && (
-                                              <table className="text-xs" style={{width: 'auto', minWidth: '500px'}}>
+                                              <table className="text-xs" style={{width: 'auto', minWidth: '620px'}}>
                                                 <thead className="bg-gray-100">
                                                   <tr>
                                                     <th className="px-2 py-1 text-center" style={{width: '30px'}}>#</th>
                                                     <th className="px-2 py-1 text-left" style={{minWidth: '180px'}}>Product</th>
                                                     <th className="px-2 py-1 text-left" style={{width: '80px'}}>Variant</th>
                                                     <th className="px-2 py-1 text-center" style={{width: '45px'}}>Qty</th>
+                                                    <th className="px-2 py-1 text-center" style={{width: '60px'}}>Sug.</th>
+                                                    <th className="px-2 py-1 text-center" style={{width: '60px'}}>Diff</th>
                                                     {showDispatchColumns && (
                                                       <>
                                                         <th className="px-2 py-1 text-center" style={{width: '40px'}}>Sup</th>
@@ -12248,12 +12395,28 @@ export default function RetailerOrders() {
                                                       : (dispatchedQtys[productKey] || 0);
                                                     const remaining = (item.quantity || 0) - dispatched;
                                                     const itemDispatchDates = dispatchDates[preciseKey] || dispatchDates[productKey] || [];
+                                                    const sug = getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, item);
+                                                    const diff = sug === undefined ? null : (item.quantity || 0) - sug;
                                                     return (
                                                       <tr key={idx} className={`border-b ${remaining > 0 && showDispatchColumns ? 'bg-amber-50' : ''}`}>
                                                         <td className="px-2 py-1 text-center text-gray-400">{globalIdx}</td>
                                                         <td className="px-2 py-1">{getProductNameInLang(item, indentLanguage)}</td>
                                                         <td className="px-2 py-1 text-left text-xs text-gray-600">{getIndentVariantDisplay(item)}</td>
                                                         <td className="px-2 py-1 text-center font-medium">{item.quantity}</td>
+                                                        <td className="px-2 py-1 text-center text-gray-700">{sug !== undefined ? sug : <span className="text-gray-300">-</span>}</td>
+                                                        <td className="px-2 py-1 text-center">
+                                                          {diff === null ? (
+                                                            <span className="text-gray-300">-</span>
+                                                          ) : diff > 0 ? (
+                                                            <span className="inline-flex items-center gap-0.5 text-red-600 font-semibold" title={`Ordered ${diff} more than suggested`}>
+                                                              +{diff}<X size={12} strokeWidth={3} />
+                                                            </span>
+                                                          ) : (
+                                                            <span className="inline-flex items-center gap-0.5 text-green-700 font-semibold" title={diff === 0 ? 'Matches suggestion' : `Under-ordered by ${-diff}`}>
+                                                              {diff}<Check size={12} strokeWidth={3} />
+                                                            </span>
+                                                          )}
+                                                        </td>
                                                         {showDispatchColumns && (
                                                           <>
                                                             <td className="px-2 py-1 text-center text-green-700">{dispatched}</td>
@@ -12279,10 +12442,35 @@ export default function RetailerOrders() {
                                     })}
                                     
                                     {/* Grand Total */}
-                                    <div className="bg-gray-800 text-white p-2 rounded font-semibold text-sm flex items-center gap-4">
+                                    <div className="bg-gray-800 text-white p-2 rounded font-semibold text-sm flex items-center gap-4 flex-wrap">
                                       <span>TOTAL:</span>
                                       <span>{indent.items?.length} items</span>
                                       <span>Qty: {indent.items?.reduce((sum, item) => sum + (item.quantity || 0), 0)}</span>
+                                      {(() => {
+                                        // Suggested total + Diff total for the whole indent.
+                                        const items = indent.items || [];
+                                        const sugTotal = items.reduce((acc, it) => {
+                                          const s = getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, it);
+                                          return s === undefined ? acc : acc + s;
+                                        }, 0);
+                                        const diffTotal = items.reduce((acc, it) => {
+                                          const s = getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, it);
+                                          if (s === undefined) return acc;
+                                          return acc + ((it.quantity || 0) - s);
+                                        }, 0);
+                                        const hasSug = items.some(it =>
+                                          getSuggestedQtyForItem(indent.retailer_id, indent.indent_date, it) !== undefined
+                                        );
+                                        if (!hasSug) return null;
+                                        const sign = diffTotal > 0 ? '+' : '';
+                                        const cls = diffTotal > 0 ? 'text-red-300' : 'text-green-300';
+                                        return (
+                                          <>
+                                            <span className="text-blue-200">Sug: {sugTotal}</span>
+                                            <span className={cls}>Diff: {sign}{diffTotal}</span>
+                                          </>
+                                        );
+                                      })()}
                                       {showDispatchColumns && (
                                         <>
                                           <span className="text-green-300">Supplied: {indent.items?.reduce((sum, item) => {
@@ -18093,15 +18281,45 @@ export default function RetailerOrders() {
                             </div>
                           );})()}
                         </div>
-                        <Input
-                          type="number"
-                          min="1"
-                          value={item.quantity || ''}
-                          onChange={(e) => updateIndentItem(index, 'quantity', e.target.value === '' ? '' : parseFloat(e.target.value) || '')}
-                          placeholder="Qty"
-                          className="w-20 h-9"
-                          required
-                        />
+                        <div className="w-24 flex flex-col items-stretch">
+                          <Input
+                            type="number"
+                            min="1"
+                            value={item.quantity || ''}
+                            onChange={(e) => updateIndentItem(index, 'quantity', e.target.value === '' ? '' : parseFloat(e.target.value) || '')}
+                            placeholder="Qty"
+                            className="w-20 h-9"
+                            required
+                          />
+                          {(() => {
+                            // Show a small AI-suggested-qty hint under the qty input to
+                            // guide the staff toward the forecasted number. Only visible
+                            // once a product is picked and a suggestion is known.
+                            if (!item.product_id) return null;
+                            const sug = getSuggestedQtyForItem(
+                              indentForm.retailer_id,
+                              indentForm.indent_date,
+                              item
+                            );
+                            if (sug === undefined) return null;
+                            const qtyNum = Number(item.quantity) || 0;
+                            const diff = qtyNum - sug;
+                            const cls = !item.quantity
+                              ? 'text-blue-600'
+                              : diff > 0
+                              ? 'text-red-600'
+                              : 'text-green-700';
+                            return (
+                              <span
+                                className={`text-[10px] mt-0.5 leading-none ${cls} cursor-pointer select-none`}
+                                title="Tap to fill in the AI-suggested quantity"
+                                onClick={() => updateIndentItem(index, 'quantity', sug)}
+                              >
+                                Sug: {sug}
+                              </span>
+                            );
+                          })()}
+                        </div>
                         {indentForm.items.length > 1 && (
                           <Button type="button" size="sm" variant="ghost" onClick={() => removeIndentItem(index)}>
                             <X size={14} className="text-red-600" />

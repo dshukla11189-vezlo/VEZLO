@@ -1,6 +1,85 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 3) - Demand Forecast Integrated Into Retailer Orders (Expanded Rows + Edit Modal) ✅
+
+**User request:**
+> integrate this demand forecast number in the system at these places:
+> 1. When the indent is present on the staff/admin portal, expand it to see the
+>    list of items, then next to qty column, add 2 columns of "Suggested Qty"
+>    and the Diff.
+> 2. Diff = Qty - Suggested Qty. If ≤ 0 → green tick; if > 0 → red cross.
+> 3. Category headers (Vegetables → Leafy etc.) also show the sum of Diff.
+>    Positive → red; negative → green.
+> 4. Edit indent modal: next to each product's qty column show a small
+>    marker of the suggested qty. Applies to newly-added items too.
+
+**What changed** (all in `RetailerOrders.js`):
+
+1. **Central suggestion cache.** New state `indentSuggestionsMap` keyed by
+   `${retailer_id}_${indent_date}` → `{ product_id_variant_id: qty }`. In-flight
+   requests tracked via a `useRef` to prevent duplicate fetches when a user
+   toggles a row open/closed rapidly. Empty tombstones stored on failure so
+   the UI never hammers a failing endpoint.
+
+2. **`ensureIndentSuggestions(indent)`** — fetches
+   `GET /api/order-suggestions/{retailer_id}?target_date=YYYY-MM-DD&buffer_pct=0`
+   once per (retailer, date) pair. Result is flattened into a lookup that
+   supports both precise `${pid}_${vid}` and product-only `${pid}_` matches
+   (so indent lines missing variant_id still resolve).
+
+3. **`toggleIndentExpand(indent)`** now accepts the full indent object and
+   warms the cache when opening a row. All call-sites still work (backward-
+   compatible: it also accepts a bare id).
+
+4. **Expanded row rendering** — added "Sug." and "Diff" columns to both
+   table variants (Vegetables sub-type tables AND the non-Vegetables `all`
+   tables). Per-row Diff:
+   - `diff <= 0` → green Check icon (`lucide-react Check`, strokeWidth 3)
+   - `diff > 0` → red X icon
+   - No AI suggestion → grey dash
+   Every row carries a native `title` tooltip explaining under/over/matched.
+
+5. **Category & sub-category headers** — new `renderDiffBadge(items)`
+   utility. Category (Vegetables/Fruits/Exotic/…) and sub-type (Hard/
+   Semi-hard/Leafy) headers each display a `Diff: ±N` pill, coloured
+   `bg-red-100 text-red-700` when positive (over-ordered) and
+   `bg-green-100 text-green-700` when zero or negative.
+
+6. **Grand Total** — now includes `Sug: N` and `Diff: ±N` alongside the
+   existing Items / Qty / Supplied / Pending counters (hidden when no
+   suggestions exist for the retailer + date).
+
+7. **Create / Edit Indent modal** — under each qty input a tiny 10 px
+   `Sug: N` marker appears when the currently-selected product has an AI
+   suggestion. Colour: blue while the qty is empty, red when the entered
+   qty overshoots, green when it matches or undershoots. **Tap-to-fill:**
+   clicking the marker copies the suggested qty into the input, so staff
+   can accept the AI number in one click. Works on freshly-added items
+   as soon as the user picks a product.
+   Auto-load: a `useEffect` fires `ensureIndentSuggestions` whenever the
+   modal opens or the retailer / date changes, so the marker is ready
+   without the user having to press the "Suggested Order" button.
+
+**Verification (Preview, admin@freshflow.com):**
+- Expanded a `pending` indent → DOM readout confirmed:
+  - Category header rendered `Diff: +4` (red-100 pill).
+  - Sub-type header rendered `Diff: 0` (green-100 pill).
+  - Grand total bar: `TOTAL: 5 items | Qty: 14 | Sug: 6 | Diff: +4 | …`.
+- Opened the Edit Indent modal for the same indent → captured five
+  qty rows, three had `Sug: N` markers (Baby Corn=2, Button Mushroom=2,
+  Mixed Sprouts=2). Over-ordered rows rendered red, matched rows rendered
+  green, products with no forecast rendered no marker (as designed).
+- No console errors; existing dispatch/edit flows untouched.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/RetailerOrders.js` — cache + fetch + helpers
+  around lines 367-9430, expanded-view columns 12100-12480, modal qty
+  input 18290-18330.
+
+---
+
+
 ### September 4, 2026 (Update 2) - Retailer Orders Page: Faster First Paint + Server-Side Pagination + Scoped Refresh ✅
 
 **User request:**

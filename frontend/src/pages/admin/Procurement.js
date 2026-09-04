@@ -4838,20 +4838,25 @@ export default function Procurement() {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Payment Modal */}
-      {showEditPaymentModal && editingProcurementPayment && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-xl w-full max-w-md">
-            <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="text-lg font-semibold flex items-center gap-2">
-                <Edit2 size={20} className="text-blue-600" />
-                Edit Payment
-              </h3>
-              <button onClick={() => { setShowEditPaymentModal(false); setEditingProcurementPayment(null); }} className="p-1 hover:bg-gray-100 rounded">
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleSubmitEditPayment} className="p-4 space-y-4">
+      {/* Edit Payment Modal - uses shadcn Dialog so it portals & stacks above the parent Record Payment modal */}
+      <Dialog
+        open={showEditPaymentModal && !!editingProcurementPayment}
+        onOpenChange={(open) => {
+          if (!open) {
+            setShowEditPaymentModal(false);
+            setEditingProcurementPayment(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto" data-testid="edit-procurement-payment-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Edit2 size={20} className="text-blue-600" />
+              Edit Payment
+            </DialogTitle>
+          </DialogHeader>
+          {editingProcurementPayment && (
+            <form onSubmit={handleSubmitEditPayment} className="space-y-4">
               {/* Original Payment Info */}
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm">
                 <p className="text-blue-800 font-medium mb-1">Editing Payment</p>
@@ -4967,9 +4972,9 @@ export default function Procurement() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Bulk Payment Dialog */}
       <Dialog open={openBulkPayment} onOpenChange={setOpenBulkPayment}>

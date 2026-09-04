@@ -1,6 +1,49 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 10) - Procurement Edit-Payment Modal Stacking Bug Fixed ✅
+
+**User bug report (via screen recording):**
+> When I try to edit a payment done to any farmer, the editor pop-up comes
+> BEHIND the main pop-up and the user doesn't understand how to proceed.
+
+**Root cause.** In `Procurement.js` the parent "Record Payment to Farmer" modal
+uses shadcn's `<Dialog>` (Radix, portalled to `document.body`). The nested
+"Edit Payment" modal was a raw `<div className="fixed inset-0 z-50 …">`
+mounted inside the React tree. Both had `z-index: 50`, but the Radix portal
+always lands *after* the React root inside `body`'s DOM order - so the parent
+Dialog's overlay visually covered the Edit modal, making it unreachable.
+
+**Fix** (`frontend/src/pages/admin/Procurement.js`, lines ~4841-4977):
+- Converted the custom Edit-Payment `<div>` overlay into a proper shadcn
+  `<Dialog><DialogContent>…</DialogContent></Dialog>`.
+- Nested Radix Dialogs stack correctly because each new dialog opens a fresh
+  portal appended AFTER the previous one in `body`. No z-index hack required.
+- `onOpenChange` wired to reset both `showEditPaymentModal` and
+  `editingProcurementPayment` when the user closes via X / Cancel / Escape /
+  overlay-click - guaranteeing the state stays in sync with UI regardless of
+  how the modal is dismissed.
+- `data-testid="edit-procurement-payment-modal"` added for automated tests.
+
+**Verification (Preview, admin@freshflow.com):**
+- Applied date filter 25 Aug → 4 Sept, opened first paid purchase's
+  "View/Edit Payments" → parent modal visible.
+- Clicked the pencil icon next to "₹1000.00 On 03 Sept 2026" → Edit Payment
+  modal renders **on top**, centered at bbox (736,187, 448×706), dark overlay
+  clearly behind it.
+- Payment Amount input accepted "100" cleanly - modal is fully interactive.
+- All fields (Payment Date, Mode, Paid By, Ref, Remarks, Cancel / Update)
+  visible and reachable.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/Procurement.js` - custom overlay replaced
+  with shadcn Dialog.
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production when ready.
+
+---
+
+
 ### September 4, 2026 (Update 9) - Retailer Orders "Payments" Summary Card Trimming Bug Fixed ✅
 
 **User bug report:**

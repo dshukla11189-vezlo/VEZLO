@@ -1142,6 +1142,7 @@ export default function RetailerOrders() {
         dateFrom: indentDateFrom,
         dateTo: indentDateTo,
         fullReload: loadIndents,
+        sortKey: 'indent_date',
       },
       dispatches: {
         url: '/api/retailer-dispatches',
@@ -1149,6 +1150,7 @@ export default function RetailerOrders() {
         dateFrom: dispatchDateFrom,
         dateTo: dispatchDateTo,
         fullReload: loadDispatches,
+        sortKey: 'dispatch_date',
       },
       invoices: {
         url: '/api/retailer-invoices',
@@ -1156,6 +1158,7 @@ export default function RetailerOrders() {
         dateFrom: invoiceDateFrom,
         dateTo: invoiceDateTo,
         fullReload: loadInvoices,
+        sortKey: 'invoice_date',
       },
       creditNotes: {
         url: '/api/retailer-credit-notes',
@@ -1163,6 +1166,7 @@ export default function RetailerOrders() {
         dateFrom: creditNoteDateFrom,
         dateTo: creditNoteDateTo,
         fullReload: loadCreditNotes,
+        sortKey: 'created_at',
       },
     };
     const cfg = config[kind];
@@ -1180,10 +1184,21 @@ export default function RetailerOrders() {
       const response = await api.get(`${cfg.url}?${params.toString()}`);
       const freshRows = response.data || [];
       // Splice: keep every row for OTHER retailers, drop stale rows for this
-      // retailer, then append the fresh rows in place.
+      // retailer, then merge in the fresh rows. Re-sort by the same key the
+      // server uses (date DESC) so the freshly-refreshed rows land in their
+      // natural chronological position instead of being bunched at the top.
       cfg.setter(prev => {
         const kept = (prev || []).filter(row => row.retailer_id !== retailerId);
-        return [...freshRows, ...kept];
+        const merged = [...kept, ...freshRows];
+        merged.sort((a, b) => {
+          const av = a?.[cfg.sortKey] || '';
+          const bv = b?.[cfg.sortKey] || '';
+          // Descending: newer first, matches server's .sort(sortKey, -1)
+          if (bv > av) return 1;
+          if (bv < av) return -1;
+          return 0;
+        });
+        return merged;
       });
     } catch (error) {
       console.error(`Failed to refresh ${kind} for retailer ${retailerId}:`, error);

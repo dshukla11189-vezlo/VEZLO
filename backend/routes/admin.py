@@ -663,3 +663,215 @@ async def fix_retailer_id_collisions(
         import traceback
         print(f"Error in fix-retailer-id-collisions: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# =============================================================================
+# Actual Cashflow (bank-hit based, not obligation based)
+# =============================================================================
+@router.get("/cashflow/actual")
+async def get_actual_cashflow(
+    from_date: str,
+    to_date: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Real cash-based cashflow: sums of amounts that actually moved through the
+    bank account within [from_date, to_date] inclusive.
+
+    Inflows are dated by the payment_date on the payment record, not the
+    invoice_date - so an invoice from last month that got settled today lands
+    in today's inflow bucket.
+
+    Outflows are dated the same way. Reimbursements to employees are the
+    ONLY outflow booked for expenses that an employee paid out-of-pocket -
+    the underlying procurement / variable-expense record itself is skipped
+    to avoid double-counting (money hasn't left the company bank yet).
+
+    Response shape is stable across the Dashboard's cashflow box and the
+    Cashflow page's cash-basis row.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can view cashflow")
+
+    # Normalise dates. We store payment_date as either a "YYYY-MM-DD" string
+    # or a full ISO timestamp - handle both by comparing on the first 10 chars.
+    def _in_range(d: str, lo: str, hi: str) -> bool:
+        if not d:
+            return False
+        try:
+            return lo <= str(d)[:10] <= hi
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------
+    # INFLOWS
+    # ------------------------------------------------------------------
+    retail_inflow_total = 0.0
+    retail_inflow_count = 0
+    async for rp in db.retailer_payments.find(
+        {},
+        {"_id": 0, "payment_date": 1, "amount": 1, "total_settled": 1, "retailer_name": 1, "invoice_number": 1},
+    ):
+        if not _in_range(rp.get("payment_date"), from_date, to_date):
+            continue
+        # `total_settled` covers credit adjustments + cash; fall back to `amount`
+        # when it's missing on older rows.
+        amt = float(rp.get("total_settled") or rp.get("amount") or 0)
+        retail_inflow_total += amt
+        retail_inflow_count += 1
+
+    # QC (Ninjacart / Amazon) payments — the collection exists on paper but no
+    # payment records get written yet. Reserved for future so the schema stays
+    # stable.
+    qc_inflow_total = 0.0
+    qc_inflow_count = 0
+
+    inflows_total = retail_inflow_total + qc_inflow_total
+    inflows_count = retail_inflow_count + qc_inflow_count
+
+    # ------------------------------------------------------------------
+    # OUTFLOWS
+    # ------------------------------------------------------------------
+    # 1) Procurement paid directly by the company (money leaves bank on payment_date)
+    proc_company_total = 0.0
+    proc_company_count = 0
+    async for pp in db.procurement_payments.find(
+        {},
+        {"_id": 0, "payment_date": 1, "amount": 1, "paid_by_type": 1, "settlement_status": 1, "vendor_name": 1},
+    ):
+        if (pp.get("paid_by_type") or "").lower() != "company":
+            continue
+        if not _in_range(pp.get("payment_date"), from_date, to_date):
+            continue
+        proc_company_total += float(pp.get("amount") or 0)
+        proc_company_count += 1
+
+    # 2) Variable expenses paid by the company
+    var_exp_total = 0.0
+    var_exp_count = 0
+    async for ve in db.variable_expenses.find(
+        {},
+        {"_id": 0, "payment_date": 1, "amount": 1, "paid_by_type": 1, "payment_status": 1, "settlement_status": 1, "settlement_date": 1, "category": 1},
+    ):
+        pbt = (ve.get("paid_by_type") or "").lower()
+        pstatus = (ve.get("payment_status") or "").lower()
+        # Treat missing paid_by_type as "company" (legacy rows) to stay
+        # consistent with the obligation view.
+        if pbt and pbt != "company":
+            continue
+        if pstatus != "paid":
+            continue
+        if not _in_range(ve.get("payment_date"), from_date, to_date):
+            continue
+        var_exp_total += float(ve.get("amount") or 0)
+        var_exp_count += 1
+
+    # 3) Fixed expenses paid by the company
+    fix_exp_total = 0.0
+    fix_exp_count = 0
+    async for fe in db.fixed_expenses.find(
+        {},
+        {"_id": 0, "payment_date": 1, "amount": 1, "paid_by_type": 1, "status": 1, "settlement_status": 1, "settlement_date": 1, "category": 1},
+    ):
+        pbt = (fe.get("paid_by_type") or "").lower()
+        st = (fe.get("status") or "").lower()
+        if pbt and pbt != "company":
+            continue
+        if st != "paid":
+            continue
+        if not _in_range(fe.get("payment_date"), from_date, to_date):
+            continue
+        fix_exp_total += float(fe.get("amount") or 0)
+        fix_exp_count += 1
+
+    # 4) Labour payments
+    labour_total = 0.0
+    labour_count = 0
+    async for lp in db.labour_payments.find(
+        {},
+        {"_id": 0, "payment_date": 1, "amount": 1, "labour_name": 1},
+    ):
+        if not _in_range(lp.get("payment_date"), from_date, to_date):
+            continue
+        labour_total += float(lp.get("amount") or 0)
+        labour_count += 1
+
+    # 5) Reimbursements to employees (employee paid vendor, company later
+    #    reimbursed - THAT reimbursement is when money leaves the bank).
+    reimb_total = 0.0
+    reimb_count = 0
+    reimb_var = 0.0
+    reimb_fix = 0.0
+    reimb_proc = 0.0
+
+    async for ve in db.variable_expenses.find(
+        {"paid_by_type": "employee"},
+        {"_id": 0, "settlement_date": 1, "settlement_status": 1, "amount": 1, "paid_by": 1},
+    ):
+        if (ve.get("settlement_status") or "").lower() != "settled":
+            continue
+        if not _in_range(ve.get("settlement_date"), from_date, to_date):
+            continue
+        amt = float(ve.get("amount") or 0)
+        reimb_var += amt
+        reimb_total += amt
+        reimb_count += 1
+
+    async for fe in db.fixed_expenses.find(
+        {"paid_by_type": "employee"},
+        {"_id": 0, "settlement_date": 1, "settlement_status": 1, "amount": 1, "paid_by": 1},
+    ):
+        if (fe.get("settlement_status") or "").lower() != "settled":
+            continue
+        if not _in_range(fe.get("settlement_date"), from_date, to_date):
+            continue
+        amt = float(fe.get("amount") or 0)
+        reimb_fix += amt
+        reimb_total += amt
+        reimb_count += 1
+
+    # Procurement reimbursements: procurement_payments doesn't (currently)
+    # carry a settlement_date, so we fall back to updated_at whenever the row
+    # is marked as settled by an employee.
+    async for pp in db.procurement_payments.find(
+        {"paid_by_type": "employee"},
+        {"_id": 0, "settlement_status": 1, "amount": 1, "settlement_date": 1, "updated_at": 1},
+    ):
+        if (pp.get("settlement_status") or "").lower() != "settled":
+            continue
+        d = pp.get("settlement_date") or pp.get("updated_at")
+        if not _in_range(d, from_date, to_date):
+            continue
+        amt = float(pp.get("amount") or 0)
+        reimb_proc += amt
+        reimb_total += amt
+        reimb_count += 1
+
+    outflows_total = proc_company_total + var_exp_total + fix_exp_total + labour_total + reimb_total
+    outflows_count = proc_company_count + var_exp_count + fix_exp_count + labour_count + reimb_count
+
+    return {
+        "from_date": from_date,
+        "to_date": to_date,
+        "inflows": {
+            "total": round(inflows_total, 2),
+            "retail_payments": round(retail_inflow_total, 2),
+            "qc_payments": round(qc_inflow_total, 2),
+            "count": inflows_count,
+        },
+        "outflows": {
+            "total": round(outflows_total, 2),
+            "procurement": round(proc_company_total, 2),
+            "variable_expenses": round(var_exp_total, 2),
+            "fixed_expenses": round(fix_exp_total, 2),
+            "labour": round(labour_total, 2),
+            "reimbursements": round(reimb_total, 2),
+            "reimbursement_breakdown": {
+                "variable_expenses": round(reimb_var, 2),
+                "fixed_expenses": round(reimb_fix, 2),
+                "procurement": round(reimb_proc, 2),
+            },
+            "count": outflows_count,
+        },
+        "net": round(inflows_total - outflows_total, 2),
+    }

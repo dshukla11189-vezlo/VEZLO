@@ -1,6 +1,110 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 5) - Cashflow Re-model (Bank-Hit Based) + Dashboard Cashflow Box ✅
+
+**User request:**
+> 1. Add a Cashflow box next to Cash Burn on the Dashboard header, sized the
+>    same. It shows Net Cashflow for the currently-selected P&L range.
+> 2. Give the Cashflow box three extra quick-filter buttons - Yesterday,
+>    Last 7 Days, Last 30 Days. Default = Yesterday. When the user picks the
+>    P&L range below, both P&L and Cashflow update; when they hit a preset,
+>    only the Cashflow box updates.
+> 3. Redefine Cashflow logic: actual money that hit the bank account.
+>    Inflows dated by payment_date on the payment record (not invoice_date).
+>    Outflows dated by payment_date across procurement, variable expenses,
+>    fixed expenses, labour, and reimbursements to employees. Reimbursement
+>    counts only when it is actually paid out (money leaving the bank), never
+>    the underlying employee-paid expense.
+> 4. Fix the Cashflow tab and subtabs to reflect this logic. Keep
+>    Payables/Receivables (obligation) view alongside so we still see net
+>    obligation vs. surplus.
+
+**What changed:**
+
+1. **New backend endpoint `GET /api/cashflow/actual`** (`backend/routes/admin.py`)
+   - Query params: `from_date`, `to_date` (both required, YYYY-MM-DD).
+   - Inflows:
+     - `retailer_payments` where `payment_date` in range → sum of
+       `total_settled` (falls back to `amount` on legacy rows).
+     - QC (Ninjacart / Amazon) payment record placeholder returns 0 for
+       now - the collection isn't populated yet, kept in the response
+       schema for future.
+   - Outflows (dated by when the money actually left the bank):
+     - Procurement: `procurement_payments` with `paid_by_type=="company"`.
+     - Variable expenses: `variable_expenses` with (missing or `company`)
+       `paid_by_type` and `payment_status=="paid"`.
+     - Fixed expenses: `fixed_expenses` with (missing or `company`)
+       `paid_by_type` and `status=="paid"`.
+     - Labour: `labour_payments`.
+     - Reimbursements to employees (money leaving the bank to settle
+       employee out-of-pocket spend):
+       - `variable_expenses` with `paid_by_type=="employee"` +
+         `settlement_status=="settled"` + `settlement_date` in range.
+       - `fixed_expenses` mirror of the same.
+       - `procurement_payments` with `paid_by_type=="employee"` +
+         `settlement_status=="settled"` (uses `settlement_date`, falling
+         back to `updated_at` since procurement_payments has no
+         settlement_date column yet).
+   - Response bundles per-bucket totals + counts + breakdown of
+     reimbursements so the Cashflow page can render them line-by-line.
+   - Restricted to admin / staff.
+
+2. **Dashboard header box** (`Dashboard.js`)
+   - New state: `cashflowPreset` ('yesterday' | 'last7' | 'last30' | 'custom'),
+     `cashflowData`, `cashflowLoading`, `cashflowRange` (memoised).
+   - `useEffect` fires `/api/cashflow/actual` whenever the derived range
+     changes, so preset clicks and P&L range changes both refetch.
+   - The two date inputs on the P&L filter now also do
+     `setCashflowPreset('custom')` on change, so the Cashflow box mirrors
+     the P&L range automatically.
+   - `companyStatusComponent` gained a second box (same size, blue for
+     positive/surplus, orange for negative/deficit) with three 10px preset
+     buttons above it. `data-testid`s:
+     `dashboard-cashflow-box`, `dashboard-cashflow-preset-group`,
+     `dashboard-cashflow-preset-yesterday|last7|last30`.
+
+3. **Cashflow page** (`Cashflow.js`)
+   - Added state `actualCashflow` + `actualCashflowLoading` that fetches
+     `/api/cashflow/actual` on any `fromDate` / `toDate` change.
+   - Rendered a **second row** of three cards RIGHT BELOW the existing
+     Payables / Receivables / Net-Cashflow cards (obligation view kept
+     intact per user's request):
+     - **Cash Inflow** (emerald): total + Retail vs QC breakdown.
+     - **Cash Outflow** (rose): total + Procurement / Variable / Fixed /
+       Labour / Reimbursements breakdown.
+     - **Net Cashflow (Actual)** (blue for surplus, orange for deficit):
+       Inflow - Outflow, bank-hit basis.
+   - `data-testid`s: `actual-inflow-card`, `actual-outflow-card`,
+     `actual-net-cashflow-card`.
+
+**Verification (Preview, admin@freshflow.com):**
+
+Backend curl:
+- Yesterday (2026-09-03): inflows ₹0, outflows ₹3,499 (variable_expenses),
+  net -₹3,499.
+- Last 7 Days: inflows ₹62,483 (59 retailer_payments), outflows ₹654,409
+  (₹639,500 procurement + ₹14,909 var exp), net -₹591,925.65.
+
+UI:
+- Dashboard header: `-₹3,499 💰 Cashflow · Yesterday` renders next to the
+  Cash Burn box. Clicking "Last 7 Days" updates to `-₹591,925.65 💰 Cashflow
+  · Last 7 Days` - matches backend exactly.
+- Cashflow page for This Month: Payables/Receivables/Net-Cashflow (₹60.8K
+  / ₹90.3K / ₹29.5K surplus) preserved AS-IS on top; new row underneath
+  shows Cash Inflow ₹15.6K / Cash Outflow ₹80.9K / Net Cashflow (Actual)
+  -₹65.3K deficit with the per-bucket breakdown visible on each card.
+
+**Files Modified:**
+- `/app/backend/routes/admin.py` - new `/api/cashflow/actual` endpoint.
+- `/app/frontend/src/pages/admin/Dashboard.js` - preset state + fetch +
+  header box.
+- `/app/frontend/src/pages/admin/Cashflow.js` - actual-cashflow state +
+  fetch + second row of cards.
+
+---
+
+
 ### September 4, 2026 (Update 4) - Historical-Average Fallback For Suggested Qty ✅
 
 **User request:**

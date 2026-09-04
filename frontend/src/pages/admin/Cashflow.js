@@ -78,6 +78,34 @@ export default function Cashflow() {
   // Active tab
   const [activeTab, setActiveTab] = useState('overview');
 
+  // ------------------------------------------------------------------
+  // Actual (bank-hit based) cashflow. Sits BELOW the obligation-based
+  // Payables / Receivables cards so the user can see both the "what we
+  // owe / are owed" view AND the "what actually moved through the bank"
+  // view side by side. Sourced from GET /api/cashflow/actual so every
+  // downstream tab number ties out.
+  // ------------------------------------------------------------------
+  const [actualCashflow, setActualCashflow] = useState(null);
+  const [actualCashflowLoading, setActualCashflowLoading] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchActual() {
+      setActualCashflowLoading(true);
+      try {
+        const r = await api.get('/api/cashflow/actual', {
+          params: { from_date: fromDate, to_date: toDate },
+        });
+        if (!cancelled) setActualCashflow(r.data);
+      } catch (err) {
+        if (!cancelled) setActualCashflow(null);
+      } finally {
+        if (!cancelled) setActualCashflowLoading(false);
+      }
+    }
+    fetchActual();
+    return () => { cancelled = true; };
+  }, [fromDate, toDate]);
+
   const loadCashflowData = useCallback(async () => {
     setLoading(true);
     try {
@@ -891,6 +919,88 @@ export default function Cashflow() {
               Receivables - Payables
             </div>
           </div>
+        </div>
+
+        {/* -------------------------------------------------------------- */}
+        {/* ACTUAL Cashflow (bank-hit based) - three cards mirroring the   */}
+        {/* obligation view above so admin can compare "what we owe vs.    */}
+        {/* what actually moved through the bank" over the same date range.*/}
+        {/* -------------------------------------------------------------- */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Inflow */}
+          <div className="bg-gradient-to-br from-emerald-50 to-emerald-100 border border-emerald-200 rounded-xl p-5" data-testid="actual-inflow-card">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-emerald-500 rounded-lg">
+                  <TrendingUp size={20} className="text-white" />
+                </div>
+                <span className="font-medium text-emerald-900">Cash Inflow</span>
+              </div>
+              <span className="text-xs px-2 py-1 rounded-full text-emerald-700 bg-emerald-200">Actual</span>
+            </div>
+            <div className="text-3xl font-bold mb-2 text-emerald-700">
+              {actualCashflowLoading ? '…' : formatCurrency(actualCashflow?.inflows?.total || 0)}
+            </div>
+            <div className="text-sm text-emerald-800 space-y-0.5">
+              <div className="flex justify-between"><span>Retail Payments</span><span>{formatCurrency(actualCashflow?.inflows?.retail_payments || 0)}</span></div>
+              <div className="flex justify-between"><span>QC (Ninjacart)</span><span>{formatCurrency(actualCashflow?.inflows?.qc_payments || 0)}</span></div>
+            </div>
+          </div>
+
+          {/* Outflow */}
+          <div className="bg-gradient-to-br from-rose-50 to-rose-100 border border-rose-200 rounded-xl p-5" data-testid="actual-outflow-card">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-rose-500 rounded-lg">
+                  <TrendingDown size={20} className="text-white" />
+                </div>
+                <span className="font-medium text-rose-900">Cash Outflow</span>
+              </div>
+              <span className="text-xs px-2 py-1 rounded-full text-rose-700 bg-rose-200">Actual</span>
+            </div>
+            <div className="text-3xl font-bold mb-2 text-rose-700">
+              {actualCashflowLoading ? '…' : formatCurrency(actualCashflow?.outflows?.total || 0)}
+            </div>
+            <div className="text-sm text-rose-800 space-y-0.5">
+              <div className="flex justify-between"><span>Procurement</span><span>{formatCurrency(actualCashflow?.outflows?.procurement || 0)}</span></div>
+              <div className="flex justify-between"><span>Variable Exp.</span><span>{formatCurrency(actualCashflow?.outflows?.variable_expenses || 0)}</span></div>
+              <div className="flex justify-between"><span>Fixed Exp.</span><span>{formatCurrency(actualCashflow?.outflows?.fixed_expenses || 0)}</span></div>
+              <div className="flex justify-between"><span>Labour</span><span>{formatCurrency(actualCashflow?.outflows?.labour || 0)}</span></div>
+              <div className="flex justify-between"><span>Reimbursements</span><span>{formatCurrency(actualCashflow?.outflows?.reimbursements || 0)}</span></div>
+            </div>
+          </div>
+
+          {/* Net Cashflow (Actual) */}
+          {(() => {
+            const net = actualCashflow?.net || 0;
+            const pos = net >= 0;
+            const boxCls = pos ? 'from-blue-50 to-blue-100 border-blue-200' : 'from-orange-50 to-orange-100 border-orange-200';
+            const iconBg = pos ? 'bg-blue-500' : 'bg-orange-500';
+            const textCls = pos ? 'text-blue-900' : 'text-orange-900';
+            const numCls = pos ? 'text-blue-700' : 'text-orange-700';
+            const pillCls = pos ? 'text-blue-700 bg-blue-200' : 'text-orange-700 bg-orange-200';
+            return (
+              <div className={`bg-gradient-to-br ${boxCls} border rounded-xl p-5`} data-testid="actual-net-cashflow-card">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2">
+                    <div className={`p-2 ${iconBg} rounded-lg`}>
+                      <Wallet size={20} className="text-white" />
+                    </div>
+                    <span className={`font-medium ${textCls}`}>Net Cashflow (Actual)</span>
+                  </div>
+                  <span className={`text-xs px-2 py-1 rounded-full ${pillCls}`}>
+                    {pos ? 'Surplus' : 'Deficit'}
+                  </span>
+                </div>
+                <div className={`text-3xl font-bold mb-2 ${numCls}`}>
+                  {actualCashflowLoading ? '…' : `${net < 0 ? '-' : ''}${formatCurrency(Math.abs(net))}`}
+                </div>
+                <div className={`text-sm ${numCls}`}>
+                  Inflow - Outflow (bank-hit)
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Tabs */}

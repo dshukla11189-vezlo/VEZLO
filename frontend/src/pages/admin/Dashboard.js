@@ -97,6 +97,58 @@ export default function AdminDashboard() {
   const [cogsExportToDate, setCogsExportToDate] = useState('');
   const [cogsExporting, setCogsExporting] = useState(false);
   
+  // ------------------------------------------------------------------
+  // Header Cashflow box (next to Cash Burn).
+  // Uses the /api/cashflow/actual endpoint - bank-hit based inflows and
+  // outflows, NOT the accrual-based P&L number.
+  // Own date range: quick presets Yesterday / Last 7 / Last 30 days.
+  // When the user changes the main P&L date range below, this box mirrors
+  // it (cashflowPreset switches to 'custom').
+  // ------------------------------------------------------------------
+  const getISODate = (d) => d.toISOString().split('T')[0];
+  const [cashflowPreset, setCashflowPreset] = useState('yesterday'); // 'yesterday' | 'last7' | 'last30' | 'custom'
+  const [cashflowData, setCashflowData] = useState(null);
+  const [cashflowLoading, setCashflowLoading] = useState(false);
+  const cashflowRange = useMemo(() => {
+    const today = new Date();
+    const y = new Date(today);
+    y.setDate(today.getDate() - 1);
+    if (cashflowPreset === 'yesterday') {
+      return { from: getISODate(y), to: getISODate(y), label: 'Yesterday' };
+    }
+    if (cashflowPreset === 'last7') {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 6);
+      return { from: getISODate(start), to: getISODate(today), label: 'Last 7 Days' };
+    }
+    if (cashflowPreset === 'last30') {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 29);
+      return { from: getISODate(start), to: getISODate(today), label: 'Last 30 Days' };
+    }
+    // 'custom' - mirror the P&L filter dates below.
+    return { from: dateFrom, to: dateTo, label: 'Selected Range' };
+  }, [cashflowPreset, dateFrom, dateTo]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchCashflow() {
+      setCashflowLoading(true);
+      try {
+        const res = await api.get('/api/cashflow/actual', {
+          params: { from_date: cashflowRange.from, to_date: cashflowRange.to },
+        });
+        if (!cancelled) setCashflowData(res.data);
+      } catch (err) {
+        if (!cancelled) setCashflowData(null);
+      } finally {
+        if (!cancelled) setCashflowLoading(false);
+      }
+    }
+    fetchCashflow();
+    return () => { cancelled = true; };
+  }, [cashflowRange.from, cashflowRange.to]);
+  
   // Persist filters to localStorage
   useEffect(() => {
     localStorage.setItem('dashboard_dateFrom', dateFrom);
@@ -1535,7 +1587,7 @@ export default function AdminDashboard() {
 
   // Company Status Component for Layout header
   const companyStatusComponent = pnlData ? (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 flex-wrap">
       <div className="px-4 py-2 bg-gray-100 border border-gray-300 rounded-lg">
         <span className="text-sm font-bold text-gray-700 uppercase tracking-wide">Company Status</span>
       </div>
@@ -1557,6 +1609,67 @@ export default function AdminDashboard() {
           </span>
         </div>
       </div>
+      {/* Cashflow box - actual bank-hit based */}
+      <div className="flex flex-col items-center gap-1">
+        <div className="flex gap-1" data-testid="dashboard-cashflow-preset-group">
+          {[
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: 'last7', label: 'Last 7 Days' },
+            { id: 'last30', label: 'Last 30 Days' },
+          ].map(p => (
+            <button
+              key={p.id}
+              onClick={() => setCashflowPreset(p.id)}
+              data-testid={`dashboard-cashflow-preset-${p.id}`}
+              className={`text-[10px] leading-none px-2 py-1 rounded border transition-colors ${
+                cashflowPreset === p.id
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-gray-600 border-gray-300 hover:border-blue-400'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div
+          data-testid="dashboard-cashflow-box"
+          className={`px-5 py-2 rounded-lg border-2 min-w-[180px] ${
+            !cashflowData
+              ? 'bg-gray-50 border-gray-300'
+              : (cashflowData.net || 0) >= 0
+                ? 'bg-blue-50 border-blue-500'
+                : 'bg-orange-50 border-orange-500'
+          }`}
+          title={cashflowData
+            ? `In: ₹${(cashflowData.inflows?.total || 0).toLocaleString()}  Out: ₹${(cashflowData.outflows?.total || 0).toLocaleString()}  (${cashflowRange.from} → ${cashflowRange.to})`
+            : ''}
+        >
+          <div className="flex flex-col items-center">
+            <span className={`text-xl font-bold ${
+              !cashflowData
+                ? 'text-gray-400'
+                : (cashflowData.net || 0) >= 0
+                  ? 'text-blue-700'
+                  : 'text-orange-700'
+            }`}>
+              {cashflowLoading
+                ? '…'
+                : cashflowData
+                  ? `${(cashflowData.net || 0) < 0 ? '-' : '+'}₹${Math.abs(cashflowData.net || 0).toLocaleString()}`
+                  : '-'}
+            </span>
+            <span className={`text-xs font-medium ${
+              !cashflowData
+                ? 'text-gray-400'
+                : (cashflowData.net || 0) >= 0
+                  ? 'text-blue-600'
+                  : 'text-orange-600'
+            }`}>
+              💰 Cashflow · {cashflowRange.label}
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   ) : null;
 
@@ -1575,14 +1688,14 @@ export default function AdminDashboard() {
             <Input
               type="date"
               value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
+              onChange={(e) => { setDateFrom(e.target.value); setCashflowPreset('custom'); }}
               className="w-36 h-8 text-sm"
             />
             <span className="text-gray-400">to</span>
             <Input
               type="date"
               value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
+              onChange={(e) => { setDateTo(e.target.value); setCashflowPreset('custom'); }}
               className="w-36 h-8 text-sm"
             />
             <Button variant="outline" size="sm" onClick={loadPnlData}>

@@ -328,19 +328,22 @@ export default function RetailerOrders() {
   
   // Date filters - default to today (IST timezone)
   const today = getISTDate();
+  const threeDaysAgo = getISTDateWithOffset(-2); // last 3 days including today
   const [indentDateFilter, setIndentDateFilter] = useState(today);
   const [dispatchDateFilter, setDispatchDateFilter] = useState(today);
   
   // Indent tab filter state (From/To dates + searchable retailer dropdown)
-  const [indentDateFrom, setIndentDateFrom] = useState('');
-  const [indentDateTo, setIndentDateTo] = useState('');
+  // Default: last 3 days including today - keeps initial payload tight.
+  const [indentDateFrom, setIndentDateFrom] = useState(threeDaysAgo);
+  const [indentDateTo, setIndentDateTo] = useState(today);
   const [indentRetailerFilter, setIndentRetailerFilter] = useState('');
   const [indentRetailerSearch, setIndentRetailerSearch] = useState('');
   const [showIndentRetailerDropdown, setShowIndentRetailerDropdown] = useState(false);
   
   // Dispatch tab filter state (From/To dates + searchable retailer dropdown)
-  const [dispatchDateFrom, setDispatchDateFrom] = useState('');
-  const [dispatchDateTo, setDispatchDateTo] = useState('');
+  // Default: last 3 days including today.
+  const [dispatchDateFrom, setDispatchDateFrom] = useState(threeDaysAgo);
+  const [dispatchDateTo, setDispatchDateTo] = useState(today);
   const [dispatchRetailerFilter, setDispatchRetailerFilter] = useState('');
   const [dispatchRetailerSearch, setDispatchRetailerSearch] = useState('');
   const [showDispatchRetailerDropdown, setShowDispatchRetailerDropdown] = useState(false);
@@ -462,15 +465,17 @@ export default function RetailerOrders() {
   const [editCreditNoteForm, setEditCreditNoteForm] = useState({ amount: '', remarks: '' });
   
   // Invoice tab filter state
-  const [invoiceDateFrom, setInvoiceDateFrom] = useState('');
-  const [invoiceDateTo, setInvoiceDateTo] = useState('');
+  // Default: last 3 days including today - keeps initial payload tight.
+  const [invoiceDateFrom, setInvoiceDateFrom] = useState(threeDaysAgo);
+  const [invoiceDateTo, setInvoiceDateTo] = useState(today);
   const [invoiceRetailerFilter, setInvoiceRetailerFilter] = useState('');
   const [invoiceRetailerSearch, setInvoiceRetailerSearch] = useState('');
   const [showInvoiceRetailerDropdown, setShowInvoiceRetailerDropdown] = useState(false);
   
   // Credit Note tab filter state
-  const [creditNoteDateFrom, setCreditNoteDateFrom] = useState('');
-  const [creditNoteDateTo, setCreditNoteDateTo] = useState('');
+  // Default: last 3 days including today.
+  const [creditNoteDateFrom, setCreditNoteDateFrom] = useState(threeDaysAgo);
+  const [creditNoteDateTo, setCreditNoteDateTo] = useState(today);
   const [creditNoteRetailerFilter, setCreditNoteRetailerFilter] = useState('');
   const [creditNoteRetailerSearch, setCreditNoteRetailerSearch] = useState('');
   const [showCreditNoteRetailerDropdown, setShowCreditNoteRetailerDropdown] = useState(false);
@@ -944,7 +949,9 @@ export default function RetailerOrders() {
       if (retailerId) params.append('retailer_id', retailerId);
       if (indentDateFrom) params.append('start_date', indentDateFrom);
       if (indentDateTo) params.append('end_date', indentDateTo);
-      params.append('limit', '50000');
+      // 1000-row page ceiling. The date range (default: last 3 days) does the
+      // real narrowing; if a user picks a wider range they can page from here.
+      params.append('page_size', '1000');
       const response = await api.get(`/api/retailer-indents?${params.toString()}`);
       setIndents(response.data);
     } catch (error) {
@@ -960,7 +967,7 @@ export default function RetailerOrders() {
       if (retailerId) params.append('retailer_id', retailerId);
       if (dispatchDateFrom) params.append('start_date', dispatchDateFrom);
       if (dispatchDateTo) params.append('end_date', dispatchDateTo);
-      params.append('limit', '50000');
+      params.append('page_size', '1000');
       const response = await api.get(`/api/retailer-dispatches?${params.toString()}`);
       setDispatches(response.data);
     } catch (error) {
@@ -976,7 +983,7 @@ export default function RetailerOrders() {
       if (retailerId) params.append('retailer_id', retailerId);
       if (invoiceDateFrom) params.append('start_date', invoiceDateFrom);
       if (invoiceDateTo) params.append('end_date', invoiceDateTo);
-      params.append('limit', '50000');
+      params.append('page_size', '1000');
       const response = await api.get(`/api/retailer-invoices?${params.toString()}`);
       setInvoices(response.data);
     } catch (error) {
@@ -1112,13 +1119,83 @@ export default function RetailerOrders() {
       if (creditNoteFilter.status) params.append('status', creditNoteFilter.status);
       if (creditNoteDateFrom) params.append('start_date', creditNoteDateFrom);
       if (creditNoteDateTo) params.append('end_date', creditNoteDateTo);
-      params.append('limit', '50000');
+      params.append('page_size', '1000');
       const response = await api.get(`/api/retailer-credit-notes?${params.toString()}`);
       setCreditNotes(response.data || []);
     } catch (error) {
       console.error('Failed to load credit notes:', error);
     }
   }, [selectedRetailer, creditNoteRetailerFilter, creditNoteFilter.status, creditNoteDateFrom, creditNoteDateTo]);
+
+  // Scoped refresh: after create/update/delete for a single retailer, re-fetch
+  // ONLY that retailer's rows for the given collection instead of dragging the
+  // whole visible dataset back over the wire. The current date range still
+  // applies so the fresh rows fit the user's filter.
+  //
+  // kind: 'indents' | 'dispatches' | 'invoices' | 'creditNotes'
+  // If retailerId is falsy, falls back to a full reload for that kind.
+  const refreshRetailerRows = useCallback(async (retailerId, kind) => {
+    const config = {
+      indents: {
+        url: '/api/retailer-indents',
+        setter: setIndents,
+        dateFrom: indentDateFrom,
+        dateTo: indentDateTo,
+        fullReload: loadIndents,
+      },
+      dispatches: {
+        url: '/api/retailer-dispatches',
+        setter: setDispatches,
+        dateFrom: dispatchDateFrom,
+        dateTo: dispatchDateTo,
+        fullReload: loadDispatches,
+      },
+      invoices: {
+        url: '/api/retailer-invoices',
+        setter: setInvoices,
+        dateFrom: invoiceDateFrom,
+        dateTo: invoiceDateTo,
+        fullReload: loadInvoices,
+      },
+      creditNotes: {
+        url: '/api/retailer-credit-notes',
+        setter: setCreditNotes,
+        dateFrom: creditNoteDateFrom,
+        dateTo: creditNoteDateTo,
+        fullReload: loadCreditNotes,
+      },
+    };
+    const cfg = config[kind];
+    if (!cfg) return;
+    if (!retailerId) {
+      await cfg.fullReload();
+      return;
+    }
+    try {
+      const params = new URLSearchParams();
+      params.append('retailer_id', retailerId);
+      if (cfg.dateFrom) params.append('start_date', cfg.dateFrom);
+      if (cfg.dateTo) params.append('end_date', cfg.dateTo);
+      params.append('page_size', '1000');
+      const response = await api.get(`${cfg.url}?${params.toString()}`);
+      const freshRows = response.data || [];
+      // Splice: keep every row for OTHER retailers, drop stale rows for this
+      // retailer, then append the fresh rows in place.
+      cfg.setter(prev => {
+        const kept = (prev || []).filter(row => row.retailer_id !== retailerId);
+        return [...freshRows, ...kept];
+      });
+    } catch (error) {
+      console.error(`Failed to refresh ${kind} for retailer ${retailerId}:`, error);
+      // Fall back to a full reload so the UI never diverges from the server.
+      await cfg.fullReload();
+    }
+  }, [
+    indentDateFrom, indentDateTo, loadIndents,
+    dispatchDateFrom, dispatchDateTo, loadDispatches,
+    invoiceDateFrom, invoiceDateTo, loadInvoices,
+    creditNoteDateFrom, creditNoteDateTo, loadCreditNotes,
+  ]);
 
   // Load all dispatches for rejection analytics date range
   const loadDispatchesForRejection = useCallback(async () => {
@@ -1276,7 +1353,8 @@ export default function RetailerOrders() {
       });
       
       toast.success(`Credit Note ${response.data.credit_note.credit_note_number} created successfully`);
-      loadCreditNotes();
+      // Scoped: only this retailer's credit notes need re-fetching.
+      refreshRetailerRows(rejection.retailer_id, 'creditNotes');
       loadRejections();
       setShowCreditNoteModal(false);
       setSelectedRejectionForCN(null);
@@ -1289,11 +1367,13 @@ export default function RetailerOrders() {
   // Delete credit note
   const deleteCreditNote = async (creditNoteId) => {
     if (!window.confirm('Are you sure you want to delete this credit note?')) return;
-    
+    const affected = creditNotes.find(cn => cn.id === creditNoteId);
+    const affectedRetailerId = affected?.retailer_id;
     try {
       await api.delete(`/api/retailer-credit-notes/${creditNoteId}`);
       toast.success('Credit note deleted');
-      loadCreditNotes();
+      setCreditNotes(prev => prev.filter(cn => cn.id !== creditNoteId));
+      refreshRetailerRows(affectedRetailerId, 'creditNotes');
     } catch (error) {
       console.error('Failed to delete credit note:', error);
       toast.error('Failed to delete credit note');
@@ -1695,9 +1775,10 @@ export default function RetailerOrders() {
         remarks: editCreditNoteForm.remarks
       });
       toast.success('Credit note updated successfully');
+      const affectedRetailerId = editingCreditNote.retailer_id;
       setShowEditCreditNoteModal(false);
       setEditingCreditNote(null);
-      loadCreditNotes();
+      refreshRetailerRows(affectedRetailerId, 'creditNotes');
     } catch (error) {
       console.error('Failed to update credit note:', error);
       toast.error(error.response?.data?.detail || 'Failed to update credit note');
@@ -4116,7 +4197,8 @@ export default function RetailerOrders() {
       setShowIndentModal(false);
       setEditingIndent(null);
       resetIndentForm();
-      loadIndents();
+      // Scoped refresh: only re-pull this retailer's indents, not the whole page.
+      refreshRetailerRows(indentForm.retailer_id, 'indents');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to save indent');
     }
@@ -4173,10 +4255,15 @@ export default function RetailerOrders() {
 
   const handleDeleteIndent = async (indentId) => {
     if (!window.confirm('Are you sure you want to delete this indent?')) return;
+    // Grab the retailer_id before we delete so we can scope the refresh.
+    const affectedRetailerId = indents.find(i => i.id === indentId)?.retailer_id;
     try {
       await api.delete(`/api/retailer-indents/${indentId}`);
       toast.success('Indent deleted');
-      loadIndents();
+      // Optimistic local removal so the row disappears instantly,
+      // then re-pull just this retailer's rows for consistency.
+      setIndents(prev => prev.filter(i => i.id !== indentId));
+      refreshRetailerRows(affectedRetailerId, 'indents');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to delete indent');
     }
@@ -6907,8 +6994,13 @@ export default function RetailerOrders() {
       setShowDispatchModal(false);
       setSelectedIndent(null);
       setEditingDispatch(null);
-      loadIndents();
-      loadDispatches();
+      // Scoped refresh: only this retailer's rows across both collections
+      // (dispatch counts feed into the indent list too).
+      const affectedRetailerId = editingDispatch
+        ? editingDispatch.retailer_id
+        : selectedIndent?.retailer_id;
+      refreshRetailerRows(affectedRetailerId, 'indents');
+      refreshRetailerRows(affectedRetailerId, 'dispatches');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to save dispatch');
     }
@@ -6916,11 +7008,14 @@ export default function RetailerOrders() {
 
   const handleDeleteDispatch = async (dispatchId) => {
     if (!window.confirm('Are you sure you want to delete this dispatch?')) return;
+    const affected = dispatches.find(d => d.id === dispatchId);
+    const affectedRetailerId = affected?.retailer_id;
     try {
       await api.delete(`/api/retailer-dispatches/${dispatchId}`);
       toast.success('Dispatch deleted');
-      loadDispatches();
-      loadIndents();
+      setDispatches(prev => prev.filter(d => d.id !== dispatchId));
+      refreshRetailerRows(affectedRetailerId, 'dispatches');
+      refreshRetailerRows(affectedRetailerId, 'indents');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to delete dispatch');
     }
@@ -7060,13 +7155,15 @@ export default function RetailerOrders() {
       toast.success(`Invoice ${response.data.invoice_number} created successfully`);
       setShowInvoiceModal(false);
       setSelectedItemIds([]);
+      const affectedRetailerId = invoiceForm.retailer_id;
       setInvoiceForm({
         retailer_id: '',
         invoice_date: getISTDate(),
         remarks: ''
       });
-      loadInvoices();
-      loadDispatches();
+      // Scoped refresh: dispatch's "uninvoiced" status flips for the same retailer.
+      refreshRetailerRows(affectedRetailerId, 'invoices');
+      refreshRetailerRows(affectedRetailerId, 'dispatches');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to create invoice');
     }
@@ -7293,11 +7390,14 @@ export default function RetailerOrders() {
 
   const handleDeleteInvoice = async (invoiceId) => {
     if (!window.confirm('Are you sure you want to delete this invoice?')) return;
+    const affected = invoices.find(i => i.id === invoiceId);
+    const affectedRetailerId = affected?.retailer_id;
     try {
       await api.delete(`/api/retailer-invoices/${invoiceId}`);
       toast.success('Invoice deleted');
-      loadInvoices();
-      loadDispatches();
+      setInvoices(prev => prev.filter(i => i.id !== invoiceId));
+      refreshRetailerRows(affectedRetailerId, 'invoices');
+      refreshRetailerRows(affectedRetailerId, 'dispatches');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to delete invoice');
     }

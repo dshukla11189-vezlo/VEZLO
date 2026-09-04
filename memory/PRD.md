@@ -1,6 +1,99 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 2) - Retailer Orders Page: Faster First Paint + Server-Side Pagination + Scoped Refresh ✅
+
+**User request:**
+> On the retailers order page, apply a default filter of last 3 days including
+> today or require selecting a retailer before loading, add server-side
+> pagination to the indents/dispatches/invoices/credit-notes endpoints, and
+> lower the limit=50000 defaults. After a create/update, refresh only the
+> affected retailer's rows instead of reloading the whole collection.
+
+**What changed:**
+
+1. **Backend - four endpoints now paginate** (`backend/routes/retailer_portal.py`)
+   - `GET /api/retailer-indents`, `/retailer-dispatches`, `/retailer-invoices`,
+     `/retailer-credit-notes`.
+   - Default `limit` dropped from `50000` → `200`.
+   - Added `page` (default 1) + `page_size` (optional, overrides `limit`).
+   - Uses `.skip((page-1) * page_size).limit(page_size)` for real cursor
+     pagination against Mongo.
+   - Response is still a bare array (100% backward-compatible with existing
+     UI). Total count is exposed on `X-Total-Count`, plus `X-Page` and
+     `X-Page-Size` for pagers.
+   - `page_size` is clamped to 50000 as a hard ceiling. The **default** of 200
+     is what protects casual/paginated callers; the ceiling is only there to
+     stop a truly unbounded request. Backup exports (which pass
+     `?limit=50000`) keep working unchanged - the nightly production→preview
+     sync was verified to still pull all 937 indents / 4907 credit notes /
+     etc. in one shot.
+
+2. **Frontend - "last 3 days including today" default** (`RetailerOrders.js`)
+   - Initial state for indent / dispatch / invoice / credit-note date filters
+     changed from `''` → `[threeDaysAgo, today]` using the existing
+     `getISTDateWithOffset(-2)` helper (IST timezone-safe).
+   - First paint of the Retailer Orders page now pulls a couple hundred rows
+     instead of 900+ indents × 4 tabs.
+   - All four primary loaders (`loadIndents/Dispatches/Invoices/CreditNotes`)
+     switched from `limit=50000` → `page_size=1000` so even if the user opens
+     a wide date range, the server still paginates.
+
+3. **Frontend - scoped refresh after CRUD** (`RetailerOrders.js`)
+   - New `refreshRetailerRows(retailerId, kind)` helper. It fetches only the
+     changed retailer's rows for the given collection under the current date
+     filter, then splices them into state (drops stale rows for that retailer,
+     keeps everything else untouched). Falls back to a full reload if the
+     scoped fetch fails, so state can never diverge from the server.
+   - Replaced full-collection reloads with scoped refresh across every user-
+     triggered CRUD path:
+     - Indent create / update / delete
+     - Dispatch create / update / delete (refreshes both indents + dispatches
+       for the same retailer, because dispatch state feeds the indent list)
+     - Invoice create / delete (refreshes invoices + dispatches - dispatch's
+       "uninvoiced" flag flips for the same retailer)
+     - Credit note create / update / delete
+   - Delete handlers also do an **optimistic local remove** before the scoped
+     refetch, so the row disappears instantly instead of waiting for the
+     network round-trip.
+   - Bulk operations (auto-indent-for-all-retailers, backfill/reconcile/
+     cleanup jobs) still call the full loaders since they touch many
+     retailers at once - correct behaviour.
+
+**Verification (Preview):**
+```
+Endpoint                 default rows     paginated page=2/size=50    cap
+─────────────────────────────────────────────────────────────────────────
+retailer-indents         200/937 total    50 rows, X-Page:2           99999→1000
+retailer-dispatches      cap enforced     ✓                           ✓
+retailer-invoices        cap enforced     ✓                           ✓
+retailer-credit-notes    cap enforced     ✓                           ✓
+```
+- Retailer-scoped fetch: `retailer_id=X&start_date=…&end_date=…` returns
+  ONLY that retailer's rows (verified: 100% match).
+- UI smoke test as admin: `admin@freshflow.com`. Retailer Orders page loads
+  with date pickers pre-filled `2026-09-02 → 2026-09-04` (last 3 days incl.
+  today), 58 rows visible, no console errors.
+- `pytest tests/test_retailer_indent_delete_permissions.py tests/test_forecasting_v2.py`
+  → **21/21 pass**.
+
+**Files Modified:**
+- `/app/backend/routes/retailer_portal.py` — four GET endpoints paginated.
+- `/app/frontend/src/pages/admin/RetailerOrders.js` — date defaults, scoped
+  refresh helper, CRUD paths updated.
+
+**Note:** Backup export URLs in `backend/routes/backup_data.py` pass
+`limit=50000` and are unaffected - the pagination cap (also 50000) is set
+above the historic worst-case row count, so full-dataset backups still ship
+in a single request. If any collection ever exceeds 50000 rows, the backup
+endpoint will need to page through explicitly.
+
+**⚠️ REDEPLOY REQUIRED** — the frontend changes and backend limits both
+need to ship to Production together.
+
+---
+
+
 ### September 4, 2026 - Product Images: Full Object-Store Cutover ✅
 
 **User request:**

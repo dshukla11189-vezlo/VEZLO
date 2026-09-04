@@ -316,10 +316,13 @@ async def get_retailers(
 # ------------ RETAILER INDENTS ------------
 @router.get("/retailer-indents")
 async def get_retailer_indents(
+    response: Response,
     retailer_id: str = None,
     start_date: str = None,
     end_date: str = None,
-    limit: int = 50000,
+    limit: int = 200,
+    page: int = 1,
+    page_size: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     query = {}
@@ -338,7 +341,22 @@ async def get_retailer_indents(
             date_query["$lte"] = end_date + "T23:59:59"
         query["indent_date"] = date_query
     
-    indents = await db.retailer_indents.find(query, {"_id": 0}).sort("indent_date", -1).to_list(limit)
+    # Server-side pagination. page_size (when set) wins over limit; both are
+    # capped at 50000 so a rogue caller can't ship back a truly unbounded
+    # dataset while still supporting legitimate full-collection callers
+    # (e.g. the nightly production→preview backup).
+    effective_page_size = min(page_size if page_size is not None else limit, 50000)
+    effective_page = max(page, 1)
+    skip = (effective_page - 1) * effective_page_size
+    
+    total = await db.retailer_indents.count_documents(query)
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Page"] = str(effective_page)
+    response.headers["X-Page-Size"] = str(effective_page_size)
+    
+    indents = await db.retailer_indents.find(query, {"_id": 0}).sort(
+        "indent_date", -1
+    ).skip(skip).limit(effective_page_size).to_list(effective_page_size)
     
     # Get ALL dispatch dates for all indents (one indent can have multiple partial dispatches)
     indent_ids = [i["id"] for i in indents]
@@ -641,10 +659,13 @@ async def get_previous_retailer_indent(retailer_id: str, current_user: dict = De
 # ------------ RETAILER DISPATCHES ------------
 @router.get("/retailer-dispatches")
 async def get_retailer_dispatches(
+    response: Response,
     retailer_id: str = None,
     start_date: str = None,
     end_date: str = None,
-    limit: int = 50000,
+    limit: int = 200,
+    page: int = 1,
+    page_size: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     query = {}
@@ -662,7 +683,20 @@ async def get_retailer_dispatches(
             date_query["$lte"] = end_date + "T23:59:59"
         query["dispatch_date"] = date_query
     
-    dispatches = await db.retailer_dispatches.find(query, {"_id": 0}).sort("dispatch_date", -1).to_list(limit)
+    # Server-side pagination. page_size (when set) wins over limit; capped at 50000
+    # to allow backup exports while preventing unbounded requests.
+    effective_page_size = min(page_size if page_size is not None else limit, 50000)
+    effective_page = max(page, 1)
+    skip = (effective_page - 1) * effective_page_size
+    
+    total = await db.retailer_dispatches.count_documents(query)
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Page"] = str(effective_page)
+    response.headers["X-Page-Size"] = str(effective_page_size)
+    
+    dispatches = await db.retailer_dispatches.find(query, {"_id": 0}).sort(
+        "dispatch_date", -1
+    ).skip(skip).limit(effective_page_size).to_list(effective_page_size)
     return dispatches
 
 @router.post("/retailer-dispatches")
@@ -2670,13 +2704,16 @@ async def relink_payment_to_invoice(payment_id: str, input: dict, current_user: 
 
 @router.get("/retailer-credit-notes")
 async def get_retailer_credit_notes(
+    response: Response,
     retailer_id: str = None,
     status: str = None,
     original_invoice_id: str = None,
     adjusted_against_invoice: str = None,
     start_date: str = None,
     end_date: str = None,
-    limit: int = 50000,
+    limit: int = 200,
+    page: int = 1,
+    page_size: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     """Get all credit notes, optionally filtered by retailer, status, date range, or invoice"""
@@ -2706,7 +2743,20 @@ async def get_retailer_credit_notes(
     if adjusted_against_invoice:
         query["adjusted_against_invoices.invoice_id"] = adjusted_against_invoice
     
-    credit_notes = await db.retailer_credit_notes.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    # Server-side pagination. page_size (when set) wins over limit; capped at 50000
+    # to allow backup exports while preventing unbounded requests.
+    effective_page_size = min(page_size if page_size is not None else limit, 50000)
+    effective_page = max(page, 1)
+    skip = (effective_page - 1) * effective_page_size
+    
+    total = await db.retailer_credit_notes.count_documents(query)
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Page"] = str(effective_page)
+    response.headers["X-Page-Size"] = str(effective_page_size)
+    
+    credit_notes = await db.retailer_credit_notes.find(query, {"_id": 0}).sort(
+        "created_at", -1
+    ).skip(skip).limit(effective_page_size).to_list(effective_page_size)
     return credit_notes
 
 @router.get("/retailer-credit-notes/pending/{retailer_id}")
@@ -4708,10 +4758,13 @@ async def remove_credit_adjustment(
 # ------------ RETAILER INVOICES ------------
 @router.get("/retailer-invoices")
 async def get_retailer_invoices(
+    response: Response,
     retailer_id: str = None,
     start_date: str = None,
     end_date: str = None,
-    limit: int = 50000,
+    limit: int = 200,
+    page: int = 1,
+    page_size: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
     query = {}
@@ -4729,7 +4782,20 @@ async def get_retailer_invoices(
             date_query["$lte"] = end_date + "T23:59:59"
         query["invoice_date"] = date_query
     
-    invoices = await db.retailer_invoices.find(query, {"_id": 0}).sort("invoice_date", -1).to_list(limit)
+    # Server-side pagination. page_size (when set) wins over limit; capped at 50000
+    # to allow backup exports while preventing unbounded requests.
+    effective_page_size = min(page_size if page_size is not None else limit, 50000)
+    effective_page = max(page, 1)
+    skip = (effective_page - 1) * effective_page_size
+    
+    total = await db.retailer_invoices.count_documents(query)
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["X-Page"] = str(effective_page)
+    response.headers["X-Page-Size"] = str(effective_page_size)
+    
+    invoices = await db.retailer_invoices.find(query, {"_id": 0}).sort(
+        "invoice_date", -1
+    ).skip(skip).limit(effective_page_size).to_list(effective_page_size)
     
     # PERFORMANCE: Check if items need enrichment with rejected_qty
     # An invoice needs enrichment if:

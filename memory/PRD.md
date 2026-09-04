@@ -1,6 +1,48 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 11) - Retailer Portal Invoice Expansion: Rejection Column Removed ✅
+
+**User bug report (via screen recording, Narang Super Mart 5 Aug invoice):**
+> The expanded invoice details on the Retailer Portal should not have Rejection
+> items showing as minus - it causes confusion. Just remove the rejection
+> column and its total from bottom. Payment details should stay.
+
+**Fix** (`frontend/src/pages/retailer/Dashboard.js`, ~lines 5807-5885):
+- Removed the `<th>Rejection</th>` header from the expanded line-items table.
+- Removed the per-row `<td>` rejection cell (which was rendering "-N" in red).
+- Removed the "Rejection" total cell from the TOTAL summary row.
+- Collapsed the `Gross Value + (-) Rejection + MRP Value` block into a single
+  "Sub Total" line to prevent showing two nearly-identical currency amounts.
+- Kept Supplied / Billable / Rate / Amount columns intact - retailer still
+  sees the billable qty (already reduced for rejection) and pays only for it.
+- Payment History, Paid Amount, Pending Amount continue to reflect admin-side
+  payments in real time (no schema changes; unchanged binding).
+
+**Verification (Preview, jameel@gmail.com / Bagwan Fruit Shop):**
+- Opened My Orders → Invoiced tab → expanded first invoice
+  (BAG-INV-02SEP2026-001, 25 items, actual rejection = ₹100).
+- Inner-table headers now: `# | Product | Variant | Supplied | Billable |
+  Rate | Amount` (7 cols, was 8). "Rejection" fully gone.
+- Line items where rejection existed (e.g. Coriander 11→9, Lady Finger 10→6)
+  now just show the reduced billable qty - no minus-N confusion.
+- Summary block: `Sub Total ₹2,307 → (-) Commission (15%) -₹361.05 → Net
+  Payable ₹2,045.95`. No `(-) Rejection` phantom line.
+- Paid/Pending/Payment History section unchanged - still binds to admin
+  payment data.
+
+**Files Modified:**
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+
+**Note on outer invoice list:** The outer "Invoiced" table still has a
+`REJECTION` column showing "-₹XXX". User's request was specific to the
+*expanded* view. Leaving outer table alone unless explicitly requested.
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production when ready.
+
+---
+
+
 ### September 4, 2026 (Update 10) - Procurement Edit-Payment Modal Stacking Bug Fixed ✅
 
 **User bug report (via screen recording):**

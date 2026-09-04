@@ -5809,7 +5809,6 @@ export default function RetailerDashboard({
                                             <th className="p-2 text-left font-medium">Product</th>
                                             <th className="p-2 text-left font-medium">Variant</th>
                                             <th className="p-2 text-center font-medium">Supplied</th>
-                                            <th className="p-2 text-center font-medium text-red-600">Rejection</th>
                                             <th className="p-2 text-center font-medium text-green-700">Billable</th>
                                             <th className="p-2 text-right font-medium">Rate</th>
                                             <th className="p-2 text-right font-medium">Amount</th>
@@ -5829,9 +5828,6 @@ export default function RetailerDashboard({
                                                 <td className="p-2 font-medium">{getProductName(item)}</td>
                                                 <td className="p-2 text-gray-600">{resolveVariantName(item.variant_name, item.variant_id, item.product_id) || '-'}</td>
                                                 <td className="p-2 text-center">{suppliedQty}</td>
-                                                <td className="p-2 text-center text-red-600 font-medium">
-                                                  {rejectedQty > 0 ? `-${rejectedQty}` : '-'}
-                                                </td>
                                                 <td className="p-2 text-center text-green-700 font-bold">{billableQty}</td>
                                                 <td className="p-2 text-right">{formatCurrency(rate)}</td>
                                                 <td className="p-2 text-right font-medium">{formatCurrency(amount)}</td>
@@ -5843,9 +5839,6 @@ export default function RetailerDashboard({
                                             <td colSpan={3} className="p-2 text-right text-gray-700">TOTAL:</td>
                                             <td className="p-2 text-center text-gray-700">
                                               {invoice.items?.reduce((sum, i) => sum + (i.supplied_qty || i.quantity || 0), 0)}
-                                            </td>
-                                            <td className="p-2 text-center text-red-600">
-                                              {rejectionValue > 0 ? `-${invoice.items?.reduce((sum, i) => sum + (i.rejected_qty || 0), 0)}` : '-'}
                                             </td>
                                             <td className="p-2 text-center text-green-700">
                                               {invoice.items?.reduce((sum, i) => sum + ((i.supplied_qty || i.quantity || 0) - (i.rejected_qty || 0)), 0)}
@@ -5862,17 +5855,7 @@ export default function RetailerDashboard({
                                           {/* Invoice Breakdown */}
                                           <div className="space-y-2">
                                             <div className="flex justify-between text-sm">
-                                              <span className="text-gray-600">Gross Value:</span>
-                                              <span className="font-medium">{formatCurrency(grossValue)}</span>
-                                            </div>
-                                            {rejectionValue > 0 && (
-                                              <div className="flex justify-between text-sm">
-                                                <span className="text-red-600">(-) Rejection:</span>
-                                                <span className="font-medium text-red-600">-{formatCurrency(rejectionValue)}</span>
-                                              </div>
-                                            )}
-                                            <div className="flex justify-between text-sm">
-                                              <span className="text-gray-600">MRP Value:</span>
+                                              <span className="text-gray-600">Sub Total:</span>
                                               <span className="font-medium">{formatCurrency(netValue)}</span>
                                             </div>
                                             <div className="flex justify-between text-sm">

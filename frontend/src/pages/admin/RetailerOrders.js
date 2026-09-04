@@ -20051,6 +20051,9 @@ export default function RetailerOrders() {
                     onChange={(e) => setInvoicePaymentForm(prev => ({ ...prev, payment_date: e.target.value }))}
                     required
                   />
+                  <p className="text-[11px] text-blue-600 mt-1">
+                    ℹ️ The day the money actually hit your bank account (not today's date if the payment landed earlier).
+                  </p>
                 </div>
                 
                 <div>

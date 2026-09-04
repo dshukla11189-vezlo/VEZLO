@@ -6902,6 +6902,9 @@ Email: ${companyEmail}`;
                   onChange={(e) => setGrnPaymentForm(prev => ({ ...prev, payment_date: e.target.value }))}
                   className="mt-1"
                 />
+                <p className="text-[11px] text-blue-600 mt-1">
+                  ℹ️ The day the money actually hit your bank account (not today's date if the payment landed earlier).
+                </p>
               </div>
               
               <div>
@@ -6992,6 +6995,9 @@ Email: ${companyEmail}`;
                   onChange={(e) => setBulkGrnPaymentForm(prev => ({ ...prev, payment_date: e.target.value }))}
                   className="mt-1"
                 />
+                <p className="text-[11px] text-blue-600 mt-1">
+                  ℹ️ The day the money actually hit your bank account (not today's date if the payment landed earlier).
+                </p>
               </div>
               
               <div>
@@ -7064,6 +7070,9 @@ Email: ${companyEmail}`;
                   className="mt-1"
                   disabled={!editingGrnPayment}
                 />
+                <p className="text-[11px] text-blue-600 mt-1">
+                  ℹ️ The day the money actually hit your bank account (not today's date if the payment landed earlier).
+                </p>
               </div>
               
               <div>

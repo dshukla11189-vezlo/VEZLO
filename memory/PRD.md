@@ -1,6 +1,57 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 8) - Payment Date UX Clarification ✅
+
+**User feedback:**
+> Payments recorded today with payment_date selected as Sep 3 didn't change
+> the cashflow, but they should have.
+
+**Diagnosis: the system was already working correctly.** DB verification:
+- Welcome Supermart ₹3,712.80 payment recorded today (2026-09-04T09:33:02)
+  with **user-selected `payment_date = 2026-09-03`** correctly appears in
+  Yesterday's Cashflow (Retail: ₹3,712.80 for Sep 3).
+- Namo Balaji ₹1,830.90 payment recorded today with `payment_date = 2026-09-04`
+  (default, not changed) - which is why it appears in Today's Cashflow, not
+  Yesterday's.
+- QC Ninjacart ₹10,151.92 GRN payment: modal showed "Record Payment -
+  2026-09-03" (that's the DISPATCH DATE of the GRN being paid for), but
+  the Payment Date field was set to `04/09/2026` - so it correctly went
+  into Today's Cashflow.
+
+**Root cause: UX confusion between "GRN dispatch date" (in the modal
+title) and "Payment Date" (the actual bank-hit date the user picks). The
+system respects whatever the user selects; users just weren't sure what
+the field meant.**
+
+**What changed** (no logic changes needed - backend already correct):
+- Added a small blue hint under every "Payment Date" input in payment
+  modals:
+  > ℹ️ The day the money actually hit your bank account (not today's date
+  > if the payment landed earlier).
+- Placed in FOUR modals so the guidance is consistent:
+  1. Retailer invoice → Record Invoice Payment (`RetailerOrders.js`)
+  2. QC single GRN → Record Payment (`QuickCommerce.js`)
+  3. QC bulk GRN → Record Payment (`QuickCommerce.js`)
+  4. QC edit payment (`QuickCommerce.js`)
+
+**Verification:**
+- `GET /api/cashflow/actual?from_date=2026-09-03&to_date=2026-09-03`
+  returns Retail ₹3,712.80 (Welcome Supermart) + Net ₹213.80 - proves
+  backdated payments are honoured.
+- `GET /api/cashflow/actual?from_date=2026-09-04&to_date=2026-09-04`
+  returns Retail ₹1,830.90 + QC ₹10,151.92 + Net +₹11,982.82 - matches
+  today's Namo + Ninjacart payments to the paisa.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/RetailerOrders.js` - hint under retailer
+  invoice Payment Date.
+- `/app/frontend/src/pages/admin/QuickCommerce.js` - hint under all 3 QC
+  GRN Payment Date fields.
+
+---
+
+
 ### September 4, 2026 (Update 7) - Cashflow: "Today" Preset + Refresh Wired for Actual Cashflow ✅
 
 **User feedback:**

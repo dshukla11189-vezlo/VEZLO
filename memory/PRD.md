@@ -1,6 +1,48 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 6) - Cashflow Follow-ups: Alignment + QC Inflow Wired ✅
+
+**User feedback:**
+> Alignment is not looking good, make it like the previous box. Put the 3
+> buttons vertically on right side next to the cashflow box. QC payments
+> recording is already there but not showing since we haven't received any
+> after mid June - verify with May/June data.
+
+**What changed:**
+
+1. **Header alignment** (`Dashboard.js`)
+   - Dropped the vertical `flex-col` wrapper that stacked the preset row
+     above the Cashflow box.
+   - Cashflow box now sits horizontally aligned with the Cash Burn box
+     (same padding, same border style, same rounded corners) and the three
+     preset buttons stack vertically to the RIGHT of the box.
+   - Verified: box height = 68px, matches Cash Burn's box, no vertical
+     drift on the header row.
+
+2. **QC inflows now flow through** (`backend/routes/admin.py`)
+   - Root cause: QC payments aren't stored in a dedicated `qc_payments`
+     collection - they live at the item level inside each `qc_grns` doc via
+     `items[].payment_received == True` and `items[].payment_date` (bank-hit
+     date).
+   - Updated `/api/cashflow/actual` to iterate every `qc_grns` doc with any
+     `items.payment_received == True`, summing `items[].amount` where
+     `items[].payment_date` falls in the query window.
+   - Verified with historical QC data:
+     - May 2026: QC inflow ₹6.69L (Cash Inflow total ₹7.38L,
+       Net Cashflow ₹5.34L Surplus).
+     - June 2026: QC inflow ₹1.61L (Cash Inflow ₹3.14L,
+       Net Cashflow -₹7.52L Deficit).
+
+**Files Modified:**
+- `/app/backend/routes/admin.py` - QC inflow loop added to
+  `/api/cashflow/actual`.
+- `/app/frontend/src/pages/admin/Dashboard.js` - header status component
+  layout re-flowed.
+
+---
+
+
 ### September 4, 2026 (Update 5) - Cashflow Re-model (Bank-Hit Based) + Dashboard Cashflow Box ✅
 
 **User request:**

@@ -1609,31 +1609,12 @@ export default function AdminDashboard() {
           </span>
         </div>
       </div>
-      {/* Cashflow box - actual bank-hit based */}
-      <div className="flex flex-col items-center gap-1">
-        <div className="flex gap-1" data-testid="dashboard-cashflow-preset-group">
-          {[
-            { id: 'yesterday', label: 'Yesterday' },
-            { id: 'last7', label: 'Last 7 Days' },
-            { id: 'last30', label: 'Last 30 Days' },
-          ].map(p => (
-            <button
-              key={p.id}
-              onClick={() => setCashflowPreset(p.id)}
-              data-testid={`dashboard-cashflow-preset-${p.id}`}
-              className={`text-[10px] leading-none px-2 py-1 rounded border transition-colors ${
-                cashflowPreset === p.id
-                  ? 'bg-blue-600 text-white border-blue-600'
-                  : 'bg-white text-gray-600 border-gray-300 hover:border-blue-400'
-              }`}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+      {/* Cashflow box - actual bank-hit based. Same size as the Cash Burn
+          box on the left; 3 preset buttons stack vertically to the right. */}
+      <div className="flex items-stretch gap-1.5">
         <div
           data-testid="dashboard-cashflow-box"
-          className={`px-5 py-2 rounded-lg border-2 min-w-[180px] ${
+          className={`px-5 py-2 rounded-lg border-2 flex items-center justify-center ${
             !cashflowData
               ? 'bg-gray-50 border-gray-300'
               : (cashflowData.net || 0) >= 0
@@ -1668,6 +1649,29 @@ export default function AdminDashboard() {
               💰 Cashflow · {cashflowRange.label}
             </span>
           </div>
+        </div>
+        <div
+          className="flex flex-col gap-1 justify-center"
+          data-testid="dashboard-cashflow-preset-group"
+        >
+          {[
+            { id: 'yesterday', label: 'Yesterday' },
+            { id: 'last7', label: 'Last 7 Days' },
+            { id: 'last30', label: 'Last 30 Days' },
+          ].map(p => (
+            <button
+              key={p.id}
+              onClick={() => setCashflowPreset(p.id)}
+              data-testid={`dashboard-cashflow-preset-${p.id}`}
+              className={`text-[10px] leading-none px-2 py-1 rounded border transition-colors whitespace-nowrap ${
+                cashflowPreset === p.id
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-gray-600 border-gray-300 hover:border-blue-400'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
       </div>
     </div>

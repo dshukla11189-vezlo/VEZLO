@@ -720,11 +720,22 @@ async def get_actual_cashflow(
         retail_inflow_total += amt
         retail_inflow_count += 1
 
-    # QC (Ninjacart / Amazon) payments — the collection exists on paper but no
-    # payment records get written yet. Reserved for future so the schema stays
-    # stable.
+    # QC (Ninjacart / Amazon) inflows. QC payments are tracked at the item
+    # level inside each qc_grns doc via `items[].payment_received` + a
+    # `items[].payment_date` (the date the payment actually hit the bank).
     qc_inflow_total = 0.0
     qc_inflow_count = 0
+    async for grn in db.qc_grns.find(
+        {"items.payment_received": True},
+        {"_id": 0, "items": 1},
+    ):
+        for it in (grn.get("items") or []):
+            if not it.get("payment_received"):
+                continue
+            if not _in_range(it.get("payment_date"), from_date, to_date):
+                continue
+            qc_inflow_total += float(it.get("amount") or 0)
+            qc_inflow_count += 1
 
     inflows_total = retail_inflow_total + qc_inflow_total
     inflows_count = retail_inflow_count + qc_inflow_count

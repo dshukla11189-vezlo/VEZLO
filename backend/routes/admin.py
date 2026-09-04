@@ -160,11 +160,100 @@ async def get_retailer_order_suggestions(
             target_date=tgt,
             extra_buffer_pct=buffer_pct,
         )
+        # ------------------------------------------------------------------
+        # Historical-average fallback
+        # ------------------------------------------------------------------
+        # The v2 statistical model deliberately filters out dormant, infrequent
+        # and below-min products - which means retailers who add such products
+        # manually get no "Suggested Qty" hint. To fill that gap we compute a
+        # simple rolling-average per (product_id, variant_id) over this
+        # retailer's last 30 days of indents and expose it as `historical_items`.
+        # The frontend prefers the AI forecast first and falls back to this
+        # bucket for anything the AI didn't cover.
+        historical_items: list = []
+        try:
+            # Skip the retailer's own indent for the same target_date so the
+            # suggestion isn't just a copy of what they're editing right now.
+            window_end = tgt
+            window_start = window_end - timedelta(days=30)
+            past_docs = await db.retailer_indents.find(
+                {
+                    "retailer_id": retailer_id,
+                    "indent_date": {
+                        "$gte": window_start.isoformat(),
+                        "$lt": window_end.isoformat() + "T23:59:59",
+                    },
+                },
+                {"_id": 0, "indent_date": 1, "items": 1},
+            ).to_list(500)
+
+            # (product_id, variant_id) -> list of qtys observed (>0 only)
+            hist_qtys: dict = {}
+            hist_meta: dict = {}
+            for doc in past_docs:
+                # Ignore any indent whose date column matches target_date - that
+                # would leak the row we're comparing against back into its own
+                # suggestion.
+                if str(doc.get("indent_date", ""))[:10] == tgt.isoformat():
+                    continue
+                for it in (doc.get("items") or []):
+                    pid = it.get("product_id") or ""
+                    if not pid:
+                        continue
+                    vid = it.get("variant_id") or ""
+                    key = (pid, vid)
+                    q = it.get("quantity") or 0
+                    try:
+                        qf = float(q)
+                    except (TypeError, ValueError):
+                        qf = 0.0
+                    if qf <= 0:
+                        continue
+                    hist_qtys.setdefault(key, []).append(qf)
+                    # Remember metadata for the response payload
+                    if key not in hist_meta:
+                        hist_meta[key] = {
+                            "product_id": pid,
+                            "product_name": it.get("product_name", ""),
+                            "variant_id": vid,
+                            "variant_name": it.get("variant_name", ""),
+                        }
+
+            # Any (product, variant) already covered by the AI forecast keeps
+            # the AI number - do NOT overwrite it. `historical_items` only
+            # carries products the AI didn't emit.
+            ai_keys = {
+                (it.get("product_id") or "", it.get("variant_id") or "")
+                for it in (result.get("items") or [])
+            }
+            for key, qtys in hist_qtys.items():
+                if key in ai_keys or not qtys:
+                    continue
+                avg = round(sum(qtys) / len(qtys))
+                if avg <= 0:
+                    continue
+                meta = hist_meta.get(key, {})
+                historical_items.append({
+                    **meta,
+                    "quantity": avg,
+                    "source": "historical_avg",
+                    "sample_size": len(qtys),
+                })
+        except Exception as _hist_err:
+            # Historical fallback is a best-effort convenience; never fail the
+            # main endpoint over it.
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                f"Historical fallback failed for retailer {retailer_id}: {_hist_err}"
+            )
+            historical_items = []
+
         return {
             "retailer_id": retailer_id,
             "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
             "target_date": tgt.isoformat(),
             "engine": get_forecast_engine(),
+            "historical_items": historical_items,
             **result,
         }
     except Exception as e:

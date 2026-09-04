@@ -1,6 +1,61 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 4) - Historical-Average Fallback For Suggested Qty ✅
+
+**User request:**
+> Why is there no suggestion for some products? When a retailer has added
+> products apart from what was suggested, we should suggest what the qty
+> should be for that product irrespective of the product being dormant etc.
+
+**Context.** The v2 statistical forecast intentionally filters out dormant,
+infrequent and below-min products - which meant any product a retailer added
+manually (or any product the model skipped) showed a blank `-` under Sug/Diff.
+User showed a screenshot where 10+ items in a Nandini Super Shopper indent
+had no suggestion.
+
+**What changed:**
+
+1. **Backend (`routes/admin.py`)** - `/api/order-suggestions/{retailer_id}`
+   now also computes a **historical rolling-average fallback**:
+   - Pulls the retailer's last 30 days of indents (`retailer_indents`,
+     `indent_date` in `[target - 30d, target)` - excluding the target day
+     itself so a row can't suggest a copy of itself).
+   - Groups qty by `(product_id, variant_id)`, ignoring zero-qty lines.
+   - Rounded mean per group is emitted as `historical_items[]` in the same
+     schema as `items[]` plus `source: "historical_avg"` and `sample_size`.
+   - Products already covered by the AI forecast are NEVER overwritten - the
+     ML number wins whenever it's present.
+   - Whole fallback is wrapped in try/except so a historical-side failure
+     never breaks the main endpoint.
+
+2. **Frontend (`RetailerOrders.js`)** - `ensureIndentSuggestions` merges
+   `historical_items` into the same `indentSuggestionsMap` cache. AI numbers
+   fill the cache first, then historical numbers backfill only where the AI
+   left holes. The rest of the UI (expanded rows, category headers, grand
+   total, edit-modal `Sug:` marker) picked up the fallback numbers with no
+   further changes.
+
+**Verification (Preview, admin@freshflow.com):**
+- Nandini Super Shopper for 2026-09-04: AI returned 13 items, historical
+  fallback added 18 more (Beetroot, Carrot, Ginger, Green Cucumber, Papaya,
+  Potato, Broccoli, etc.).
+- Same indent expanded in the UI: rows that were previously blank now render:
+  - Beetroot   qty 2  sug 2  diff 0  (green tick)
+  - Carrot     qty 3  sug 3  diff 0  (green tick)
+  - Ginger     qty 4  sug 3  diff +1 (red cross)
+- Products the retailer has **never** ordered before (Drumstick, Pointed
+  Gourd, Radish, Ridge Gourd, etc.) still show `-` - correct behaviour,
+  there's no evidence to base a suggestion on.
+
+**Files Modified:**
+- `/app/backend/routes/admin.py` - `get_retailer_order_suggestions` extended.
+- `/app/frontend/src/pages/admin/RetailerOrders.js` - `ensureIndentSuggestions`
+  now merges `historical_items` after AI items.
+
+---
+
+
 ### September 4, 2026 (Update 3) - Demand Forecast Integrated Into Retailer Orders (Expanded Rows + Edit Modal) ✅
 
 **User request:**

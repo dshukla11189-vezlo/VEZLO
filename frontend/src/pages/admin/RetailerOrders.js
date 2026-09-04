@@ -9391,7 +9391,9 @@ export default function RetailerOrders() {
         params: { target_date: dateOnly, buffer_pct: 0 },
       });
       const items = res.data?.items || [];
+      const historicalItems = res.data?.historical_items || [];
       const lookup = {};
+      // 1) AI forecast wins - fill precise + product-only keys first.
       for (const it of items) {
         const qty = Number(it.quantity) || 0;
         if (qty <= 0) continue;
@@ -9399,12 +9401,28 @@ export default function RetailerOrders() {
         const vid = it.variant_id || '';
         const preciseKey = `${pid}_${vid}`;
         lookup[preciseKey] = (lookup[preciseKey] || 0) + qty;
-        // Product-only fallback so indent lines missing variant_id still resolve.
         const productOnlyKey = `${pid}_`;
         if (lookup[productOnlyKey] === undefined) {
           lookup[productOnlyKey] = qty;
         } else {
           lookup[productOnlyKey] += qty;
+        }
+      }
+      // 2) Historical rolling-average fallback - fills any (product, variant)
+      //    the AI model didn't emit (e.g. dormant / infrequent / new items the
+      //    retailer manually added). AI numbers are never overwritten.
+      for (const it of historicalItems) {
+        const qty = Number(it.quantity) || 0;
+        if (qty <= 0) continue;
+        const pid = it.product_id || '';
+        const vid = it.variant_id || '';
+        const preciseKey = `${pid}_${vid}`;
+        if (lookup[preciseKey] === undefined) {
+          lookup[preciseKey] = qty;
+        }
+        const productOnlyKey = `${pid}_`;
+        if (lookup[productOnlyKey] === undefined) {
+          lookup[productOnlyKey] = qty;
         }
       }
       setIndentSuggestionsMap(prev => ({ ...prev, [key]: lookup }));

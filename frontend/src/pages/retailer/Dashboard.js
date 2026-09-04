@@ -2067,7 +2067,9 @@ export default function RetailerDashboard({
           * { margin: 0; padding: 0; box-sizing: border-box; }
           body { font-family: Arial, sans-serif; padding: 20px; max-width: 850px; margin: 0 auto; font-size: 12px; }
           .header { text-align: center; margin-bottom: 20px; }
-          .header h1 { color: #14532D; margin: 0; font-size: 24px; }
+          .header .logo-img { height: 70px; width: auto; display: block; margin: 0 auto 6px; }
+          .header .brand { color: #14532D; margin: 0; font-size: 26px; font-weight: 700; letter-spacing: 2px; }
+          .header .tagline { color: #6b7280; font-size: 10px; letter-spacing: 3px; margin-top: 2px; }
           .info-row { display: flex; justify-content: space-between; margin-bottom: 20px; }
           .info-box { padding: 10px; border: 1px solid #ddd; border-radius: 5px; flex: 1; margin: 0 5px; }
           table { width: 100%; border-collapse: collapse; margin: 15px 0; }
@@ -2086,8 +2088,10 @@ export default function RetailerDashboard({
       </head>
       <body>
         <div class="header">
-          <h1>Mr Organix</h1>
-          <p>TAX INVOICE</p>
+          <img class="logo-img" src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
+          <div class="brand">VEZLO</div>
+          <div class="tagline">FRESH PACKS. DAILY.</div>
+          <p style="margin-top: 8px; font-weight: 600; letter-spacing: 1px;">TAX INVOICE</p>
         </div>
         <div class="info-row">
           <div class="info-box">
@@ -2104,12 +2108,10 @@ export default function RetailerDashboard({
           <thead>
             <tr>
               <th style="width: 25px;">#</th>
-              <th class="text-left" style="width: 200px;">Item name</th>
-              <th style="width: 70px;">Supplied Qty</th>
-              <th style="width: 70px;">Rejection</th>
-              <th style="width: 70px;">Billable Qty</th>
-              <th style="width: 70px;">Rate</th>
-              <th style="width: 80px;">Amount</th>
+              <th class="text-left" style="width: 250px;">Item name</th>
+              <th style="width: 90px;">Qty</th>
+              <th style="width: 90px;">Rate</th>
+              <th style="width: 100px;">Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -2132,8 +2134,6 @@ export default function RetailerDashboard({
                 <tr>
                   <td>${idx + 1}</td>
                   <td class="text-left">${displayName}${displayVariant ? ' (' + displayVariant + ')' : ''}<br/><span style="font-size: 9px; color: ${storageColor}; font-style: italic;">(Storage - ${storageType})</span></td>
-                  <td>${suppliedQty}</td>
-                  <td class="rejection">${rejectedQty > 0 ? '-' + rejectedQty : '-'}</td>
                   <td class="billable">${billableQty}</td>
                   <td class="text-right">₹${rate.toFixed(2)}</td>
                   <td class="text-right">₹${amount.toFixed(2)}</td>
@@ -2143,8 +2143,6 @@ export default function RetailerDashboard({
             <tr class="total-row">
               <td></td>
               <td class="text-left"><strong>Total</strong></td>
-              <td><strong>${totals.suppliedQty}</strong></td>
-              <td class="rejection"><strong>${totals.rejectedQty > 0 ? '-' + totals.rejectedQty : '-'}</strong></td>
               <td class="billable"><strong>${totals.billableQty}</strong></td>
               <td></td>
               <td class="text-right"><strong>₹${totalMrpValue.toFixed(2)}</strong></td>
@@ -2152,16 +2150,8 @@ export default function RetailerDashboard({
           </tbody>
         </table>
         <div class="summary">
-          ${grossValue !== totalMrpValue ? `<div class="summary-row">
-            <span>Gross Value:</span>
-            <span>₹${grossValue.toFixed(2)}</span>
-          </div>` : ''}
-          ${rejectionAmount > 0 ? `<div class="summary-row">
-            <span style="color: #dc2626;">(-) Rejections:</span>
-            <span style="color: #dc2626;">-₹${rejectionAmount.toFixed(2)}</span>
-          </div>` : ''}
           <div class="summary-row">
-            <span>Total MRP Value:</span>
+            <span>Sub Total:</span>
             <span>₹${totalMrpValue.toFixed(2)}</span>
           </div>
           <div class="summary-row">
@@ -5657,7 +5647,6 @@ export default function RetailerDashboard({
                           <th className="p-3 text-left font-medium text-gray-500">DATE</th>
                           <th className="p-3 text-center font-medium text-gray-500">ITEMS</th>
                           <th className="p-3 text-right font-medium text-gray-500">GROSS VALUE</th>
-                          <th className="p-3 text-right font-medium text-red-500">REJECTION</th>
                           <th className="p-3 text-right font-medium text-green-600">COMMISSION</th>
                           <th className="p-3 text-right font-medium text-gray-700 font-bold">RECEIVABLE</th>
                           <th className="p-3 text-right font-medium text-blue-600">PAID</th>
@@ -5668,7 +5657,7 @@ export default function RetailerDashboard({
                       </thead>
                       <tbody>
                         {invoices.length === 0 ? (
-                          <tr><td colSpan={13} className="p-8 text-center text-gray-400">No invoices found</td></tr>
+                          <tr><td colSpan={12} className="p-8 text-center text-gray-400">No invoices found</td></tr>
                         ) : invoices.map((invoice, invoiceIndex) => {
                           // Check if retailer is 100% upfront (from dashboardData)
                           const isUpfront100 = dashboardData?.retailer?.upfront_collection_percentage === 100;
@@ -5744,9 +5733,6 @@ export default function RetailerDashboard({
                                 <td className="p-3">{formatDate(invoice.invoice_date)}</td>
                                 <td className="p-3 text-center">{invoice.items?.length || 0}</td>
                                 <td className="p-3 text-right">{formatCurrency(grossValue)}</td>
-                                <td className="p-3 text-right text-red-600">
-                                  {rejectionValue > 0 ? `-${formatCurrency(rejectionValue)}` : '-'}
-                                </td>
                                 <td className="p-3 text-right text-green-600">
                                   -{formatCurrency(commissionAmt)} ({invoice.commission_percentage || 0}%)
                                 </td>
@@ -5800,7 +5786,7 @@ export default function RetailerDashboard({
                               </tr>
                               {expandedInvoices[invoice.id] && (
                                 <tr className="bg-blue-50/50">
-                                  <td colSpan={13} className="p-3">
+                                  <td colSpan={12} className="p-3">
                                     <div className="bg-white rounded-lg border overflow-hidden">
                                       <table className="w-full text-sm">
                                         <thead className="bg-gray-100">

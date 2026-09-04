@@ -8010,6 +8010,10 @@ export default function RetailerOrders() {
           
           .tax-invoice-title { text-align: center; font-size: 14px; font-weight: bold; margin-bottom: 5px; }
           .company-name { text-align: center; font-size: 22px; font-weight: bold; color: #1a1a2e; margin-bottom: 15px; }
+          .brand-block { text-align: center; margin-bottom: 12px; }
+          .brand-block img { height: 60px; width: auto; display: block; margin: 0 auto 4px; }
+          .brand-block .brand-name { font-size: 24px; font-weight: bold; color: #14532D; letter-spacing: 2px; }
+          .brand-block .brand-tag { font-size: 9px; color: #6b7280; letter-spacing: 3px; margin-top: 2px; }
           
           .header-section { border: 1px solid #000; margin-bottom: 15px; }
           .header-row { display: flex; border-bottom: 1px solid #000; }
@@ -8043,8 +8047,12 @@ export default function RetailerOrders() {
         </style>
       </head>
       <body>
+        <div class="brand-block">
+          <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
+          <div class="brand-name">VEZLO</div>
+          <div class="brand-tag">FRESH PACKS. DAILY.</div>
+        </div>
         <div class="tax-invoice-title">Tax Invoice</div>
-        <div class="company-name">Mr Organix</div>
         
         <div class="header-section">
           <div class="header-row">
@@ -8262,13 +8270,13 @@ export default function RetailerOrders() {
             <div class="terms-header">Terms & Conditions:</div>
             Thanks for doing business with us!
             <br/><br/>
-            MR ORGANIX M.NO. 1638,<br/>
+            VEZLO (M.NO. 1638),<br/>
             Taleranwadi, Kesnand Taluka - Haveli<br/>
             Pune - 412207, Maharashtra<br/>
             Phone: 9145000250
           </div>
           <div class="footer-right">
-            <div class="signatory-label">For Mr Organix</div>
+            <div class="signatory-label">For Vezlo</div>
             <div class="signatory-name">Authorized Signatory</div>
           </div>
         </div>

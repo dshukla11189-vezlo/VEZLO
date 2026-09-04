@@ -1,6 +1,64 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 12) - Retailer Portal: Outer Invoice List Cleanup + VEZLO Branding on Invoice PDFs ✅
+
+**User request (screenshots + text):**
+1. Also remove the REJECTION column from the outer/summary Invoiced list on
+   the retailer portal (same "-XXX" confusion as before, one level up).
+2. Remove "Mr Organix" name from all the invoices and put "VEZLO" with the
+   logo everywhere the brand appears.
+
+**Fix #1 - Outer Invoiced list** (`frontend/src/pages/retailer/Dashboard.js`
+~lines 5652-5762):
+- Removed the `<th>REJECTION</th>` column header and the per-row
+  rejection `<td>` (which was rendering "-Rs XXX" in red).
+- Updated the two `colSpan={13}` fallbacks to `colSpan={12}` (empty state +
+  expanded-row spanner).
+
+**Fix #2 - Retailer PDF invoice** (`frontend/src/pages/retailer/Dashboard.js`
+~lines 2069-2170):
+- Replaced the plain `<h1>Mr Organix</h1>` header with the Vezlo logo image +
+  "VEZLO" heading + "FRESH PACKS. DAILY." tagline (matches Sidebar/Login).
+- Simplified the invoice line-items table: dropped Supplied Qty and Rejection
+  columns; kept `#, Item name, Qty (billable), Rate, Amount` - 5 clean cols.
+- Removed the conditional `Gross Value` and `(-) Rejections` summary lines.
+  Now shows `Sub Total -> Your Commission -> Invoice Amount` and (when
+  applicable) `Credit Notes Adjusted -> FINAL PAYABLE`.
+
+**Fix #3 - Admin Tax Invoice PDF** (`frontend/src/pages/admin/RetailerOrders.js`
+~lines 8010-8280):
+- Added a top brand block with Vezlo logo + "VEZLO" + tagline.
+- Removed the `<div class="company-name">Mr Organix</div>` heading.
+- Changed footer "For Mr Organix" -> "For Vezlo".
+- Changed footer address line "MR ORGANIX M.NO. 1638," -> "VEZLO (M.NO. 1638),"
+  (retains the real registration number, just re-labeled to brand).
+
+**Verification (Preview, jameel@gmail.com / Bagwan Fruit Shop):**
+- Outer Invoiced list: `S.NO / INVOICE / DATE / ITEMS / GROSS VALUE /
+  COMMISSION / RECEIVABLE / PAID / PENDING / PDF / STATUS` (11 data cols +
+  chevron = 12). No REJECTION column.
+- PDF invoice for BAG-INV-30AUG2026-001 (real rejections present):
+  * Header shows VEZLO logo + name + FRESH PACKS. DAILY.
+  * Table cols: `# / Item name / Qty / Rate / Amount`. No Supplied/Rejection.
+  * Summary: Sub Total Rs 2,182 -> Commission -Rs 327.30 -> Invoice Amount
+    Rs 1,854.70 -> Credit Notes Adjusted -Rs 1,013.20 -> FINAL PAYABLE
+    Rs 1,416.95. Zero "(-) Rejections" phantom line.
+  * String scan: "Mr Organix" NOT present anywhere in the invoice HTML.
+
+**Test-creds note:** Reset jameel@gmail.com password back to `retailer123`
+after brute-force lockout during automated testing. Documented in
+`/app/memory/test_credentials.md`.
+
+**Files Modified:**
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+- `/app/frontend/src/pages/admin/RetailerOrders.js`
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production when ready.
+
+---
+
+
 ### September 4, 2026 (Update 11) - Retailer Portal Invoice Expansion: Rejection Column Removed ✅
 
 **User bug report (via screen recording, Narang Super Mart 5 Aug invoice):**

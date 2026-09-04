@@ -1,6 +1,41 @@
 # Vezlo - Product Requirements Document
 
 
+### September 4, 2026 (Update 7) - Cashflow: "Today" Preset + Refresh Wired for Actual Cashflow ✅
+
+**User feedback:**
+> Recorded a ₹1830 Namo retailer payment and a ₹10,151 QC Ninjacart payment
+> today, but the Cashflow number did not change.
+
+**Root cause.** Both payments landed correctly in the DB with `payment_date`
+= 2026-09-04 (today), but the Dashboard's Cashflow box defaults to
+"Yesterday" (2026-09-03) so today's payments are legitimately outside the
+window. The Cashflow page's "This Month" range does pick them up (verified:
+`GET /api/cashflow/actual?from_date=2026-09-01&to_date=2026-09-04` returns
+retail ₹17,421 + qc ₹10,151.92 = ₹27,572.97 inflow).
+
+**What changed:**
+
+1. **Added "Today" preset to Dashboard Cashflow box** (`Dashboard.js`)
+   - Preset column now stacks Today / Yesterday / Last 7 Days / Last 30 Days.
+   - Verified: clicking Today shows +₹11,982.82 (₹1830.90 Namo + ₹10,151.92
+     Ninjacart) - matches the backend endpoint exactly.
+
+2. **Cashflow page's Refresh button now refreshes the actual-cashflow cards
+   too** (`Cashflow.js`)
+   - Extracted `fetchActualCashflow` from the useEffect into a
+     `useCallback`. The top-right Refresh button now calls both
+     `loadCashflowData()` (obligation view) AND `fetchActualCashflow()`
+     (bank-hit view), so if the admin records a payment inline and hits
+     Refresh, both rows update in one click.
+
+**Files Modified:**
+- `/app/frontend/src/pages/admin/Dashboard.js` - "Today" preset added.
+- `/app/frontend/src/pages/admin/Cashflow.js` - Refresh button rewired.
+
+---
+
+
 ### September 4, 2026 (Update 6) - Cashflow Follow-ups: Alignment + QC Inflow Wired ✅
 
 **User feedback:**

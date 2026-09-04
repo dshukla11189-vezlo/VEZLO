@@ -87,24 +87,22 @@ export default function Cashflow() {
   // ------------------------------------------------------------------
   const [actualCashflow, setActualCashflow] = useState(null);
   const [actualCashflowLoading, setActualCashflowLoading] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    async function fetchActual() {
-      setActualCashflowLoading(true);
-      try {
-        const r = await api.get('/api/cashflow/actual', {
-          params: { from_date: fromDate, to_date: toDate },
-        });
-        if (!cancelled) setActualCashflow(r.data);
-      } catch (err) {
-        if (!cancelled) setActualCashflow(null);
-      } finally {
-        if (!cancelled) setActualCashflowLoading(false);
-      }
+  const fetchActualCashflow = useCallback(async () => {
+    setActualCashflowLoading(true);
+    try {
+      const r = await api.get('/api/cashflow/actual', {
+        params: { from_date: fromDate, to_date: toDate },
+      });
+      setActualCashflow(r.data);
+    } catch (err) {
+      setActualCashflow(null);
+    } finally {
+      setActualCashflowLoading(false);
     }
-    fetchActual();
-    return () => { cancelled = true; };
   }, [fromDate, toDate]);
+  useEffect(() => {
+    fetchActualCashflow();
+  }, [fetchActualCashflow]);
 
   const loadCashflowData = useCallback(async () => {
     setLoading(true);
@@ -798,7 +796,7 @@ export default function Cashflow() {
             <p className="text-gray-500 text-sm">Track payables, receivables and net cashflow</p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={loadCashflowData} disabled={loading}>
+            <Button variant="outline" size="sm" onClick={() => { loadCashflowData(); fetchActualCashflow(); }} disabled={loading}>
               <RefreshCw size={14} className={`mr-1 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </Button>
           </div>

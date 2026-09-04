@@ -106,13 +106,16 @@ export default function AdminDashboard() {
   // it (cashflowPreset switches to 'custom').
   // ------------------------------------------------------------------
   const getISODate = (d) => d.toISOString().split('T')[0];
-  const [cashflowPreset, setCashflowPreset] = useState('yesterday'); // 'yesterday' | 'last7' | 'last30' | 'custom'
+  const [cashflowPreset, setCashflowPreset] = useState('yesterday'); // 'today' | 'yesterday' | 'last7' | 'last30' | 'custom'
   const [cashflowData, setCashflowData] = useState(null);
   const [cashflowLoading, setCashflowLoading] = useState(false);
   const cashflowRange = useMemo(() => {
     const today = new Date();
     const y = new Date(today);
     y.setDate(today.getDate() - 1);
+    if (cashflowPreset === 'today') {
+      return { from: getISODate(today), to: getISODate(today), label: 'Today' };
+    }
     if (cashflowPreset === 'yesterday') {
       return { from: getISODate(y), to: getISODate(y), label: 'Yesterday' };
     }
@@ -1655,6 +1658,7 @@ export default function AdminDashboard() {
           data-testid="dashboard-cashflow-preset-group"
         >
           {[
+            { id: 'today', label: 'Today' },
             { id: 'yesterday', label: 'Yesterday' },
             { id: 'last7', label: 'Last 7 Days' },
             { id: 'last30', label: 'Last 30 Days' },

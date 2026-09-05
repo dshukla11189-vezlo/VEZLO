@@ -138,13 +138,32 @@ def _forecast_ets(series: pd.Series, horizon: int, weekdays: list = None,
     Forecast using Holt-Winters ETS with weekly seasonality.
     Falls back to a ROBUST weekday-median approach when data is sparse.
 
+    HARDENED: any internal math error is swallowed and the function always
+    returns three finite non-negative arrays of length `horizon`.
+
     Args:
         series: settled_net_sales values (chronological order).
         horizon: number of days to forecast.
         weekdays: list of weekday numbers (0=Mon..6=Sun) for each forecast day.
         series_weekdays: list of weekday numbers for each observed data point.
     """
-    series = series.dropna().reset_index(drop=True)
+    def _zeros():
+        z = np.zeros(horizon, dtype=float)
+        return z, z.copy(), z.copy()
+
+    def _finite(a, minval=None):
+        """Guarantee a finite numeric numpy array; optional per-cell floor."""
+        a = np.asarray(a, dtype=float)
+        a = np.nan_to_num(a, nan=0.0, posinf=0.0, neginf=0.0)
+        if minval is not None:
+            a = np.maximum(a, minval)
+        return a
+
+    try:
+        series = pd.to_numeric(series, errors="coerce").dropna().reset_index(drop=True)
+    except Exception:
+        return _zeros()
+
     n = len(series)
     if n >= 14:
         try:
@@ -153,54 +172,75 @@ def _forecast_ets(series: pd.Series, horizon: int, weekdays: list = None,
                 seasonal_periods=7, initialization_method="estimated",
             )
             fit = model.fit(optimized=True, use_brute=False)
-            point = fit.forecast(horizon)
-            resid_std = float(np.std(fit.resid)) if len(fit.resid) > 0 else 0.0
+            point = np.asarray(fit.forecast(horizon), dtype=float)
+            try:
+                resid_arr = np.asarray(fit.resid, dtype=float)
+                resid_arr = resid_arr[np.isfinite(resid_arr)]
+                resid_std = float(np.std(resid_arr)) if resid_arr.size > 0 else 0.0
+            except Exception:
+                resid_std = 0.0
+            if not np.isfinite(resid_std):
+                resid_std = 0.0
             lower = point - 1.28 * resid_std
             upper = point + 1.28 * resid_std
-            return point.values, np.maximum(lower.values, 0), upper.values
+            return _finite(point, minval=0.0), _finite(lower, minval=0.0), _finite(upper, minval=0.0)
         except Exception as e:
             log.debug(f"[ETS] Failed, falling back to robust median: {e}")
 
     # --- Sparse-data fallback: robust weekday-median ---
-    # For each forecast day (with known weekday), use median of last few
-    # same-weekday observations. This is far more stable than EWM against
-    # single-day spikes in sparse series (e.g., festival stock-ups).
     if n == 0:
-        return np.zeros(horizon), np.zeros(horizon), np.zeros(horizon)
+        return _zeros()
 
-    overall_median = float(series.median())
-    overall_std = float(series.std()) if n > 1 else abs(overall_median * 0.25)
+    try:
+        overall_median = float(series.median())
+        if not np.isfinite(overall_median):
+            overall_median = 0.0
+        overall_std = float(series.std()) if n > 1 else abs(overall_median * 0.25)
+        if not np.isfinite(overall_std):
+            overall_std = abs(overall_median * 0.25)
 
-    point = np.zeros(horizon)
-    lower = np.zeros(horizon)
-    upper = np.zeros(horizon)
+        point = np.zeros(horizon, dtype=float)
+        lower = np.zeros(horizon, dtype=float)
+        upper = np.zeros(horizon, dtype=float)
 
-    for i in range(horizon):
-        # Find same-weekday historical values if we know weekdays
-        weekday_vals = None
-        if weekdays is not None and series_weekdays is not None and len(series_weekdays) == n:
-            target_wd = weekdays[i]
-            weekday_vals = [
-                float(v) for v, wd in zip(series, series_weekdays)
-                if wd == target_wd
-            ]
+        for i in range(horizon):
+            weekday_vals = None
+            if weekdays is not None and series_weekdays is not None and len(series_weekdays) == n:
+                target_wd = weekdays[i]
+                weekday_vals = [
+                    float(v) for v, wd in zip(series, series_weekdays)
+                    if wd == target_wd and pd.notna(v) and np.isfinite(v)
+                ]
 
-        if weekday_vals and len(weekday_vals) >= 2:
-            # Use median of last 6 same-weekday values (most recent bias)
-            recent = weekday_vals[-6:]
-            median_val = float(np.median(recent))
-            std_val = float(np.std(recent)) if len(recent) > 1 else abs(median_val * 0.25)
-        else:
-            # Fall back to overall median (robust against outliers)
-            recent_all = series.tail(14).tolist()
-            median_val = float(np.median(recent_all)) if recent_all else 0.0
-            std_val = overall_std
+            if weekday_vals and len(weekday_vals) >= 2:
+                recent = weekday_vals[-6:]
+                try:
+                    median_val = float(np.median(recent))
+                    std_val = float(np.std(recent)) if len(recent) > 1 else abs(median_val * 0.25)
+                except Exception:
+                    median_val = overall_median
+                    std_val = overall_std
+            else:
+                recent_all = series.tail(14).tolist()
+                try:
+                    median_val = float(np.median(recent_all)) if recent_all else 0.0
+                except Exception:
+                    median_val = overall_median
+                std_val = overall_std
 
-        point[i] = max(median_val, 0.0)
-        lower[i] = max(median_val - 1.28 * std_val, 0.0)
-        upper[i] = median_val + 1.28 * std_val
+            if not np.isfinite(median_val):
+                median_val = 0.0
+            if not np.isfinite(std_val):
+                std_val = 0.0
 
-    return point, lower, upper
+            point[i] = max(median_val, 0.0)
+            lower[i] = max(median_val - 1.28 * std_val, 0.0)
+            upper[i] = median_val + 1.28 * std_val
+
+        return _finite(point, minval=0.0), _finite(lower, minval=0.0), _finite(upper, minval=0.0)
+    except Exception as e:
+        log.debug(f"[ETS] Sparse fallback failed: {e}")
+        return _zeros()
 
 
 def _forecast_zone_prior(retailer_age: int, own_history: pd.DataFrame,
@@ -236,21 +276,60 @@ def _forecast_zone_prior(retailer_age: int, own_history: pd.DataFrame,
 # Post-processing
 # =============================================================================
 def _apply_rejection_dampener(point, lower, upper, recent_rej_rate, recent_data):
+    """HARDENED: any internal error returns inputs unchanged with ALERT_NONE."""
     alert = ALERT_NONE
-    if len(recent_data) >= CONSECUTIVE_HIGH_REJECTION_DAYS:
-        last_n = recent_data.tail(CONSECUTIVE_HIGH_REJECTION_DAYS)["rejection_rate"]
-        if (last_n > REJECTION_HIGH_THRESHOLD).all():
-            dampen = max(1.0 - float(recent_rej_rate) * 0.8, 0.1)
+    try:
+        point = np.nan_to_num(np.asarray(point, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+        lower = np.nan_to_num(np.asarray(lower, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+        upper = np.nan_to_num(np.asarray(upper, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+
+        try:
+            rej_rate_f = float(recent_rej_rate) if recent_rej_rate is not None else 0.0
+            if not np.isfinite(rej_rate_f):
+                rej_rate_f = 0.0
+        except (TypeError, ValueError):
+            rej_rate_f = 0.0
+
+        # Sustained-high-rejection dampener
+        if (
+            recent_data is not None
+            and hasattr(recent_data, "tail")
+            and "rejection_rate" in getattr(recent_data, "columns", [])
+            and len(recent_data) >= CONSECUTIVE_HIGH_REJECTION_DAYS
+        ):
+            last_n = pd.to_numeric(
+                recent_data.tail(CONSECUTIVE_HIGH_REJECTION_DAYS)["rejection_rate"],
+                errors="coerce",
+            ).dropna()
+            if (
+                len(last_n) >= CONSECUTIVE_HIGH_REJECTION_DAYS
+                and (last_n > REJECTION_HIGH_THRESHOLD).all()
+            ):
+                dampen = max(1.0 - rej_rate_f * 0.8, 0.1)
+                point = point * dampen
+                lower = lower * dampen
+                upper = upper * dampen
+                alert = ALERT_OVERSUPPLY
+                return np.maximum(point, 0), np.maximum(lower, 0), upper, alert
+
+        # Moderate-rejection dampener
+        if rej_rate_f > REJECTION_MODERATE_THRESHOLD:
+            dampen = max(1.0 - rej_rate_f * 0.4, 0.5)
             point = point * dampen
             lower = lower * dampen
             upper = upper * dampen
-            alert = ALERT_OVERSUPPLY
-    elif recent_rej_rate and recent_rej_rate > REJECTION_MODERATE_THRESHOLD:
-        dampen = max(1.0 - float(recent_rej_rate) * 0.4, 0.5)
-        point = point * dampen
-        lower = lower * dampen
-        upper = upper * dampen
-    return np.maximum(point, 0), np.maximum(lower, 0), upper, alert
+
+        return np.maximum(point, 0), np.maximum(lower, 0), upper, alert
+    except Exception as e:
+        log.debug(f"[REJECTION_DAMPENER] Skipped due to error: {e}")
+        try:
+            point = np.nan_to_num(np.asarray(point, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+            lower = np.nan_to_num(np.asarray(lower, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+            upper = np.nan_to_num(np.asarray(upper, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+            return np.maximum(point, 0), np.maximum(lower, 0), upper, ALERT_NONE
+        except Exception:
+            z = np.zeros(len(point) if hasattr(point, "__len__") else 1, dtype=float)
+            return z, z.copy(), z.copy(), ALERT_NONE
 
 
 def _apply_lifecycle_bias(point, lower, upper, lifecycle_duration: str):
@@ -269,25 +348,48 @@ def _apply_zone_cap(point, zone_median: float, retailer_own_median: float = 0.0)
 
     This respects high-volume retailers (whose own history exceeds zone
     median) while still preventing outlier explosions.
+
+    HARDENED: any internal error returns inputs unchanged with ALERT_NONE.
     """
     alert = ALERT_NONE
-    if not zone_median or zone_median <= 0:
+    try:
+        point = np.nan_to_num(np.asarray(point, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
+
+        try:
+            zone_median_f = float(zone_median) if zone_median is not None else 0.0
+            if not np.isfinite(zone_median_f):
+                zone_median_f = 0.0
+        except (TypeError, ValueError):
+            zone_median_f = 0.0
+
+        try:
+            retailer_own_f = float(retailer_own_median) if retailer_own_median is not None else 0.0
+            if not np.isfinite(retailer_own_f):
+                retailer_own_f = 0.0
+        except (TypeError, ValueError):
+            retailer_own_f = 0.0
+
+        if zone_median_f <= 0:
+            return point, alert
+
+        zone_cap = zone_median_f * ZONE_CAP_MULTIPLIER
+        retailer_cap = retailer_own_f * 1.2
+        effective_cap = max(zone_cap, retailer_cap)
+
+        if effective_cap > 0 and (point > effective_cap).any():
+            if (point > zone_median_f * ZONE_FLAG_HIGH).any() and retailer_own_f <= zone_median_f * 1.2:
+                alert = ALERT_ZONE_OUTLIER
+            point = np.minimum(point, effective_cap)
+
+        if point.size > 0 and (point < zone_median_f * ZONE_FLAG_LOW).all() and float(point.mean()) > 0:
+            alert = ALERT_ZONE_LOW
         return point, alert
-
-    zone_cap = zone_median * ZONE_CAP_MULTIPLIER
-    retailer_cap = (retailer_own_median or 0) * 1.2
-    effective_cap = max(zone_cap, retailer_cap)
-
-    if effective_cap > 0 and (point > effective_cap).any():
-        # Only flag as outlier if BOTH the zone AND the retailer's own history
-        # say it's high (protects legitimate high-volume retailers).
-        if (point > zone_median * ZONE_FLAG_HIGH).any() and retailer_own_median <= zone_median * 1.2:
-            alert = ALERT_ZONE_OUTLIER
-        point = np.minimum(point, effective_cap)
-
-    if (point < zone_median * ZONE_FLAG_LOW).all() and point.mean() > 0:
-        alert = ALERT_ZONE_LOW
-    return point, alert
+    except Exception as e:
+        log.debug(f"[ZONE_CAP] Skipped due to error: {e}")
+        try:
+            return np.nan_to_num(np.asarray(point, dtype=float), nan=0.0, posinf=0.0, neginf=0.0), ALERT_NONE
+        except Exception:
+            return np.zeros(len(point) if hasattr(point, "__len__") else 1, dtype=float), ALERT_NONE
 
 
 # =============================================================================
@@ -362,7 +464,17 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
             })
         X_pred = pd.DataFrame(feature_rows)[LGBM_FEATURES].fillna(0)
         point = np.maximum(lgbm_model.predict(X_pred), 0)
-        std_approx = float(net_sales_series.std()) if len(net_sales_series) > 1 else float(point.mean() * 0.15)
+        try:
+            if len(net_sales_series) > 1:
+                std_approx = float(net_sales_series.std())
+                if not np.isfinite(std_approx):
+                    std_approx = float(np.nan_to_num(point, nan=0.0).mean()) * 0.15
+            else:
+                std_approx = float(np.nan_to_num(point, nan=0.0).mean()) * 0.15
+            if not np.isfinite(std_approx):
+                std_approx = 0.0
+        except Exception:
+            std_approx = 0.0
         lower = np.maximum(point - 1.28 * std_approx, 0)
         upper = point + 1.28 * std_approx
         model_used = "lgbm"
@@ -382,10 +494,18 @@ def _forecast_group(grp: pd.DataFrame, lgbm_model, forecast_dates: list) -> list
 
     # Compute retailer's own recent median from settled history so the zone
     # cap doesn't unfairly pull down high-volume retailers.
-    if not settled_grp.empty:
-        settled_qtys = settled_grp["settled_net_sales"].dropna()
-        retailer_own_median = float(settled_qtys.median()) if not settled_qtys.empty else 0.0
-    else:
+    retailer_own_median = 0.0
+    try:
+        if not settled_grp.empty:
+            settled_qtys = pd.to_numeric(
+                settled_grp["settled_net_sales"], errors="coerce"
+            ).dropna()
+            if not settled_qtys.empty:
+                med = float(settled_qtys.median())
+                if np.isfinite(med):
+                    retailer_own_median = med
+    except Exception as e:
+        log.debug(f"[FORECAST_GROUP] retailer_own_median calc failed: {e}")
         retailer_own_median = 0.0
     point, zone_alert = _apply_zone_cap(point, zone_median, retailer_own_median)
 
@@ -507,6 +627,7 @@ def run_forecast(retailer_ids=None, today: date = None,
     forecast_dates = [today + timedelta(days=i + 1) for i in range(horizon)]
 
     all_rows = []
+    failed_groups = []
     groups = df.groupby(["retailer_id", "product_id", "variant_id"])
     total = len(groups)
     for i, ((rid, pid, vid), grp) in enumerate(groups):
@@ -515,10 +636,34 @@ def run_forecast(retailer_ids=None, today: date = None,
         try:
             rows = _forecast_group(grp, model, forecast_dates)
             all_rows.extend(rows)
-        except Exception as e:
-            log.warning(f"[FORECAST] Failed for ({rid}, {pid}, {vid}): {e}")
+        except Exception:
+            # Enrich the log with retailer/product/tier context so silent
+            # per-group failures are debuggable from production logs alone.
+            try:
+                latest = grp.iloc[-1]
+                r_name = latest.get("retailer_name") or latest.get("company_name") or "?"
+                p_name = latest.get("product_name") or "?"
+                tier = latest.get("retailer_tier") or "?"
+                n_rows = len(grp)
+            except Exception:
+                r_name, p_name, tier, n_rows = "?", "?", "?", -1
+            log.exception(
+                "[FORECAST] Group failed retailer=%r(id=%s) product=%r(id=%s) variant=%s tier=%s rows=%d",
+                r_name, rid, p_name, pid, vid, tier, n_rows,
+            )
+            failed_groups.append({
+                "retailer_id": rid, "retailer_name": r_name,
+                "product_id": pid, "product_name": p_name,
+                "variant_id": vid, "tier": tier,
+            })
 
     written = _write_forecasts(db, all_rows)
+    if failed_groups:
+        log.warning(
+            "[FORECAST] %d group(s) failed out of %d — see stack traces above. "
+            "Downstream historical-average fallback will cover affected retailers.",
+            len(failed_groups), total,
+        )
     log.info(f"[FORECAST] Wrote {written} rows across {total} groups.")
 
     # Model-usage breakdown for audit
@@ -532,5 +677,7 @@ def run_forecast(retailer_ids=None, today: date = None,
         "forecasts": len(all_rows),
         "groups": total,
         "written": written,
+        "failed_groups": len(failed_groups),
+        "failed_group_examples": failed_groups[:10],
         "model_breakdown": breakdown,
     }

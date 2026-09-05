@@ -1,6 +1,51 @@
 # Vezlo - Product Requirements Document
 
 
+### September 5, 2026 (Update 16) - Forecast Pipeline Hardening: No More Silent Group Failures ✅
+
+**User request:** Harden the ETS forecast path (`_forecast_ets`, `_apply_rejection_dampener`, `_apply_zone_cap`, residual/std math) so a group cannot throw for Growing/Established-tier retailers; ensure the service-layer historical fallback still runs when a group errors; change silent `log.warning` at `run_forecast:~519` to `log.exception` with retailer+product context; fix the misleading "no dispatch history yet" message.
+
+**Changes shipped:**
+
+1. **`forecasting/forecast_model.py` - hardened math**:
+   * `_forecast_ets`: coerces input via `pd.to_numeric(errors="coerce")`, wraps statsmodels path and sparse-fallback path in try/except, guards `std`/`median` calls, guarantees 3 finite non-negative arrays of length `horizon`. Verified all-NaN input returns `[0,0,0]`.
+   * `_apply_rejection_dampener`: missing `rejection_rate` column no longer throws; NaN `recent_rej_rate` coerced to 0; inner failure returns inputs sanitized with `ALERT_NONE`.
+   * `_apply_zone_cap`: `zone_median=None`/NaN safely no-ops; Inf/NaN in `point` coerced to 0; retailer_own_median coerced with same guards.
+   * `_forecast_group` LGBM path: `std_approx` now finite-safe (single-value NaN std falls back to `point.mean()*0.15`).
+   * `retailer_own_median` calc wrapped in try/except with `pd.to_numeric` coercion.
+
+2. **`forecasting/forecast_model.py` - loud logging**:
+   * Replaced `log.warning(f"[FORECAST] Failed for ({rid}, {pid}, {vid}): {e}")` with `log.exception(...)` including retailer_name, retailer_id, product_name, product_id, variant_id, tier, group-row-count.
+   * `run_forecast` now tracks a `failed_groups` list and emits a summary warning at end.
+   * Return dict gains `failed_groups: int` and `failed_group_examples: list[dict]` so schedulers/admin UI can surface these.
+
+3. **`forecasting/service.py` - distinguish compute-error vs empty-history**:
+   * Empty forecasts branch now checks for `retailer_indents` in last 30d OR any `qc_grns` items ever dispatched to this retailer.
+   * If activity found → message says "Forecast pipeline produced no rows... model raised an error for every product group for this retailer — check backend logs for '[FORECAST] Group failed retailer=...'. A historical-average fallback will be attempted downstream."
+   * If no activity → "No forecast could be generated for X on Y. This retailer has no dispatch or indent history in the last 30 days."
+   * New response field `compute_error_suspected: bool`.
+
+4. **Service-layer historical fallback still runs on compute error** (verified):
+   * `generate_auto_indent_for_retailer` fallback in `_generate_auto_indent_v2` fires on `result.get("success") == False` regardless of why - already covered by Update 15's refactor.
+
+**Verification (end-to-end tests on Preview):**
+* All-NaN input to `_forecast_ets` returns `[0,0,0]` finite arrays ✓
+* `_apply_rejection_dampener` with NaN rate + NaN column returns inputs unchanged ✓
+* `_apply_zone_cap` with `[Inf, 10, 3]` + NaN zone_median returns `[0, 10, 3]` ✓
+* Ghost retailer (no history) → `compute_error_suspected=False`, "no history" message ✓
+* Jai Bhawani with simulated pipeline crash → `compute_error_suspected=True`, message points to `[FORECAST] Group failed retailer=...` log lines ✓
+* Auto-indent for Jai Bhawani with simulated pipeline crash → historical_avg fallback fires, emits 90 products ✓
+* `run_forecast` return schema now includes `failed_groups: 0, failed_group_examples: []` for a clean run ✓
+
+**Files Modified:**
+- `/app/backend/forecasting/forecast_model.py`
+- `/app/backend/forecasting/service.py`
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Once redeployed, per-retailer forecast failures on production will emit full stack traces with retailer+product context, and any retailer with dispatch history keeps getting an indent from the historical-average fallback even if the statistical model completely fails.
+
+---
+
+
 ### September 5, 2026 (Update 15) - Auto-Indent Coverage: Historical Fallback + Pandas Crash + Diagnostics ✅
 
 **User bug report:** Jai Bhawani and Welcom SM Rajaram Bridge (both on

@@ -193,18 +193,62 @@ async def _compute_order_suggestions(
         fallback_used = True
 
     if not forecasts:
+        # Distinguish "genuinely no dispatch history" from "pipeline errored
+        # for this retailer". Both surface as an empty forecasts collection,
+        # but the actionable diagnosis is very different.
+        # Signal we look for: any settled qc_grn dispatch OR retailer_indent
+        # in the last 30 days. If either exists, this is a compute failure.
+        has_dispatch_signal = False
+        try:
+            window_start_iso = (target_date - timedelta(days=30)).isoformat()
+            indent_hint = await db.retailer_indents.find_one(
+                {
+                    "retailer_id": retailer_id,
+                    "indent_date": {
+                        "$gte": window_start_iso,
+                        "$lt": target_iso + "T23:59:59",
+                    },
+                },
+                {"_id": 0, "id": 1},
+            )
+            if indent_hint:
+                has_dispatch_signal = True
+            else:
+                grn_hint = await db.qc_grns.find_one(
+                    {"items.retailer_id": retailer_id},
+                    {"_id": 0, "id": 1},
+                )
+                has_dispatch_signal = bool(grn_hint)
+        except Exception:
+            has_dispatch_signal = False
+
+        if has_dispatch_signal:
+            message = (
+                f"Forecast pipeline produced no rows for {retailer_name} on {target_iso}, "
+                "but recent dispatch/indent activity was found. This usually means the model "
+                "raised an error for every product group for this retailer — check backend "
+                "logs for lines starting with '[FORECAST] Group failed retailer=...'. "
+                "A historical-average fallback will be attempted downstream."
+            )
+        else:
+            message = (
+                f"No forecast could be generated for {retailer_name} on {target_iso}. "
+                "This retailer has no dispatch or indent history in the last 30 days."
+            )
+
+        log.info(f"[SUGGESTIONS] Empty forecast for {retailer_name}: "
+                 f"has_dispatch_signal={has_dispatch_signal}")
+
         return {
             "success": False,
-            "message": (
-                f"No forecast could be generated for {retailer_name} on {target_iso}. "
-                "This retailer may have no dispatch history yet."
-            ),
+            "message": message,
             "items": [],
             "filtered_products": [],
             "filtered_products_summary": {},
             "tier": "Unknown",
             "model_used": "none",
             "fallback_used": fallback_used,
+            "compute_error_suspected": has_dispatch_signal,
         }
 
     # Map product_id -> currently-in-use variant (for downstream dispatch/invoice)

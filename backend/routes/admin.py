@@ -262,6 +262,215 @@ async def get_retailer_order_suggestions(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/admin/forecast-diagnostics")
+async def forecast_diagnostics(
+    query: str = None,
+    target_date: str = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Diagnose WHY a retailer isn't getting demand-forecast suggestions.
+
+    Usage:
+        GET /api/admin/forecast-diagnostics?query=jai%20bhawani
+        GET /api/admin/forecast-diagnostics?query=<retailer_id>
+        GET /api/admin/forecast-diagnostics?query=welcome%20super
+
+    Returns a per-retailer JSON breakdown so admin can pinpoint the failure
+    (missing user, no dispatch history, all products filtered as dormant/
+    infrequent/below-min, forecast pipeline error, etc.).
+    """
+    from forecasting.config import (
+        COLLECTION_FORECASTS,
+        DISPATCH_FREQUENCY_MIN_THRESHOLD,
+        RECENT_ACTIVITY_MIN_DAYS,
+        AUTO_INDENT_BUFFER_PCT,
+        AUTO_INDENT_MIN_QTY,
+    )
+
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+    if not query:
+        raise HTTPException(status_code=400, detail="query required (retailer name or id)")
+
+    try:
+        if target_date:
+            tgt = datetime.strptime(target_date, "%Y-%m-%d").date()
+        else:
+            tgt = (datetime.now(timezone.utc) + timedelta(days=1)).date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="target_date must be YYYY-MM-DD")
+
+    # Find candidate retailers (fuzzy match on business_name / company_name / name / email / id)
+    q = (query or "").strip()
+    candidate_ids = set()
+
+    # Exact id match
+    async for r in db.retailers.find({"id": q}, {"id": 1}):
+        candidate_ids.add(r["id"])
+    async for u in db.users.find({"id": q, "role": "retailer"}, {"id": 1}):
+        candidate_ids.add(u["id"])
+
+    # Fuzzy match by name
+    async for r in db.retailers.find({"$or": [
+        {"business_name": {"$regex": q, "$options": "i"}},
+        {"name":          {"$regex": q, "$options": "i"}},
+        {"shop_name":     {"$regex": q, "$options": "i"}},
+    ]}, {"id": 1}):
+        candidate_ids.add(r["id"])
+    async for u in db.users.find({"role": "retailer", "$or": [
+        {"company_name": {"$regex": q, "$options": "i"}},
+        {"name":         {"$regex": q, "$options": "i"}},
+        {"email":        {"$regex": q, "$options": "i"}},
+    ]}, {"id": 1}):
+        candidate_ids.add(u["id"])
+
+    if not candidate_ids:
+        return {
+            "query": q,
+            "target_date": tgt.isoformat(),
+            "candidates": [],
+            "message": "No retailer matched query. Try full/partial business_name, email, or the retailer id."
+        }
+
+    thresholds = {
+        "DISPATCH_FREQUENCY_MIN_THRESHOLD": DISPATCH_FREQUENCY_MIN_THRESHOLD,
+        "RECENT_ACTIVITY_MIN_DAYS": RECENT_ACTIVITY_MIN_DAYS,
+        "AUTO_INDENT_BUFFER_PCT": AUTO_INDENT_BUFFER_PCT,
+        "AUTO_INDENT_MIN_QTY": AUTO_INDENT_MIN_QTY,
+    }
+
+    now = datetime.now(timezone.utc)
+    tgt_iso = tgt.isoformat()
+    thirty_ago = (tgt - timedelta(days=30)).isoformat()
+    seven_ago = (tgt - timedelta(days=7)).isoformat()
+
+    report = []
+    for rid in candidate_ids:
+        r_doc = await db.retailers.find_one({"id": rid}, {"_id": 0}) or {}
+        u_doc = await db.users.find_one({"id": rid, "role": "retailer"}, {"_id": 0, "password": 0}) or {}
+
+        # Dispatch history in last 30 days (qc_grns items that were dispatched to this retailer)
+        # Look through retailer_indents to gauge activity
+        indents_30 = await db.retailer_indents.count_documents({
+            "retailer_id": rid,
+            "indent_date": {"$gte": thirty_ago, "$lt": tgt_iso + "T23:59:59"},
+        })
+        indents_7 = await db.retailer_indents.count_documents({
+            "retailer_id": rid,
+            "indent_date": {"$gte": seven_ago, "$lt": tgt_iso + "T23:59:59"},
+        })
+        invoices_30 = await db.retailer_invoices.count_documents({
+            "retailer_id": rid,
+            "invoice_date": {"$gte": thirty_ago, "$lt": tgt_iso + "T23:59:59"},
+        })
+
+        # Forecasts already stored for target_date
+        forecasts_stored = await db[COLLECTION_FORECASTS].count_documents({
+            "retailer_id": rid,
+            "forecast_date": tgt_iso,
+        })
+
+        # Try running suggestions with the actual computation path
+        suggestion_result = None
+        error_msg = None
+        try:
+            merged_retailer = {**(r_doc or {}), **(u_doc or {}), "id": rid}
+            suggestion_result = await get_order_suggestions(
+                db=db, retailer=merged_retailer, target_date=tgt, extra_buffer_pct=0.0,
+            )
+        except Exception as e:
+            error_msg = f"{type(e).__name__}: {e}"
+
+        # Historical fallback size (matches /order-suggestions/ fallback logic)
+        historical_pids = set()
+        past_docs = await db.retailer_indents.find(
+            {
+                "retailer_id": rid,
+                "indent_date": {
+                    "$gte": (tgt - timedelta(days=30)).isoformat(),
+                    "$lt": tgt.isoformat() + "T23:59:59",
+                },
+            },
+            {"_id": 0, "indent_date": 1, "items": 1},
+        ).to_list(500)
+        for d in past_docs:
+            if str(d.get("indent_date", ""))[:10] == tgt_iso:
+                continue
+            for it in (d.get("items") or []):
+                pid = it.get("product_id")
+                try:
+                    if pid and float(it.get("quantity") or 0) > 0:
+                        historical_pids.add(pid)
+                except (TypeError, ValueError):
+                    pass
+
+        # Summarize filtered products
+        s = suggestion_result or {}
+        summary = s.get("filtered_products_summary", {}) or {}
+        first_filtered_examples = (s.get("filtered_products") or [])[:5]
+
+        # DIAGNOSIS - text-based root cause
+        diagnosis = []
+        if not u_doc:
+            diagnosis.append("USER_MISSING: no row in `users` collection with role=retailer for this id. Fix by seeding user record.")
+        if not r_doc:
+            diagnosis.append("RETAILER_MISSING: no row in `retailers` collection for this id.")
+        if not s.get("success"):
+            diagnosis.append(f"FORECAST_FAILED: {s.get('message','unknown')}")
+        elif not s.get("items"):
+            counts = summary
+            if counts.get("dormant_count", 0) or counts.get("infrequent_count", 0) or counts.get("below_min_count", 0):
+                diagnosis.append(
+                    "ALL_FILTERED: forecast produced rows but every product was filtered out — "
+                    f"{counts.get('dormant_count',0)} dormant, "
+                    f"{counts.get('infrequent_count',0)} infrequent (dispatched <15% of days AND 0 last 7 days), "
+                    f"{counts.get('below_min_count',0)} below-min-qty. Retailer probably has sparse or old dispatch history."
+                )
+            else:
+                diagnosis.append("FORECAST_EMPTY: forecast succeeded but produced zero product rows. Likely no dispatch history at all.")
+        else:
+            diagnosis.append(f"OK: {len(s['items'])} AI suggestions ready.")
+        if error_msg:
+            diagnosis.append(f"EXCEPTION: {error_msg}")
+
+        report.append({
+            "retailer_id": rid,
+            "in_retailers_collection": bool(r_doc),
+            "in_users_collection_as_retailer": bool(u_doc),
+            "business_name": r_doc.get("business_name") or u_doc.get("company_name") or u_doc.get("name"),
+            "email": u_doc.get("email") or r_doc.get("email"),
+            "is_active": r_doc.get("is_active", u_doc.get("is_active", "?")),
+            "target_date": tgt_iso,
+            "activity": {
+                "indents_last_30_days": indents_30,
+                "indents_last_7_days": indents_7,
+                "invoices_last_30_days": invoices_30,
+                "historical_products_last_30_days": len(historical_pids),
+            },
+            "forecast": {
+                "stored_rows_for_target_date": forecasts_stored,
+                "tier": s.get("tier"),
+                "model_used": s.get("model_used"),
+                "fallback_used": s.get("fallback_used"),
+                "success": s.get("success"),
+                "items_count": len(s.get("items", []) or []),
+                "filtered_summary": summary,
+                "first_filtered_examples": first_filtered_examples,
+                "top_level_message": s.get("message"),
+            },
+            "diagnosis": diagnosis,
+        })
+
+    return {
+        "query": q,
+        "target_date": tgt_iso,
+        "thresholds": thresholds,
+        "candidates_found": len(report),
+        "results": report,
+    }
+
+
 @router.post("/admin/rebuild-forecasts")
 async def rebuild_forecasts(current_user: dict = Depends(get_current_user)):
     """

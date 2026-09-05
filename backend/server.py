@@ -1110,6 +1110,14 @@ async def startup_event():
             await db.variable_expenses.create_index([("date", -1)])
             await db.variable_expenses.create_index([("date", -1), ("vendor_id", 1)])
             
+            # Forecasting: feature table + forecasts - queried by (retailer, product, variant, date)
+            await db.vf_feature_table.create_index(
+                [("retailer_id", 1), ("product_id", 1), ("variant_id", 1), ("dispatch_date", -1)]
+            )
+            await db.vf_forecasts.create_index(
+                [("retailer_id", 1), ("product_id", 1), ("variant_id", 1), ("forecast_date", -1)]
+            )
+            
             # Users - for role-based queries
             await db.users.create_index([("role", 1), ("assigned_to", 1)])
             

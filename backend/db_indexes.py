@@ -90,6 +90,18 @@ async def create_indexes(db):
         await db.variable_expenses.create_index([("date", -1), ("vendor_id", 1)])
         logger.info("Created indexes on variable_expenses")
         
+        # Forecasting Feature Table - queried by (retailer, product, variant, dispatch_date)
+        await db.vf_feature_table.create_index(
+            [("retailer_id", 1), ("product_id", 1), ("variant_id", 1), ("dispatch_date", -1)]
+        )
+        logger.info("Created indexes on vf_feature_table")
+        
+        # Forecasts - queried by (retailer, product, variant, forecast_date)
+        await db.vf_forecasts.create_index(
+            [("retailer_id", 1), ("product_id", 1), ("variant_id", 1), ("forecast_date", -1)]
+        )
+        logger.info("Created indexes on vf_forecasts")
+        
         # ==================== ID/LOOKUP INDEXES ====================
         
         # Users - frequently queried by ID, email, role

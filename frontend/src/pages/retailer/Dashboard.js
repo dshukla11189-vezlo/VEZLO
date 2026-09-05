@@ -1220,18 +1220,26 @@ export default function RetailerDashboard({
     }
 
     try {
-      await api.post('/api/retailer-indents', {
+      const resp = await api.post('/api/retailer-indents', {
         retailer_id: dashboardData?.retailer?.id,
         indent_date: new Date(indentForm.indent_date).toISOString(),
         items: indentForm.items,
         remarks: indentForm.remarks
       });
-      toast.success('Indent created successfully');
+      if (resp?.data?.wasUpdate) {
+        toast.success('Existing indent for this date was updated (no duplicate created)');
+      } else {
+        toast.success('Indent created successfully');
+      }
       setShowIndentModal(false);
       resetIndentForm();
       loadData();
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to create indent');
+      if (error?.response?.status === 409) {
+        toast.error(error.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+      } else {
+        toast.error(error.response?.data?.detail || 'Failed to create indent');
+      }
     }
   };
 
@@ -1509,19 +1517,24 @@ export default function RetailerDashboard({
       }
 
       // Use field-team endpoint when in fieldTeamMode, regular retailer endpoint otherwise
+      let placeResp;
       if (fieldTeamMode && effectiveRetailerId) {
-        await api.post(`/api/field-team/retailer/${effectiveRetailerId}/indent`, {
+        placeResp = await api.post(`/api/field-team/retailer/${effectiveRetailerId}/indent`, {
           indent_date: indentDateStr,
           items
         });
       } else {
-        await api.post('/api/retailer-indents', {
+        placeResp = await api.post('/api/retailer-indents', {
           indent_date: indentDateStr,
           items
         });
       }
 
-      toast.success('Order placed successfully!');
+      if (placeResp?.data?.wasUpdate) {
+        toast.success('Existing indent for this date was updated (no duplicate created)');
+      } else {
+        toast.success('Order placed successfully!');
+      }
       
       // Clear the cart draft from localStorage
       const retailerIdForDraft = fieldTeamMode ? selectedRetailerId : (dashboardData?.retailer?.id || 'self');
@@ -1537,8 +1550,12 @@ export default function RetailerDashboard({
       setOrdersSubTab('pending');
     } catch (error) {
       console.error('Failed to place order:', error);
-      const errorMsg = error.response?.data?.detail || 'Failed to place order';
-      toast.error(typeof errorMsg === 'object' ? JSON.stringify(errorMsg) : errorMsg);
+      if (error?.response?.status === 409) {
+        toast.error(error.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+      } else {
+        const errorMsg = error.response?.data?.detail || 'Failed to place order';
+        toast.error(typeof errorMsg === 'object' ? JSON.stringify(errorMsg) : errorMsg);
+      }
     } finally {
       setSavingIndent(false);
     }
@@ -1628,6 +1645,43 @@ export default function RetailerDashboard({
       setSavingIndent(false);
     }
   };
+
+  // Look up an existing indent for (retailer, date). Returns
+  //   { status: 'locked' | 'pending' | 'none', indent?, message? }
+  // - locked   -> already dispatched/invoiced; caller should block creation
+  // - pending  -> should be edited-in-place (backend POST is idempotent)
+  // - none     -> normal fresh-create flow
+  const lookupExistingIndentForDate = useCallback(async (retailerId, targetDate) => {
+    if (!retailerId || !targetDate) return { status: 'none' };
+    try {
+      const resp = await api.get('/api/retailer-indents', {
+        params: {
+          retailer_id: retailerId,
+          start_date: targetDate,
+          end_date: targetDate,
+          limit: 5,
+        },
+      });
+      const rows = (resp.data || []).filter(
+        r => String(r.indent_date || '').slice(0, 10) === targetDate
+      );
+      if (rows.length === 0) return { status: 'none' };
+      // Prefer the newest row if somehow multiple exist for the same date.
+      const indent = rows.sort((a, b) =>
+        String(b.created_at || '').localeCompare(String(a.created_at || ''))
+      )[0];
+      const st = String(indent.status || '').toLowerCase();
+      const locked = ['partial', 'dispatched', 'invoiced', 'completed'].includes(st);
+      return {
+        status: locked ? 'locked' : 'pending',
+        indent,
+      };
+    } catch (err) {
+      // Non-fatal – proceed as if there's no existing indent
+      console.warn('[EXISTING_INDENT_LOOKUP] failed:', err?.message);
+      return { status: 'none' };
+    }
+  }, []);
 
   // Fetch v2 model suggestions and pre-populate the Create Order cart.
   // Only runs in create-new mode (not edit mode) so we don't overwrite what
@@ -1762,7 +1816,70 @@ export default function RetailerDashboard({
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     const targetDate = getLocalDateString(tomorrow);
-    fetchOrderSuggestions(targetDate, true);
+
+    (async () => {
+      // Step 1: check for an existing indent for tomorrow.
+      const lookup = await lookupExistingIndentForDate(retailerId, targetDate);
+
+      if (lookup.status === 'locked') {
+        toast.error(
+          `Order already dispatched for ${targetDate}. Select a new date and create order.`
+        );
+        setSuggestionsMeta({
+          success: false,
+          message: `An indent for ${targetDate} was already dispatched/invoiced and cannot be edited.`,
+          locked: true,
+        });
+        return;
+      }
+
+      if (lookup.status === 'pending' && lookup.indent) {
+        // Pre-fill the cart from the existing pending indent, then overlay
+        // suggestion badges (Sug/Diff) without touching the cart.
+        const prefilled = {};
+        (lookup.indent.items || []).forEach(item => {
+          const catItem = catalogue.find(c => c.product_id === item.product_id);
+          if (!catItem) return;
+          const variantId = item.variant_id
+            || (catItem.variants || []).find(v => !v.startsWith('unit_'))
+            || '';
+          if (!variantId) return;
+          const key = `${item.product_id}_${variantId}`;
+          let purchaseWeightName = '';
+          if (['Piece', 'Packet'].includes(catItem.purchase_unit)) {
+            const weightId = catItem.purchase_weights?.[0] || catItem.purchase_weight_variant;
+            if (weightId) {
+              const pkg = packagings.find(p => p.id === weightId);
+              purchaseWeightName = pkg ? pkg.name : '';
+            }
+          }
+          prefilled[key] = {
+            product_id: item.product_id,
+            product_name: catItem.product_name,
+            product_name_hi: catItem.product_name_hi,
+            product_name_mr: catItem.product_name_mr,
+            category: catItem.category,
+            image_url: catItem.image_url,
+            variant_id: variantId,
+            variant_name: item.variant_name || getVariantName(variantId, item.product_id) || '',
+            purchase_unit: catItem.purchase_unit || '',
+            purchase_weight_name: purchaseWeightName,
+            quantity: item.quantity || 0,
+            from_existing_indent: true,
+          };
+        });
+        setCart(prefilled);
+        // Overlay suggestions without touching cart quantities
+        await fetchOrderSuggestions(targetDate, false);
+        toast(`Loaded existing indent for ${targetDate}. Edit and re-submit to update.`, {
+          duration: 4500,
+        });
+        return;
+      }
+
+      // No existing indent — normal fresh-create with AI pre-population.
+      fetchOrderSuggestions(targetDate, true);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, editingIndentId, catalogueLoading, catalogue.length, dashboardData?.retailer?.id, selectedRetailerId, fieldTeamMode]);
 
@@ -1882,20 +1999,28 @@ export default function RetailerDashboard({
         });
         toast.success('Indent updated successfully');
       } else {
-        await api.post('/api/retailer-indents', {
+        const resp = await api.post('/api/retailer-indents', {
           retailer_id: dashboardData?.retailer?.id,
           indent_date: createIndentDate,  // Already in YYYY-MM-DD format
           items: items,
           remarks: ''
         });
-        toast.success('Indent created successfully');
+        if (resp?.data?.wasUpdate) {
+          toast.success(`Existing indent for ${createIndentDate} was updated (no duplicate created)`);
+        } else {
+          toast.success('Indent created successfully');
+        }
       }
       setShowCreateIndentModal(false);
       setIndentSearchQuery(''); // Reset search
       loadData();
     } catch (error) {
-      const errorMsg = error.response?.data?.detail || 'Failed to save indent';
-      toast.error(errorMsg);
+      if (error?.response?.status === 409) {
+        toast.error(error.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+      } else {
+        const errorMsg = error.response?.data?.detail || 'Failed to save indent';
+        toast.error(errorMsg);
+      }
       console.error('Indent save error:', error.response?.data || error);
     } finally {
       setSavingIndent(false);

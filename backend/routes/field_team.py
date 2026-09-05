@@ -572,6 +572,70 @@ async def create_indent_for_retailer(
     import uuid
     from models import RetailerIndent
     
+    # Normalize indent_date to YYYY-MM-DD once
+    if isinstance(input.indent_date, datetime):
+        indent_date_str = input.indent_date.strftime("%Y-%m-%d")
+    else:
+        indent_date_str = str(input.indent_date)[:10]
+
+    # -------------------------------------------------------------------
+    # DE-DUP: one indent per (retailer, date). Same policy as
+    # /api/retailer-indents:
+    #   * status locked (partial/dispatched/invoiced/completed) -> 409
+    #   * status pending  -> upsert (replace items, log to revision_history)
+    #   * no existing     -> insert new
+    # -------------------------------------------------------------------
+    existing = await db.retailer_indents.find_one({
+        "retailer_id": retailer_id,
+        "indent_date": indent_date_str,
+    })
+    if existing:
+        locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
+        if (existing.get("status") or "").lower() in locked_statuses:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Order already dispatched for the selected date "
+                    f"({indent_date_str}). Select a new date and create order."
+                ),
+            )
+        prev_items = existing.get("items") or []
+        rev_history = list(existing.get("revision_history") or [])
+        rev_history.append({
+            "revised_at": datetime.now(timezone.utc).isoformat(),
+            "revised_by": field_team_id,
+            "revised_by_role": "field_team",
+            "revised_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
+            "previous_item_count": len(prev_items),
+            "new_item_count": len(resolved_items),
+            "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
+            "new_total_qty": sum(float(i.get("quantity") or 0) for i in resolved_items),
+            "reason": "upsert_from_field_team_endpoint",
+        })
+        await db.retailer_indents.update_one(
+            {"id": existing["id"]},
+            {"$set": {
+                "items": resolved_items,
+                "remarks": input.remarks or existing.get("remarks", ""),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_by": field_team_id,
+                "updated_by_role": "field_team",
+                "is_revised": True,
+                "last_revised_on": datetime.now(timezone.utc).isoformat(),
+                "last_revised_by": field_team_id,
+                "last_revised_by_role": "field_team",
+                "last_revised_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
+                "revision_history": rev_history,
+            }},
+        )
+        logger.info(f"Field team {field_team_id} UPDATED existing pending indent {existing['id']} for retailer {retailer_id}")
+        return {
+            "id": existing["id"],
+            "wasUpdate": True,
+            "previous_status": existing.get("status", "pending"),
+            "message": "Existing indent updated for this date.",
+        }
+
     indent = RetailerIndent(
         retailer_id=retailer_id,
         retailer_name=retailer.get("company_name") or retailer.get("name", "Unknown"),
@@ -583,11 +647,7 @@ async def create_indent_for_retailer(
     )
     
     doc = indent.model_dump()
-    # Store indent_date as YYYY-MM-DD string
-    if isinstance(doc["indent_date"], datetime):
-        doc["indent_date"] = doc["indent_date"].strftime("%Y-%m-%d")
-    else:
-        doc["indent_date"] = str(doc["indent_date"])[:10]
+    doc["indent_date"] = indent_date_str
     doc["created_at"] = doc["created_at"].isoformat()
     doc["created_by_field_team"] = True
     doc["field_team_id"] = field_team_id
@@ -596,7 +656,7 @@ async def create_indent_for_retailer(
     
     logger.info(f"Field team {field_team_id} created indent {indent.id} for retailer {retailer_id}")
     
-    return {"id": indent.id, "message": "Indent created successfully on behalf of retailer"}
+    return {"id": indent.id, "wasUpdate": False, "message": "Indent created successfully on behalf of retailer"}
 
 
 @router.get("/field-team/retailer/{retailer_id}/payment-details")

@@ -393,6 +393,8 @@ export default function FieldTeamDashboard() {
   };
 
   // Step 1: Fetch v2 model suggestions (read-only, no DB write)
+  // If an indent already exists for (retailer, date), pre-fill from it so
+  // FT edits the existing indent instead of duplicating.
   const handleLoadSuggestions = async () => {
     if (!autoIndentRetailer || !autoIndentDate) {
       toast.error('Please select a date');
@@ -400,10 +402,114 @@ export default function FieldTeamDashboard() {
     }
     setAutoIndentLoading(true);
     try {
+      // Step A: look up any existing indent for this date
+      let existingIndent = null;
+      let existingLocked = false;
+      try {
+        const listResp = await api.get('/api/retailer-indents', {
+          params: {
+            retailer_id: autoIndentRetailer.retailer_id,
+            start_date: autoIndentDate,
+            end_date: autoIndentDate,
+            limit: 5,
+          },
+        });
+        const rows = (listResp.data || []).filter(
+          r => String(r.indent_date || '').slice(0, 10) === autoIndentDate
+        );
+        if (rows.length > 0) {
+          existingIndent = rows.sort((a, b) =>
+            String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          )[0];
+          const st = String(existingIndent.status || '').toLowerCase();
+          existingLocked = ['partial', 'dispatched', 'invoiced', 'completed'].includes(st);
+        }
+      } catch (_) { /* non-fatal */ }
+
+      if (existingLocked) {
+        toast.error(
+          `Order already dispatched for ${autoIndentDate}. Select a new date and create order.`
+        );
+        return;
+      }
+
+      // Step B: fetch AI suggestions (may or may not be used depending on existing)
       const resp = await api.get(`/api/order-suggestions/${autoIndentRetailer.retailer_id}`, {
         params: { target_date: autoIndentDate, buffer_pct: 0 },
       });
       const data = resp.data || {};
+
+      // Build AI Sug map keyed by (product_id, variant_id) for overlay
+      const sugMap = {};
+      const sugByPidVid = {};
+      (data.items || []).forEach(it => {
+        sugMap[it.product_id] = it.quantity;
+        sugByPidVid[`${it.product_id}||${it.variant_id || ''}`] = {
+          suggested_qty: it.quantity,
+          forecast_lower: it.forecast_lower,
+          forecast_upper: it.forecast_upper,
+          is_seasonal_pick: !!it.is_seasonal_pick,
+        };
+      });
+
+      // Step C: if existing pending indent -> prefill from it, overlay AI suggestions
+      if (existingIndent) {
+        const existingKeys = new Set();
+        const merged = (existingIndent.items || []).map(item => {
+          const k = `${item.product_id}||${item.variant_id || ''}`;
+          existingKeys.add(k);
+          const sug = sugByPidVid[k] || {};
+          return {
+            product_id: item.product_id,
+            product_name: item.product_name || '',
+            variant_id: item.variant_id || '',
+            variant_name: item.variant_name || '',
+            quantity: item.quantity || 0,
+            forecast_lower: sug.forecast_lower,
+            forecast_upper: sug.forecast_upper,
+            is_seasonal_pick: sug.is_seasonal_pick || false,
+            from_existing_indent: true,
+          };
+        });
+        // Append AI-suggested products the retailer hasn't yet indented
+        (data.items || []).forEach(it => {
+          if (!it.quantity || it.quantity <= 0) return;
+          const k = `${it.product_id}||${it.variant_id || ''}`;
+          if (existingKeys.has(k)) return;
+          merged.push({
+            product_id: it.product_id,
+            product_name: it.product_name,
+            variant_id: it.variant_id || '',
+            variant_name: it.variant_name || '',
+            quantity: 0,  // leave blank so FT can accept the Sug
+            forecast_lower: it.forecast_lower,
+            forecast_upper: it.forecast_upper,
+            is_seasonal_pick: !!it.is_seasonal_pick,
+          });
+        });
+        // Also overlay sugMap by product_id for the Sug column
+        merged.forEach(it => {
+          if (sugMap[it.product_id] != null) return;
+          if (it.quantity > 0) sugMap[it.product_id] = it.quantity;
+        });
+        setAutoIndentItems(merged);
+        setAutoIndentSuggestions(sugMap);
+        setAutoIndentMeta({
+          tier: data.tier || 'Unknown',
+          model_used: data.model_used || 'existing',
+          filtered_products_summary: data.filtered_products_summary,
+          item_count: merged.length,
+          from_existing_indent: true,
+          existing_indent_id: existingIndent.id,
+        });
+        setAutoIndentStep('review');
+        toast.success(
+          `Loaded existing indent (${merged.length} items) for ${autoIndentDate}. Edit and re-submit to update.`
+        );
+        return;
+      }
+
+      // Step D: no existing -> normal AI pre-population
       if (!data.success) {
         toast.info(data.message || 'No suggestions available for this retailer.');
         return;
@@ -418,10 +524,8 @@ export default function FieldTeamDashboard() {
         forecast_upper: it.forecast_upper,
         is_seasonal_pick: !!it.is_seasonal_pick,
       }));
-      const suggMap = {};
-      items.forEach(it => { suggMap[it.product_id] = it.quantity; });
       setAutoIndentItems(items);
-      setAutoIndentSuggestions(suggMap);
+      setAutoIndentSuggestions(sugMap);
       setAutoIndentMeta({
         tier: data.tier,
         model_used: data.model_used,
@@ -485,7 +589,11 @@ export default function FieldTeamDashboard() {
         }
       );
       if (response.data?.id) {
-        toast.success(`Indent created for ${autoIndentRetailer.retailer_name} with ${nonZeroItems.length} products`);
+        if (response.data?.wasUpdate) {
+          toast.success(`Existing indent for ${autoIndentRetailer.retailer_name} on ${autoIndentDate} updated (no duplicate created)`);
+        } else {
+          toast.success(`Indent created for ${autoIndentRetailer.retailer_name} with ${nonZeroItems.length} products`);
+        }
         setShowAutoIndentModal(false);
         setAutoIndentRetailer(null);
         setAutoIndentItems([]);
@@ -498,7 +606,11 @@ export default function FieldTeamDashboard() {
       }
     } catch (err) {
       console.error('Confirm indent error:', err);
-      toast.error(err.response?.data?.detail || 'Failed to create indent');
+      if (err?.response?.status === 409) {
+        toast.error(err.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+      } else {
+        toast.error(err.response?.data?.detail || 'Failed to create indent');
+      }
     } finally {
       setAutoIndentLoading(false);
     }

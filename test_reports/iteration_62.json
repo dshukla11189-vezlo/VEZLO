@@ -1,0 +1,38 @@
+{
+  "summary": "Verified indent de-duplication / upsert logic end-to-end. Backend: 7/7 pytest tests pass covering fresh insert, pending upsert, 409 on locked status, revision_history entries, and created_by_retailer preservation across BOTH POST /api/retailer-indents (admin + retailer roles) and POST /api/field-team/retailer/{retailer_id}/indent. Frontend (retailer portal): placed a fresh order for tomorrow (6 Sept 2026) as Tamanna Mart and confirmed that revisiting the Create Order tab prefilled the cart (120 items shown + AI suggestions banner). Admin and Field Team UI flows were not manually replayed via Playwright (they depend on the same backend endpoints already fully covered by pytest, including the exact revision_history reasons upsert_from_create_endpoint / upsert_from_field_team_endpoint).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "retailer dashboard console", "issues": ["Recharts warning 'The width(-1) and height(-1) of chart should be greater than 0' repeats many times on retailer dashboard — not blocking but noisy."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_indent_upsert_dedup.py",
+    "/app/test_reports/pytest/indent_upsert.xml"
+  ],
+  "action_items": [
+    "None for functionality. Optional: silence the Recharts width/height warnings on retailer dashboard by giving chart containers explicit sizes.",
+    "Consider adding an admin/field-team UI smoke test in a future iteration (backend is fully covered; UI was only manually spot-checked for retailer)."
+  ],
+  "critical_code_review_comments": [
+    "Backend upsert logic in /app/backend/routes/retailer_portal.py (lines 465-543) and /app/backend/routes/field_team.py (lines 588-659) is symmetric and correct: (retailer_id, indent_date) is the natural key, locked statuses raise 409, pending is upserted with a revision_history entry including reason tag.",
+    "created_by_retailer flag correctly PRESERVED (not touched in $set) when admin upserts a retailer-created pending indent — verified.",
+    "Regression: creating an indent on a different date after an upsert still returns wasUpdate=false and creates a distinct doc — verified.",
+    "Minor code-review nit: no unique compound index on (retailer_id, indent_date) in retailer_indents collection. Application-level check is fine but a Mongo unique index would harden the invariant against races. Not required to ship."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_indent_upsert_dedup.py (new)"
+  ],
+  "success_rate": {"backend": "100% (7/7 pytest)", "frontend": "Manually verified retailer prefill path; admin/FT not UI-exercised"},
+  "test_credentials": "admin@freshflow.com / admin123 ; tamannamart08@gmail.com / retailer123 ; ayaz.shaikh2025@gmail.com / fieldteam123",
+  "seed_data_creation": "test_indent_upsert_dedup.py auto-seeds and auto-cleans retailer_indents docs for Tamanna Mart at dates 2027-01-15, 2027-01-16, 2027-01-17. It also seeds one locked (dispatched) indent for the 409 test and removes it afterward. No production data touched.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend upsert de-duplication for retailer_indents is production-ready and covered by /app/backend/tests/test_indent_upsert_dedup.py. Run with: pytest /app/backend/tests/test_indent_upsert_dedup.py -v. Uses future dates 2027-01-15..17 to stay safe. Login body must use {identifier, password} (not {email, password}). Retailer 'placeorder' tab in /app/frontend/src/pages/retailer/Dashboard.js:1810-1885 uses lookupExistingIndentForDate + setCart prefill + toast; verified via manual playwright run.",
+  "rca of the issue": "N/A — feature works as designed. Reproduction: (1) POST /api/retailer-indents with a fresh (retailer, YYYY-MM-DD) returns {wasUpdate:false}. (2) Same call again with the same key returns {wasUpdate:true, id:<same>, previous_status:'pending'} and appends one revision_history entry with reason='upsert_from_create_endpoint' (or 'upsert_from_field_team_endpoint' via the field-team endpoint). (3) Same key when existing status in {partial,dispatched,invoiced,completed} -> HTTP 409 with detail containing 'Order already dispatched for the selected date'. Verify docs via `db.retailer_indents.find({retailer_id, indent_date})` — exactly ONE doc per key."
+}

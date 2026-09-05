@@ -1,6 +1,44 @@
 # Vezlo - Product Requirements Document
 
 
+### February 2026 (Update 17) - Indent Creation Idempotency: One Indent Per (Retailer, Date) ✅
+
+**User request:** Prevent duplicate indents across Retailer, Admin, and Field Team portals. If a pending indent already exists for (retailer, date), the Create Order UI must pre-fill the existing items along with any AI suggestions, and submit must UPDATE the existing indent (upsert) instead of creating a duplicate. If the indent for that date is already dispatched/invoiced/completed/partial, the backend must reject with a clear error.
+
+**Backend contract shipped:**
+- `POST /api/retailer-indents` (`retailer_portal.py` L440-543) and `POST /api/field-team/retailer/{retailer_id}/indent` (`field_team.py` L575-659) are now natural-keyed on `(retailer_id, indent_date)` where `indent_date` is a `YYYY-MM-DD` string.
+  * No existing doc → INSERT and return `{ id, wasUpdate: false, message }`.
+  * Existing doc with `status == "pending"` → UPSERT: items replaced, revision_history gains one entry with `reason='upsert_from_create_endpoint'` (or `..._from_field_team_endpoint`), returns `{ id: <same_id>, wasUpdate: true, previous_status: "pending", message }`.
+  * Existing doc with status in `{partial, dispatched, invoiced, completed}` → HTTP **409** with detail `"Order already dispatched for the selected date (YYYY-MM-DD). Select a new date and create order."`
+- `created_by_retailer` flag is preserved on upsert (never silently flipped when admin/FT edit a retailer-created pending indent).
+
+**Frontend prefill shipped:**
+- **Retailer portal** (`retailer/Dashboard.js` L1810-1885): entering the `placeorder` tab now calls `lookupExistingIndentForDate` for tomorrow (IST). If a pending indent is found, cart is prefilled from its items and toasted "Loaded existing indent for <date>. Edit and re-submit to update.". Locked statuses show a blocking toast.
+- **Admin portal** (`admin/RetailerOrders.js` L4390-4500): the New Indent modal's "Suggested Order" button (`data-testid="admin-suggested-order-btn"`) first checks for an existing pending indent; if found, prefills the form with existing items plus AI-suggested add-ons (qty=0). Banner (`admin-ai-suggestion-banner`) surfaces `from_existing_indent`.
+- **Field Team portal** (`field_team/Dashboard.js` L382-517): Auto-Indent modal Step 1 (Load Suggestions) looks up existing pending indent; if found, Step 2 review table is prefilled from it, plus AI-suggested add-ons.
+- All three portals now toast `"Existing indent for this date was updated (no duplicate created)"` on successful upsert and gracefully handle 409 responses.
+
+**Verification (Preview):**
+- Backend regression: `/app/backend/tests/test_indent_upsert_dedup.py` — **7/7 pytest pass** covering fresh insert, pending upsert, locked→409, revision_history reason tags, and `created_by_retailer` preservation for both endpoints and both roles.
+- Manual: Placed a fresh order as Tamanna Mart for tomorrow → revisited Create Order tab → cart prefilled with 120 items + AI suggestions banner rendered.
+- Regression: Creating an indent on a different date after an upsert still returns `wasUpdate=false` (does not accidentally re-hit the earlier doc).
+
+**Files Modified (recap):**
+- `/app/backend/routes/retailer_portal.py`
+- `/app/backend/routes/field_team.py`
+- `/app/frontend/src/pages/retailer/Dashboard.js`
+- `/app/frontend/src/pages/admin/RetailerOrders.js`
+- `/app/frontend/src/pages/field_team/Dashboard.js`
+- `/app/backend/tests/test_indent_upsert_dedup.py` (new)
+
+**Optional hardening (not shipped):** No Mongo unique compound index on `(retailer_id, indent_date)` — the application-level check is sufficient today, but a unique index would defend against concurrent races if that ever surfaces.
+
+**⚠️ REDEPLOY REQUIRED** — Preview verified. Push to Production when ready.
+
+---
+
+
+
 ### September 5, 2026 (Update 16) - Forecast Pipeline Hardening: No More Silent Group Failures ✅
 
 **User request:** Harden the ETS forecast path (`_forecast_ets`, `_apply_rejection_dampener`, `_apply_zone_cap`, residual/std math) so a group cannot throw for Growing/Established-tier retailers; ensure the service-layer historical fallback still runs when a group errors; change silent `log.warning` at `run_forecast:~519` to `log.exception` with retailer+product context; fix the misleading "no dispatch history yet" message.

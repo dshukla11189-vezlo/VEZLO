@@ -4210,13 +4210,18 @@ export default function RetailerOrders() {
         });
         toast.success('Indent updated successfully');
       } else {
-        await api.post('/api/retailer-indents', {
+        const resp = await api.post('/api/retailer-indents', {
           retailer_id: indentForm.retailer_id,
           indent_date: indentForm.indent_date,  // Already in YYYY-MM-DD format from date input
           items: indentForm.items,
           remarks: indentForm.remarks
         });
-        toast.success('Indent created successfully');
+        // Backend upserts when a pending indent already exists for this date.
+        if (resp?.data?.wasUpdate) {
+          toast.success('Existing indent for this date was updated (no duplicate created)');
+        } else {
+          toast.success('Indent created successfully');
+        }
       }
       setShowIndentModal(false);
       setEditingIndent(null);
@@ -4224,7 +4229,12 @@ export default function RetailerOrders() {
       // Scoped refresh: only re-pull this retailer's indents, not the whole page.
       refreshRetailerRows(indentForm.retailer_id, 'indents');
     } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to save indent');
+      // 409 -> dispatched/invoiced indent already exists for this date
+      if (error?.response?.status === 409) {
+        toast.error(error.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+      } else {
+        toast.error(error.response?.data?.detail || 'Failed to save indent');
+      }
     }
   };
 
@@ -4347,8 +4357,40 @@ export default function RetailerOrders() {
     }
   };
 
+  // Look up any existing indent for (retailer, date). Backend allows one
+  // indent per date; if the existing one is dispatched/invoiced we block,
+  // otherwise we load it so admin can edit-and-resubmit without dup rows.
+  const lookupExistingIndentForDate = async (retailerId, targetDate) => {
+    if (!retailerId || !targetDate) return { status: 'none' };
+    try {
+      const res = await api.get('/api/retailer-indents', {
+        params: {
+          retailer_id: retailerId,
+          start_date: targetDate,
+          end_date: targetDate,
+          limit: 5,
+        },
+      });
+      const rows = (res.data || []).filter(
+        r => String(r.indent_date || '').slice(0, 10) === targetDate
+      );
+      if (rows.length === 0) return { status: 'none' };
+      const indent = rows.sort((a, b) =>
+        String(b.created_at || '').localeCompare(String(a.created_at || ''))
+      )[0];
+      const st = String(indent.status || '').toLowerCase();
+      const locked = ['partial', 'dispatched', 'invoiced', 'completed'].includes(st);
+      return { status: locked ? 'locked' : 'pending', indent };
+    } catch (err) {
+      console.warn('[EXISTING_INDENT_LOOKUP]', err?.message);
+      return { status: 'none' };
+    }
+  };
+
   // Load AI-suggested order (v2 statistical model) into the indent form.
-  // Requires both retailer and date to be selected.
+  // Requires both retailer and date to be selected. If an indent already
+  // exists for that date, pre-fill from it (edit-in-place) and overlay AI
+  // Sug/Diff markers instead of duplicating.
   const loadSuggestedOrderForIndent = async () => {
     const targetRetailerId = indentForm.retailer_id;
     const targetDate = indentForm.indent_date;
@@ -4363,10 +4405,95 @@ export default function RetailerOrders() {
 
     setIndentSuggestionLoading(true);
     try {
+      // Step 1: check for an existing indent for that (retailer, date).
+      const lookup = await lookupExistingIndentForDate(targetRetailerId, targetDate);
+
+      if (lookup.status === 'locked') {
+        toast.error(
+          `Order already dispatched for ${targetDate}. Select a new date and create order.`
+        );
+        setIndentSuggestionMeta({
+          success: false,
+          message: `Existing indent for ${targetDate} is already dispatched/invoiced.`,
+          locked: true,
+        });
+        return;
+      }
+
+      // Step 2: fetch AI suggestions in parallel with any pending-indent load.
       const res = await api.get(`/api/order-suggestions/${targetRetailerId}`, {
         params: { target_date: targetDate, buffer_pct: 0 },
       });
       const data = res.data || {};
+
+      // Build the AI Sug map keyed by (product_id, variant_id) so we can
+      // overlay Sug/Diff on either newly loaded items or existing indent items.
+      const sugMap = {};
+      (data.items || []).forEach(it => {
+        const k = `${it.product_id}||${it.variant_id || ''}`;
+        sugMap[k] = {
+          suggested_qty: it.quantity,
+          is_seasonal_pick: !!it.is_seasonal_pick,
+          forecast_lower: it.forecast_lower,
+          forecast_upper: it.forecast_upper,
+        };
+      });
+
+      // Step 3: if a pending indent exists for that date, prefill from it.
+      if (lookup.status === 'pending' && lookup.indent) {
+        const existingItems = (lookup.indent.items || []).map(item => {
+          const k = `${item.product_id}||${item.variant_id || ''}`;
+          const sug = sugMap[k] || {};
+          return {
+            product_id: item.product_id || '',
+            product_name: item.product_name || '',
+            variant_id: item.variant_id || '',
+            variant_name: item.variant_name || '',
+            quantity: item.quantity || 0,
+            status: item.status || 'pending',
+            is_seasonal_pick: sug.is_seasonal_pick || false,
+            forecast_lower: sug.forecast_lower,
+            forecast_upper: sug.forecast_upper,
+            suggested_qty: sug.suggested_qty,
+            from_existing_indent: true,
+          };
+        });
+        // Append any AI-suggested products that aren't already in the existing indent
+        const existingKeys = new Set(existingItems.map(it => `${it.product_id}||${it.variant_id || ''}`));
+        (data.items || []).forEach(it => {
+          if (!it.quantity || it.quantity <= 0) return;
+          const k = `${it.product_id}||${it.variant_id || ''}`;
+          if (existingKeys.has(k)) return;
+          existingItems.push({
+            product_id: it.product_id || '',
+            product_name: it.product_name || '',
+            variant_id: it.variant_id || '',
+            variant_name: it.variant_name || '',
+            quantity: 0,  // leave blank - admin can accept the Sug if they want it
+            status: 'pending',
+            is_seasonal_pick: !!it.is_seasonal_pick,
+            forecast_lower: it.forecast_lower,
+            forecast_upper: it.forecast_upper,
+            suggested_qty: it.quantity,
+          });
+        });
+        setIndentForm(prev => ({ ...prev, items: existingItems }));
+        setIndentSuggestionMeta({
+          success: true,
+          item_count: existingItems.length,
+          tier: data.tier,
+          model_used: data.model_used,
+          seasonal_picks: data.filtered_products_summary?.seasonal_picks || 0,
+          from_existing_indent: true,
+          existing_indent_id: lookup.indent.id,
+        });
+        toast.success(
+          `Loaded existing indent (${existingItems.length} items) for ${targetDate}. Edit and re-submit to update.`
+        );
+        return;
+      }
+
+      // Step 4: no existing indent - normal AI pre-population flow.
       if (!data.success) {
         toast.info(data.message || 'No suggestions available for this retailer.');
         setIndentSuggestionMeta({ success: false, message: data.message });

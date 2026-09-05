@@ -443,8 +443,83 @@ async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict
     retailer = await db.users.find_one({"id": retailer_id, "role": "retailer"}, {"_id": 0})
     if not retailer:
         raise HTTPException(status_code=404, detail="Retailer not found")
-    
-    # Use resolved items instead of raw input items
+
+    # Normalize indent_date to YYYY-MM-DD once - used by both dedup lookup and insert.
+    if isinstance(input.indent_date, datetime):
+        indent_date_str = input.indent_date.strftime("%Y-%m-%d")
+    else:
+        indent_date_str = str(input.indent_date)[:10]
+
+    # -------------------------------------------------------------------
+    # DE-DUP: One indent per (retailer, date).
+    # If an indent already exists for this retailer + date:
+    #   * status == "pending"           -> UPSERT (replace items, keep id,
+    #                                       created_at; log to revision history)
+    #   * status in {"partial",
+    #                 "dispatched",
+    #                 "invoiced",
+    #                 "completed"}       -> 409: "Order already dispatched
+    #                                       for the selected date. Select a
+    #                                       new date and create order."
+    # -------------------------------------------------------------------
+    existing = await db.retailer_indents.find_one({
+        "retailer_id": retailer_id,
+        "indent_date": indent_date_str,
+    })
+    if existing:
+        locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
+        existing_status = (existing.get("status") or "").lower()
+        if existing_status in locked_statuses:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Order already dispatched for the selected date "
+                    f"({indent_date_str}). Select a new date and create order."
+                ),
+            )
+
+        # Pending indent - replace items in-place (upsert).
+        prev_items = existing.get("items") or []
+        rev_history = list(existing.get("revision_history") or [])
+        rev_history.append({
+            "revised_at": datetime.now(timezone.utc).isoformat(),
+            "revised_by": current_user["user_id"],
+            "revised_by_role": current_user["role"],
+            "revised_by_name": current_user.get("name") or current_user.get("email") or current_user["user_id"],
+            "previous_item_count": len(prev_items),
+            "new_item_count": len(resolved_items),
+            "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
+            "new_total_qty": sum(float(i.get("quantity") or 0) for i in resolved_items),
+            "reason": "upsert_from_create_endpoint",
+        })
+
+        update_set = {
+            "items": resolved_items,
+            "remarks": input.remarks or existing.get("remarks", ""),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_by": current_user["user_id"],
+            "updated_by_role": current_user["role"],
+            "is_revised": True,
+            "last_revised_on": datetime.now(timezone.utc).isoformat(),
+            "last_revised_by": current_user["user_id"],
+            "last_revised_by_role": current_user["role"],
+            "last_revised_by_name": (
+                current_user.get("name") or current_user.get("email") or current_user["user_id"]
+            ),
+            "revision_history": rev_history,
+        }
+        await db.retailer_indents.update_one(
+            {"id": existing["id"]},
+            {"$set": update_set},
+        )
+        return {
+            "id": existing["id"],
+            "wasUpdate": True,
+            "previous_status": existing.get("status", "pending"),
+            "message": "Existing indent updated for this date.",
+        }
+
+    # No existing indent - INSERT new.
     indent = RetailerIndent(
         retailer_id=retailer_id,
         retailer_name=retailer.get("company_name") or retailer.get("name", "Unknown"),
@@ -458,17 +533,14 @@ async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict
     doc = indent.model_dump()
     # Store indent_date as YYYY-MM-DD string for consistent date matching
     # This avoids timezone issues where IST dates become different UTC dates
-    if isinstance(doc["indent_date"], datetime):
-        doc["indent_date"] = doc["indent_date"].strftime("%Y-%m-%d")
-    else:
-        doc["indent_date"] = str(doc["indent_date"])[:10]
+    doc["indent_date"] = indent_date_str
     doc["created_at"] = doc["created_at"].isoformat()
     
     # Mark if created by retailer
     doc["created_by_retailer"] = current_user["role"] == "retailer"
     
     await db.retailer_indents.insert_one(doc)
-    return {"id": indent.id, "message": "Indent created successfully"}
+    return {"id": indent.id, "wasUpdate": False, "message": "Indent created successfully"}
 
 @router.put("/retailer-indents/{indent_id}")
 async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, current_user: dict = Depends(get_current_user)):

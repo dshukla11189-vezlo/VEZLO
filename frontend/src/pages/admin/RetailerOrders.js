@@ -3690,9 +3690,30 @@ export default function RetailerOrders() {
     return activeList.map(r => ({
       retailer_id: r.id,
       retailer_name: r.company_name || r.name || 'Unknown',
+      zone: r.zone || 'Unassigned',
       order_qty: ordersByRetailer[r.id] || 0,
     })).sort((a, b) => b.order_qty - a.order_qty);   // DESC by qty; zero-qty rows naturally sink
   }, [ordersBreakdownModalOpen, ordersBreakdownMode, indents, retailers]);
+
+  // Zone-wise segregation of the ordersBreakdown list. Zones are sorted by total qty DESC
+  // (biggest-selling zone first); retailers with 0 qty are hidden from the segregated view
+  // so admins can focus on active indents.
+  const ordersBreakdownByZone = useMemo(() => {
+    const withOrders = ordersBreakdownRows.filter(r => r.order_qty > 0);
+    const byZone = new Map();
+    withOrders.forEach(r => {
+      const z = r.zone || 'Unassigned';
+      if (!byZone.has(z)) byZone.set(z, { zone: z, retailers: [], total_qty: 0, retailer_count: 0 });
+      const g = byZone.get(z);
+      g.retailers.push(r);
+      g.total_qty += r.order_qty;
+      g.retailer_count += 1;
+    });
+    // Within each zone: sort retailers by qty DESC (already sorted globally, but be explicit).
+    byZone.forEach(g => g.retailers.sort((a, b) => b.order_qty - a.order_qty));
+    // Zones sorted by total_qty DESC.
+    return Array.from(byZone.values()).sort((a, b) => b.total_qty - a.total_qty);
+  }, [ordersBreakdownRows]);
 
   const formatDate = (date) => {
     if (!date) return '-';
@@ -18145,28 +18166,38 @@ export default function RetailerOrders() {
                 </button>
               </div>
               <div className="overflow-auto flex-1 p-4">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b">
-                      <th className="text-left py-2 px-2 text-xs text-gray-500">S No</th>
-                      <th className="text-left py-2 px-2 text-xs text-gray-500">Retailer Name</th>
-                      <th className="text-right py-2 px-2 text-xs text-gray-500">Order Qty</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {ordersBreakdownRows.length === 0 ? (
-                      <tr><td colSpan={3} className="p-4 text-center text-gray-500 text-xs">No active retailers.</td></tr>
-                    ) : ordersBreakdownRows.map((row, idx) => (
-                      <tr key={row.retailer_id} className="border-b last:border-0">
-                        <td className="py-2 px-2 text-xs">{idx + 1}</td>
-                        <td className="py-2 px-2 text-xs">{row.retailer_name}</td>
-                        <td className="py-2 px-2 text-xs text-right">
-                          {row.order_qty > 0 ? row.order_qty : ''}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {ordersBreakdownByZone.length === 0 ? (
+                  <p className="text-center text-gray-500 text-xs py-6">No active retailers with orders.</p>
+                ) : (
+                  ordersBreakdownByZone.map((group) => (
+                    <div key={group.zone} className="mb-5 last:mb-0" data-testid={`orders-zone-${group.zone.replace(/\s+/g, '-').toLowerCase()}`}>
+                      <div className="flex items-baseline justify-between mb-1 pb-1 border-b-2 border-emerald-200">
+                        <span className="text-sm font-semibold text-emerald-800">{group.zone}</span>
+                        <span className="text-xs text-gray-500">
+                          {group.retailer_count} retailer{group.retailer_count === 1 ? '' : 's'} · <span className="font-semibold text-emerald-700">{group.total_qty}</span> qty
+                        </span>
+                      </div>
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b">
+                            <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400 w-10">S No</th>
+                            <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400">Retailer Name</th>
+                            <th className="text-right py-1 px-2 text-[10px] uppercase text-gray-400">Order Qty</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.retailers.map((row, idx) => (
+                            <tr key={row.retailer_id} className="border-b last:border-0">
+                              <td className="py-2 px-2 text-xs text-gray-500">{idx + 1}</td>
+                              <td className="py-2 px-2 text-xs">{row.retailer_name}</td>
+                              <td className="py-2 px-2 text-xs text-right font-medium">{row.order_qty}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>

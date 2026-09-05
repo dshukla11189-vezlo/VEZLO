@@ -1,6 +1,74 @@
 # Vezlo - Product Requirements Document
 
 
+### September 5, 2026 (Update 15) - Auto-Indent Coverage: Historical Fallback + Pandas Crash + Diagnostics ✅
+
+**User bug report:** Jai Bhawani and Welcom SM Rajaram Bridge (both on
+production) have no demand-forecast suggestions and no auto-indent
+generated for tomorrow. User synced prod data into Preview for debug.
+
+**Investigation (via new /api/admin/forecast-diagnostics endpoint):**
+- **Jai Bhawani** - forecast + auto-indent code paths healthy (46 items).
+  Nightly scheduler simply hadn't created the indent this cycle (transient
+  skip; no error trail in preview since it came from prod).
+- **Welcom SM Rajaram Bridge** - "New" tier retailer with only 2 recent
+  invoices -> pipeline used `zone_prior` fallback model -> forecast_qty
+  ~= 0.0 for all 47 products -> every one filtered as `below_min_qty`
+  (rounds below 1) -> 0 items -> auto-indent skipped.
+- **RAGHAV TRADERS Grocery** (bonus find during 45-retailer audit) -
+  crashing the whole forecast pipeline with `pandas TypeError: dtype
+  'object' does not support operation 'quantile'`. One stray non-numeric
+  value in settled_net_sales was poisoning the column.
+
+**Systemic scale:** 45/67 retailers had NO auto-indent for tomorrow when
+audited. After the fix + backfill, only 19 remain (all truly zero-history
+brand-new signups, expected).
+
+**Fixes shipped in Preview:**
+1. **`forecasting/service.py` - `_generate_auto_indent_v2`**:
+   Added 30-day rolling-average historical fallback in TWO scenarios that
+   previously produced 0-item skips:
+   * "No forecast rows at all" (pipeline empty) + retailer has past indents
+   * "Forecast succeeded but every product got filtered" (dormant/
+     infrequent/below-min) + retailer has past indents
+   Fallback logic mirrors what `/api/order-suggestions/{retailer_id}`
+   already uses. Items are tagged `is_historical_fallback: true` +
+   `model_used: "historical_avg"` for downstream visibility.
+
+2. **`forecasting/pipeline_feature_table.py`**:
+   Coerced `settled_net_sales` and `provisional_net_sales` to numeric via
+   `pd.to_numeric(..., errors="coerce")` right after `np.where`. Any bad
+   string in raw dispatch data no longer crashes the whole nightly
+   forecast pipeline for downstream retailers.
+
+3. **`routes/admin.py` - new endpoint**:
+   `GET /api/admin/forecast-diagnostics?query=<name|id>` (admin/staff only).
+   Returns per-retailer diagnostic JSON: `in_users_collection_as_retailer`,
+   `activity` counts, `forecast.stored_rows_for_target_date`, filtered
+   summary, first_filtered_examples with reason labels, and a plain-English
+   `diagnosis` array (USER_MISSING / RETAILER_MISSING / FORECAST_EMPTY /
+   ALL_FILTERED / EXCEPTION / OK). Turns 30-min investigations into
+   30-second `curl`s for future recurrences.
+
+**Verification on Preview (post-fix):**
+- Jai Bhawani: 46 products, model=ets, total_qty=123 ✓
+- Welcom SM Rajaram Bridge: 49 products, model=historical_avg, total_qty=140 ✓
+- Welcome Supermart Mhalunge (was already working): 48 products, model=ets ✓
+- RAGHAV TRADERS: 1 product, model=historical_avg (was crashing before) ✓
+- Backfilled 24 total retailers who were missing tomorrow's indent.
+
+**Files Modified:**
+- `/app/backend/forecasting/service.py`
+- `/app/backend/forecasting/pipeline_feature_table.py`
+- `/app/backend/routes/admin.py`
+
+**⚠️ REDEPLOY REQUIRED** - Preview fixed. Push to Production. Tonight's
+10 PM/11 PM IST scheduler on production will use the new fallback logic
+automatically.
+
+---
+
+
 ### September 4, 2026 (Update 14) - Cashflow Payments Tab: Labour Outflows Now Included ✅
 
 **User bug report (Preview):**

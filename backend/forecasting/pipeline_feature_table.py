@@ -297,6 +297,11 @@ def _join_and_enrich(dispatches: pd.DataFrame,
     # --- Net sales ---
     df["provisional_net_sales"] = (df["supplied_qty"] - df["total_rejected_qty"]).clip(lower=0)
     df["settled_net_sales"] = np.where(df["is_settled"], df["provisional_net_sales"], np.nan)
+    # np.where can return object dtype when the inputs are mixed types (a
+    # single stray string qty in the raw data poisons the whole column).
+    # Force numeric so downstream groupby/quantile/rolling work cleanly.
+    df["settled_net_sales"] = pd.to_numeric(df["settled_net_sales"], errors="coerce")
+    df["provisional_net_sales"] = pd.to_numeric(df["provisional_net_sales"], errors="coerce")
 
     # --- Outlier taming (Winsorization at 1.5x group median) ---
     # Historical spikes (festival stock-ups, wholesale orders) skew ETS/LGBM.

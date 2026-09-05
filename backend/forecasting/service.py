@@ -361,34 +361,126 @@ async def _generate_auto_indent_v2(
     retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
     target_iso = target_date.isoformat()
 
+    async def _build_historical_fallback_items() -> list:
+        """30-day rolling-average indent items for retailers with no live forecast."""
+        window_end = target_date
+        window_start = window_end - timedelta(days=30)
+        past_docs = await db.retailer_indents.find(
+            {
+                "retailer_id": retailer_id,
+                "indent_date": {
+                    "$gte": window_start.isoformat(),
+                    "$lt": window_end.isoformat() + "T23:59:59",
+                },
+            },
+            {"_id": 0, "indent_date": 1, "items": 1},
+        ).to_list(500)
+        hist_qtys: dict = {}
+        hist_meta: dict = {}
+        for doc in past_docs:
+            if str(doc.get("indent_date", ""))[:10] == target_iso:
+                continue
+            for it in (doc.get("items") or []):
+                pid = it.get("product_id") or ""
+                if not pid:
+                    continue
+                vid = it.get("variant_id") or ""
+                key = (pid, vid)
+                q = it.get("quantity") or 0
+                try:
+                    qf = float(q)
+                except (TypeError, ValueError):
+                    qf = 0.0
+                if qf <= 0:
+                    continue
+                hist_qtys.setdefault(key, []).append(qf)
+                if key not in hist_meta:
+                    hist_meta[key] = {
+                        "product_id": pid,
+                        "product_name": it.get("product_name", ""),
+                        "variant_id": vid,
+                        "variant_name": it.get("variant_name", ""),
+                    }
+        out = []
+        for key, qtys in hist_qtys.items():
+            if not qtys:
+                continue
+            avg = sum(qtys) / len(qtys)
+            recommended = int(round(avg))
+            if recommended < 1:
+                recommended = 1
+            m = hist_meta[key]
+            out.append({
+                "product_id":     m["product_id"],
+                "product_name":   m["product_name"],
+                "variant_id":     m["variant_id"],
+                "variant_name":   m["variant_name"],
+                "quantity":       recommended,
+                "status":         "pending",
+                "forecast_lower": 0,
+                "forecast_upper": 0,
+                "model_used":     "historical_avg",
+                "dispatch_frequency": round(len(qtys) / 30.0, 3),
+                "days_dispatched_7d": 0,
+                "is_seasonal_pick": False,
+                "is_historical_fallback": True,
+            })
+        out.sort(key=lambda x: x["product_name"])
+        return out
+
     result = await _compute_order_suggestions(db, retailer, target_date, today, extra_buffer_pct)
     if not result.get("success"):
-        return {
-            "success": False,
-            "message": result.get("message"),
-            "filtered_products": result.get("filtered_products", []),
-        }
-
-    items = result["items"]
-    filtered_products = result["filtered_products"]
-    filtered_products_summary = result["filtered_products_summary"]
-    tier = result["tier"]
-    model_used = result["model_used"]
-    fallback_used = result["fallback_used"]
-    alert_counts = result["alert_counts"]
+        # No forecasts at all — try historical fallback for retailers with past indents
+        hist_items = await _build_historical_fallback_items()
+        if hist_items:
+            log.info(
+                f"[AUTO_INDENT] {retailer_name}: forecast pipeline empty, "
+                f"falling back to 30-day historical average ({len(hist_items)} products)"
+            )
+            items = hist_items
+            filtered_products = []
+            filtered_products_summary = {"dormant_count": 0, "infrequent_count": 0, "below_min_count": 0, "seasonal_picks": 0}
+            tier = "Unknown"
+            model_used = "historical_avg"
+            fallback_used = True
+            alert_counts = {}
+        else:
+            return {
+                "success": False,
+                "message": result.get("message"),
+                "filtered_products": result.get("filtered_products", []),
+            }
+    else:
+        items = result["items"]
+        filtered_products = result["filtered_products"]
+        filtered_products_summary = result["filtered_products_summary"]
+        tier = result["tier"]
+        model_used = result["model_used"]
+        fallback_used = result["fallback_used"]
+        alert_counts = result["alert_counts"]
 
     if not items:
-        return {
-            "success": False,
-            "message": (
-                f"Statistical model produced no positive recommendations for {retailer_name}. "
-                f"(Dormant: {filtered_products_summary['dormant_count']}, "
-                f"infrequent: {filtered_products_summary['infrequent_count']}, "
-                f"below-min-qty: {filtered_products_summary['below_min_count']}). "
-                "This retailer may need manual review."
-            ),
-            "filtered_products": filtered_products,
-        }
+        # Forecast succeeded but every product was filtered — same historical fallback
+        hist_items = await _build_historical_fallback_items()
+        if hist_items:
+            log.info(
+                f"[AUTO_INDENT] {retailer_name}: statistical model empty after filters, "
+                f"falling back to 30-day historical average ({len(hist_items)} products)"
+            )
+            items = hist_items
+            model_used = "historical_avg"
+        else:
+            return {
+                "success": False,
+                "message": (
+                    f"Statistical model produced no positive recommendations for {retailer_name}. "
+                    f"(Dormant: {filtered_products_summary['dormant_count']}, "
+                    f"infrequent: {filtered_products_summary['infrequent_count']}, "
+                    f"below-min-qty: {filtered_products_summary['below_min_count']}). "
+                    "No historical indents to fall back on either — this retailer may need manual review."
+                ),
+                "filtered_products": filtered_products,
+            }
 
     # --- Compose remarks with model metadata ---
     remarks_parts = [

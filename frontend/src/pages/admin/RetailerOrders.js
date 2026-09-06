@@ -12125,7 +12125,7 @@ export default function RetailerOrders() {
           <Card>
             <CardHeader className="py-3 border-b">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
+                <div className="flex flex-wrap items-center gap-2 pb-1">
                   <CardTitle className="text-sm flex-shrink-0">Retailer Indents</CardTitle>
                   <span className="text-xs text-gray-500 flex-shrink-0">From:</span>
                   <Input
@@ -12157,14 +12157,14 @@ export default function RetailerOrders() {
                       className="h-8 w-44 text-xs"
                     />
                     {showIndentRetailerDropdown && (
-                      <div className="absolute z-50 w-64 mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-y-auto">
+                      <div className="absolute right-0 z-50 w-80 mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-y-auto">
                         <div
                           onClick={() => {
                             setIndentRetailerFilter('');
                             setIndentRetailerSearch('');
                             setShowIndentRetailerDropdown(false);
                           }}
-                          className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600"
+                          className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600 whitespace-nowrap"
                         >
                           All Retailers
                         </div>
@@ -12182,7 +12182,7 @@ export default function RetailerOrders() {
                                 setIndentRetailerSearch('');
                                 setShowIndentRetailerDropdown(false);
                               }}
-                              className={`px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer ${indentRetailerFilter === r.id ? 'bg-blue-50' : ''}`}
+                              className={`px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer whitespace-nowrap ${indentRetailerFilter === r.id ? 'bg-blue-50' : ''}`}
                             >
                               {r.company_name || r.name}
                             </div>
@@ -12875,7 +12875,7 @@ export default function RetailerOrders() {
           <Card>
             <CardHeader className="py-3 border-b">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 overflow-x-auto pb-1">
+                <div className="flex flex-wrap items-center gap-2 pb-1">
                   <CardTitle className="text-sm flex-shrink-0">Dispatches</CardTitle>
                   <span className="text-xs text-gray-500 flex-shrink-0">From:</span>
                   <Input
@@ -12907,14 +12907,14 @@ export default function RetailerOrders() {
                       className="h-8 w-44 text-xs"
                     />
                     {showDispatchRetailerDropdown && (
-                      <div className="absolute z-50 w-64 mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-y-auto">
+                      <div className="absolute right-0 z-50 w-80 mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-y-auto">
                         <div
                           onClick={() => {
                             setDispatchRetailerFilter('');
                             setDispatchRetailerSearch('');
                             setShowDispatchRetailerDropdown(false);
                           }}
-                          className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600"
+                          className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600 whitespace-nowrap"
                         >
                           All Retailers
                         </div>
@@ -12932,7 +12932,7 @@ export default function RetailerOrders() {
                                 setDispatchRetailerSearch('');
                                 setShowDispatchRetailerDropdown(false);
                               }}
-                              className={`px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer ${dispatchRetailerFilter === r.id ? 'bg-blue-50' : ''}`}
+                              className={`px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer whitespace-nowrap ${dispatchRetailerFilter === r.id ? 'bg-blue-50' : ''}`}
                             >
                               {r.company_name || r.name}
                             </div>

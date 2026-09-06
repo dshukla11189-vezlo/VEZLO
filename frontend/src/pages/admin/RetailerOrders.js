@@ -383,6 +383,10 @@ export default function RetailerOrders() {
     remarks: '',
     transport_charges: 0
   });
+  // Variant picker state for the Dispatch modal - per-row search text and
+  // currently-open dropdown row index.
+  const [dispatchVariantSearch, setDispatchVariantSearch] = useState({});
+  const [dispatchVariantOpenIndex, setDispatchVariantOpenIndex] = useState(null);
   
   // Editing indent state
   const [editingIndent, setEditingIndent] = useState(null);
@@ -7109,8 +7113,51 @@ export default function RetailerOrders() {
     });
   };
 
-  const handleCreateOrUpdateDispatch = async (e) => {
+  // For each product_id, find the most recently used variant_id across all
+  // dispatches loaded on this page. This variant is surfaced at the top of the
+  // variant dropdown in the dispatch modal so admins can pick fast.
+  const lastVariantByProduct = useMemo(() => {
+    const map = new Map();  // product_id -> { variant_id, ts }
+    (dispatches || []).forEach(d => {
+      const ts = d.created_at || d.dispatch_date || '';
+      (d.items || []).forEach(it => {
+        const pid = it.product_id;
+        const vid = it.variant_id || '';
+        if (!pid || !vid) return;
+        const prev = map.get(pid);
+        if (!prev || String(ts) > String(prev.ts)) {
+          map.set(pid, { variant_id: vid, ts });
+        }
+      });
+    });
+    return map;
+  }, [dispatches]);
+
+  // Build the sorted + search-filtered variant list to render in a dispatch row.
+  // Order: [last-used variant for this product] + [rest sorted by weight_gm ASC, ties by name].
+  const getSortedVariantsForDispatch = (productId, searchQuery) => {
+    const all = packagings || [];
+    const lastId = lastVariantByProduct.get(productId)?.variant_id || null;
+    const rest = all
+      .filter(p => p.id !== lastId)
+      .slice()
+      .sort((a, b) => {
+        const wa = Number(a.weight_gm) || 0;
+        const wb = Number(b.weight_gm) || 0;
+        if (wa !== wb) return wa - wb;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+    const ordered = lastId ? [all.find(p => p.id === lastId), ...rest].filter(Boolean) : rest;
+    const q = (searchQuery || '').trim().toLowerCase();
+    if (!q) return ordered;
+    return ordered.filter(p => String(p.name || '').toLowerCase().includes(q));
+  };
+
+  const handleCreateOrUpdateDispatch = async (e, options = {}) => {
     e.preventDefault();
+    // When withInvoice=true, immediately generate an invoice for this new dispatch.
+    // Not allowed on edits (existing dispatch might already have an invoice).
+    const withInvoice = !!options.withInvoice && !editingDispatch;
     
     // Filter items with supplied qty > 0
     const itemsWithQty = dispatchForm.items.filter(item => item.supplied_qty && parseFloat(item.supplied_qty) > 0);
@@ -7126,6 +7173,7 @@ export default function RetailerOrders() {
     }
 
     try {
+      let newDispatchId = null;
       if (editingDispatch) {
         // Update existing dispatch
         await api.put(`/api/retailer-dispatches/${editingDispatch.id}`, {
@@ -7138,14 +7186,15 @@ export default function RetailerOrders() {
         toast.success('Dispatch updated successfully');
       } else {
         // Create new dispatch
-        await api.post('/api/retailer-dispatches', {
+        const dispatchRes = await api.post('/api/retailer-dispatches', {
           indent_id: selectedIndent.id,
           dispatch_date: new Date(dispatchForm.dispatch_date).toISOString(),
           items: itemsWithQty,  // Only send items with qty > 0
           remarks: dispatchForm.remarks,
           transport_charges: dispatchForm.transport_charges || 0
         });
-        toast.success('Dispatch created successfully');
+        newDispatchId = dispatchRes?.data?.id || null;
+        if (!withInvoice) toast.success('Dispatch created successfully');
         
         // Mark items as done if they have the checkbox checked
         const doneItems = dispatchForm.items
@@ -7163,6 +7212,46 @@ export default function RetailerOrders() {
           }
         }
       }
+      
+      // Immediately generate an invoice for the just-created dispatch.
+      // Uses supplied_qty as net_qty (no rejections yet, so gross == net).
+      let invoiceNumber = null;
+      if (withInvoice && newDispatchId) {
+        try {
+          const invoiceItems = itemsWithQty.map((it, idx) => ({
+            dispatch_id: newDispatchId,
+            item_index: idx,
+            product_id: it.product_id,
+            product_name: it.product_name,
+            variant_name: it.variant_name,
+            indent_qty: it.indent_qty || 0,
+            supplied_qty: parseFloat(it.supplied_qty) || 0,
+            rejected_qty: 0,
+            rejections: [],
+            net_qty: parseFloat(it.supplied_qty) || 0,
+            quantity: parseFloat(it.supplied_qty) || 0,
+            mrp: parseFloat(it.mrp) || 0,
+            total_value: (parseFloat(it.supplied_qty) || 0) * (parseFloat(it.mrp) || 0),
+          }));
+          const invRes = await api.post('/api/retailer-invoices', {
+            retailer_id: selectedIndent.retailer_id,
+            invoice_date: getISTDate(),
+            dispatch_ids: [newDispatchId],
+            selected_items: invoiceItems,
+            remarks: dispatchForm.remarks || '',
+          });
+          invoiceNumber = invRes?.data?.invoice_number || null;
+          toast.success(`Dispatch created & Invoice ${invoiceNumber || ''} generated`);
+        } catch (invErr) {
+          // Dispatch is already saved; surface a targeted error so the admin
+          // can generate the invoice manually via the Invoices tab.
+          toast.error(
+            invErr.response?.data?.detail
+              || 'Dispatch saved but invoice generation failed. Please create the invoice manually from the Invoices tab.'
+          );
+        }
+      }
+      
       setShowDispatchModal(false);
       setSelectedIndent(null);
       setEditingDispatch(null);
@@ -7173,6 +7262,7 @@ export default function RetailerOrders() {
         : selectedIndent?.retailer_id;
       refreshRetailerRows(affectedRetailerId, 'indents');
       refreshRetailerRows(affectedRetailerId, 'dispatches');
+      if (withInvoice) refreshRetailerRows(affectedRetailerId, 'invoices');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to save dispatch');
     }
@@ -18705,34 +18795,75 @@ export default function RetailerOrders() {
                           <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''}`}>
                             <td className="p-2">{getProductName(item)}</td>
                             <td className="p-2 text-center">
-                              <select
-                                value={item.variant_id || ''}
-                                onChange={async (e) => {
-                                  const variant = packagings.find(p => p.id === e.target.value);
-                                  updateDispatchItem(index, 'variant_id', e.target.value);
-                                  updateDispatchItem(index, 'variant_name', variant?.name || '');
-                                  
-                                  // Lookup MRP for the new variant
-                                  try {
-                                    const mrpRes = await api.get(`/api/daily-mrp/for-dispatch?date=${dispatchForm.dispatch_date}`);
-                                    const mrpMap = mrpRes.data || {};
-                                    const mrpKey = `${item.product_id}_${e.target.value || ''}`;
-                                    const mrpValue = mrpMap[mrpKey];
-                                    if (mrpValue && mrpValue > 0) {
-                                      updateDispatchItem(index, 'mrp', mrpValue);
-                                      toast.info(`MRP auto-filled: ₹${mrpValue}`);
-                                    }
-                                  } catch (error) {
-                                    console.error('Failed to fetch MRP for variant:', error);
+                              <div className="relative">
+                                <Input
+                                  type="text"
+                                  value={
+                                    dispatchVariantOpenIndex === index
+                                      ? (dispatchVariantSearch[index] ?? item.variant_name ?? '')
+                                      : (item.variant_name || '')
                                   }
-                                }}
-                                className="w-28 h-7 text-xs border rounded px-1"
-                              >
-                                <option value="">Select</option>
-                                {packagings.map(p => (
-                                  <option key={p.id} value={p.id}>{p.name}</option>
-                                ))}
-                              </select>
+                                  onChange={(e) => {
+                                    setDispatchVariantSearch(prev => ({ ...prev, [index]: e.target.value }));
+                                    setDispatchVariantOpenIndex(index);
+                                  }}
+                                  onFocus={() => {
+                                    setDispatchVariantOpenIndex(index);
+                                    setDispatchVariantSearch(prev => ({ ...prev, [index]: '' }));
+                                  }}
+                                  onBlur={() => {
+                                    // Delay so onMouseDown on option can fire first
+                                    setTimeout(() => setDispatchVariantOpenIndex(cur => (cur === index ? null : cur)), 180);
+                                  }}
+                                  placeholder="Search variant"
+                                  className="w-32 h-7 text-xs"
+                                  data-testid={`dispatch-variant-search-${index}`}
+                                />
+                                {dispatchVariantOpenIndex === index && (() => {
+                                  const sorted = getSortedVariantsForDispatch(item.product_id, dispatchVariantSearch[index]);
+                                  const lastId = lastVariantByProduct.get(item.product_id)?.variant_id || null;
+                                  return (
+                                    <div className="absolute z-30 left-0 mt-1 w-56 bg-white border rounded-md shadow-lg max-h-72 overflow-y-auto">
+                                      {sorted.length === 0 ? (
+                                        <div className="p-2 text-xs text-gray-500">No variants found</div>
+                                      ) : (
+                                        sorted.map(p => (
+                                          <div
+                                            key={p.id}
+                                            className={`px-3 py-1.5 hover:bg-emerald-50 cursor-pointer text-xs border-b last:border-0 flex items-baseline justify-between gap-2 ${p.id === lastId ? 'bg-amber-50' : ''}`}
+                                            onMouseDown={async (e) => {
+                                              e.preventDefault();
+                                              updateDispatchItem(index, 'variant_id', p.id);
+                                              updateDispatchItem(index, 'variant_name', p.name || '');
+                                              setDispatchVariantSearch(prev => ({ ...prev, [index]: p.name || '' }));
+                                              setDispatchVariantOpenIndex(null);
+                                              // Lookup MRP for the new variant (preserves original behaviour)
+                                              try {
+                                                const mrpRes = await api.get(`/api/daily-mrp/for-dispatch?date=${dispatchForm.dispatch_date}`);
+                                                const mrpMap = mrpRes.data || {};
+                                                const mrpKey = `${item.product_id}_${p.id || ''}`;
+                                                const mrpValue = mrpMap[mrpKey];
+                                                if (mrpValue && mrpValue > 0) {
+                                                  updateDispatchItem(index, 'mrp', mrpValue);
+                                                  toast.info(`MRP auto-filled: ₹${mrpValue}`);
+                                                }
+                                              } catch (mrpErr) {
+                                                console.error('Failed to fetch MRP for variant:', mrpErr);
+                                              }
+                                            }}
+                                            data-testid={`dispatch-variant-option-${index}-${p.id}`}
+                                          >
+                                            <span className="truncate">{p.name}</span>
+                                            {p.id === lastId && (
+                                              <span className="text-[10px] text-amber-700 font-medium whitespace-nowrap">recent</span>
+                                            )}
+                                          </div>
+                                        ))
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+                              </div>
                             </td>
                             <td className="p-2 text-center text-gray-500">{item.indent_qty}</td>
                             <td className="p-2 text-center">
@@ -18856,9 +18987,31 @@ export default function RetailerOrders() {
                   <Button type="button" variant="outline" onClick={() => { setShowDispatchModal(false); setSelectedIndent(null); setEditingDispatch(null); }} className="flex-1">
                     Cancel
                   </Button>
-                  <Button type="submit" className="flex-1 bg-[#14532D]">
+                  <Button
+                    type="submit"
+                    className="flex-1 bg-[#14532D]"
+                    data-testid="create-dispatch-btn"
+                  >
                     {editingDispatch ? 'Update Dispatch' : 'Create Dispatch'}
                   </Button>
+                  {!editingDispatch && (
+                    <Button
+                      type="button"
+                      className="flex-1 bg-emerald-700 hover:bg-emerald-800"
+                      data-testid="create-dispatch-and-invoice-btn"
+                      onClick={(e) => {
+                        // Reuse the same submit handler with the withInvoice flag so
+                        // both flows share a single validation + creation code path.
+                        const form = e.currentTarget.closest('form');
+                        handleCreateOrUpdateDispatch(
+                          { preventDefault: () => {}, target: form, currentTarget: form },
+                          { withInvoice: true }
+                        );
+                      }}
+                    >
+                      Create Dispatch & Generate Invoice
+                    </Button>
+                  )}
                 </div>
               </form>
             </div>

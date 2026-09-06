@@ -7201,7 +7201,14 @@ export default function RetailerOrders() {
     }
     try {
       const response = await api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${invoiceForm.retailer_id}`);
-      setUninvoicedDispatches(response.data);
+      // Scope invoice generation to TODAY's uninvoiced dispatches only.
+      // Older uninvoiced dispatches remain accessible via the edit-invoice
+      // "Add uninvoiced items" flow if the admin explicitly wants them.
+      const todayIST = getISTDate();
+      const todaysDispatches = (response.data || []).filter(
+        d => (d.dispatch_date || '').split('T')[0] === todayIST
+      );
+      setUninvoicedDispatches(todaysDispatches);
       
       // Get rejections for this retailer to match with dispatch items
       const rejectionsRes = await api.get(`/api/retailer-rejections?retailer_id=${invoiceForm.retailer_id}`);
@@ -7229,7 +7236,7 @@ export default function RetailerOrders() {
       
       // Flatten all items from uninvoiced dispatches for item-level selection
       const allItems = [];
-      response.data.forEach(dispatch => {
+      todaysDispatches.forEach(dispatch => {
         // Extract dispatch date for matching
         const dispatchDateStr = dispatch.dispatch_date?.split('T')[0] || '';
         
@@ -7487,7 +7494,11 @@ export default function RetailerOrders() {
     setEditInvoiceAddItemsLoading(true);
     try {
       const response = await api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${editingInvoice.retailer_id}`);
-      const dispatches = response.data || [];
+      // Scope to TODAY's uninvoiced dispatches only (matches create-invoice modal).
+      const todayIST = getISTDate();
+      const dispatches = (response.data || []).filter(
+        d => (d.dispatch_date || '').split('T')[0] === todayIST
+      );
       
       // Flatten all items from uninvoiced dispatches
       const items = [];
@@ -9295,7 +9306,19 @@ export default function RetailerOrders() {
       filtered = filtered.filter(inv => (inv.status || 'pending') === invoiceStatusFilter);
     }
     
-    return filtered;
+    // Sort so the LATEST generated invoice appears at the top.
+    // Backend already sorts by invoice_date DESC, but ties on the same date
+    // break by Mongo natural (insertion) order = OLDER first. Compound-sort
+    // by created_at DESC as a tie-breaker so a freshly-generated invoice
+    // bubbles above older same-day invoices.
+    return filtered.slice().sort((a, b) => {
+      const da = String(a.invoice_date || '').slice(0, 10);
+      const db = String(b.invoice_date || '').slice(0, 10);
+      if (db !== da) return db.localeCompare(da);
+      const ca = String(a.created_at || '');
+      const cb = String(b.created_at || '');
+      return cb.localeCompare(ca);
+    });
   }, [invoices, selectedRetailer, invoiceStatusFilter]);
 
   // Helper function to get retailer display name (company_name or name)

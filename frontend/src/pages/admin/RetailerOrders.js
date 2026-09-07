@@ -7507,17 +7507,18 @@ export default function RetailerOrders() {
 
     try {
       // Build selected_items array in the shape the regenerate endpoint expects.
-      // IMPORTANT: The modal only lets admins edit `quantity` (net qty). Backend
-      // uses `supplied_qty` to compute gross_value, so we MUST reconstitute
-      // supplied_qty from the edited quantity + the preserved rejected_qty -
-      // otherwise gross stays at the pre-edit value and every downstream
-      // calculation (net_payable, final_payable, CN re-adjustment) is wrong.
+      // IMPORTANT: The edit modal only exposes ONE qty column - so the edited
+      // value is the AUTHORITATIVE new billable qty. We flatten out the legacy
+      // rejected_qty on the invoice item, so:
+      //   supplied_qty = edited quantity (drives gross_value on the backend)
+      //   rejected_qty = 0 (rejection tracking on the invoice is cleared - any
+      //                     genuine rejection should be logged via the rejection
+      //                     flow, not carried silently across an invoice edit).
+      // This matches the modal preview which computes total_value = quantity x mrp.
       const selectedItems = editInvoiceForm.items
         .filter(item => item.selected !== false)
         .map(item => {
           const editedQty = Number(item.quantity) || 0;
-          const rejectedQty = Number(item.rejected_qty) || 0;
-          const suppliedQty = editedQty + rejectedQty;
           const mrp = Number(item.mrp) || 0;
           return {
             dispatch_id: item.dispatch_id || '',
@@ -7525,8 +7526,8 @@ export default function RetailerOrders() {
             product_name: item.product_name,
             variant_name: item.variant_name || '',
             net_qty: editedQty,
-            supplied_qty: suppliedQty,
-            rejected_qty: rejectedQty,
+            supplied_qty: editedQty,
+            rejected_qty: 0,
             mrp: mrp,
             total_value: editedQty * mrp,
           };

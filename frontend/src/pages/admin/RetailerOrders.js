@@ -7506,20 +7506,31 @@ export default function RetailerOrders() {
     if (!editingInvoice) return;
 
     try {
-      // Build selected_items array in the shape the regenerate endpoint expects
+      // Build selected_items array in the shape the regenerate endpoint expects.
+      // IMPORTANT: The modal only lets admins edit `quantity` (net qty). Backend
+      // uses `supplied_qty` to compute gross_value, so we MUST reconstitute
+      // supplied_qty from the edited quantity + the preserved rejected_qty -
+      // otherwise gross stays at the pre-edit value and every downstream
+      // calculation (net_payable, final_payable, CN re-adjustment) is wrong.
       const selectedItems = editInvoiceForm.items
-        .filter(item => item.selected !== false) // Include items that are selected (or not explicitly deselected)
-        .map(item => ({
-          dispatch_id: item.dispatch_id || '',
-          product_id: item.product_id,
-          product_name: item.product_name,
-          variant_name: item.variant_name || '',
-          net_qty: item.quantity || item.net_qty || item.supplied_qty || 0,
-          supplied_qty: item.supplied_qty || item.quantity || 0,
-          rejected_qty: item.rejected_qty || 0,
-          mrp: item.mrp || 0,
-          total_value: (item.quantity || item.supplied_qty || 0) * (item.mrp || 0)
-        }));
+        .filter(item => item.selected !== false)
+        .map(item => {
+          const editedQty = Number(item.quantity) || 0;
+          const rejectedQty = Number(item.rejected_qty) || 0;
+          const suppliedQty = editedQty + rejectedQty;
+          const mrp = Number(item.mrp) || 0;
+          return {
+            dispatch_id: item.dispatch_id || '',
+            product_id: item.product_id,
+            product_name: item.product_name,
+            variant_name: item.variant_name || '',
+            net_qty: editedQty,
+            supplied_qty: suppliedQty,
+            rejected_qty: rejectedQty,
+            mrp: mrp,
+            total_value: editedQty * mrp,
+          };
+        });
 
       // Call the regenerate endpoint with selected_items
       // This will: recompute totals, re-link payments, restore credit notes, handle overpayment/underpayment, stamp revision

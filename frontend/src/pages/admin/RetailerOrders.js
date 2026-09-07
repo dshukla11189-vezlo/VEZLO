@@ -721,6 +721,8 @@ export default function RetailerOrders() {
   const [loading, setLoading] = useState(true);
   const [expandedIndents, setExpandedIndents] = useState({});
   const [expandedInvoices, setExpandedInvoices] = useState({});
+  // Track which revised-invoice's "View changes" panel is expanded.
+  const [expandedRevisionInvoices, setExpandedRevisionInvoices] = useState({});
   
   // Collapsible categories for indent/dispatch modals
   const [expandedCategories, setExpandedCategories] = useState({});
@@ -1254,6 +1256,15 @@ export default function RetailerOrders() {
     // Also reload rejections to ensure we have fresh data
     loadRejections();
   }, [rejectionLossDateFrom, rejectionLossDateTo, loadDispatchesForRejection, loadRejections]);
+
+  // Keep the "By Recorded Date" summary in sync with the same date filter used
+  // by "By Invoice Date". Without this the daily-summary API is only fetched
+  // once (first toggle click) and stays stale when the admin changes dates.
+  useEffect(() => {
+    if (rejectionViewMode === 'by-recorded') {
+      loadDailyRejectionSummary();
+    }
+  }, [rejectionViewMode, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, loadDailyRejectionSummary]);
 
   // Update rejection analytics when dates or rejections change
   useEffect(() => {
@@ -7538,9 +7549,15 @@ export default function RetailerOrders() {
       setShowEditInvoiceModal(false);
       setEditingInvoice(null);
       setEditInvoicePayments([]);
+      const affectedRetailerId = editingInvoice?.retailer_id;
       loadInvoices();
       loadCreditNotes();
       loadPayments();
+      // Fix: also refresh the aggregate widgets so Total Payable, By Outlet,
+      // and the rejection summary reflect the updated invoice totals.
+      loadImmediatelyPayable();
+      loadRejections();
+      if (affectedRetailerId) refreshRetailerRows(affectedRetailerId, 'invoices');
     } catch (error) {
       console.error('Update invoice error:', error);
       toast.error(error.response?.data?.detail || 'Failed to update invoice');
@@ -13624,6 +13641,17 @@ export default function RetailerOrders() {
                                 <div className="text-xs text-amber-600 flex items-center gap-1 mt-0.5" title={`Revised on ${formatDate(invoice.last_revised_on)} by ${invoice.last_revised_by_name || 'Admin'}`}>
                                   <Edit2 size={10} />
                                   <span>Revised {invoice.last_revised_on ? formatDate(invoice.last_revised_on) : ''} by {invoice.last_revised_by_name || 'Admin'}</span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedRevisionInvoices(prev => ({ ...prev, [invoice.id]: !prev[invoice.id] }));
+                                    }}
+                                    className="ml-1 underline text-amber-700 hover:text-amber-900"
+                                    data-testid={`view-changes-btn-${invoice.id}`}
+                                  >
+                                    {expandedRevisionInvoices[invoice.id] ? 'Hide changes' : 'View changes'}
+                                  </button>
                                 </div>
                               )}
                             </td>
@@ -13785,6 +13813,120 @@ export default function RetailerOrders() {
                               </div>
                             </td>
                           </tr>
+                          {/* Inline "View changes" panel - lists what changed in the LAST revision */}
+                          {invoice.is_revised && expandedRevisionInvoices[invoice.id] && (() => {
+                            const history = invoice.revision_history || [];
+                            const lastRev = history.length > 0 ? history[history.length - 1] : null;
+                            const previousItems = lastRev?.previous_items || null;
+                            const previousTotals = lastRev?.previous_totals || null;
+
+                            // Build a diff map keyed by product_name + variant_name.
+                            const keyOf = (it) => `${it.product_name || ''}||${it.variant_name || ''}`;
+                            const prevMap = new Map((previousItems || []).map(it => [keyOf(it), it]));
+                            const nextMap = new Map((invoice.items || []).map(it => [keyOf(it), it]));
+                            const allKeys = new Set([...prevMap.keys(), ...nextMap.keys()]);
+
+                            const rows = [];
+                            allKeys.forEach(k => {
+                              const p = prevMap.get(k);
+                              const n = nextMap.get(k);
+                              if (p && !n) {
+                                rows.push({ kind: 'removed', key: k, prev: p, next: null });
+                              } else if (!p && n) {
+                                rows.push({ kind: 'added', key: k, prev: null, next: n });
+                              } else if (p && n) {
+                                const qtyChanged = (p.quantity || 0) !== (n.quantity || n.net_qty || 0);
+                                const mrpChanged = (p.mrp || 0) !== (n.mrp || 0);
+                                const totalChanged = (p.total_value || 0) !== (n.total_value || 0);
+                                if (qtyChanged || mrpChanged || totalChanged) {
+                                  rows.push({ kind: 'modified', key: k, prev: p, next: n });
+                                }
+                              }
+                            });
+
+                            return (
+                              <tr className="bg-amber-50/60 border-b" data-testid={`revision-diff-row-${invoice.id}`}>
+                                <td colSpan={10} className="p-3">
+                                  <div className="rounded-md border border-amber-200 bg-white p-3">
+                                    <div className="flex items-center justify-between mb-2">
+                                      <div className="text-xs font-semibold text-amber-900">
+                                        Changes on {lastRev?.revised_on ? formatDate(lastRev.revised_on) : '-'} by {lastRev?.revised_by_name || 'Admin'}
+                                      </div>
+                                      <div className="text-[11px] text-gray-500">Last revision only</div>
+                                    </div>
+                                    {!previousItems ? (
+                                      <div className="text-xs text-gray-500 italic">Detailed change log not available for this revision.</div>
+                                    ) : (
+                                      <>
+                                        {rows.length === 0 ? (
+                                          <div className="text-xs text-gray-500 italic">Metadata-only revision - line items unchanged.</div>
+                                        ) : (
+                                          <table className="w-full text-xs">
+                                            <thead>
+                                              <tr className="text-left text-gray-500 border-b">
+                                                <th className="py-1.5 pr-2 w-20">Change</th>
+                                                <th className="py-1.5 px-2">Product / Variant</th>
+                                                <th className="py-1.5 px-2 text-right w-28">Qty (was → now)</th>
+                                                <th className="py-1.5 px-2 text-right w-28">MRP (was → now)</th>
+                                                <th className="py-1.5 pl-2 text-right w-32">Total (was → now)</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {rows.map((r, idx) => {
+                                                const cls = r.kind === 'added' ? 'text-emerald-700 bg-emerald-50/40'
+                                                          : r.kind === 'removed' ? 'text-red-700 bg-red-50/40'
+                                                          : 'text-amber-700 bg-amber-50/40';
+                                                const label = r.kind === 'added' ? 'Added' : r.kind === 'removed' ? 'Removed' : 'Modified';
+                                                const prevQty = r.prev?.quantity ?? '-';
+                                                const nextQty = r.next?.quantity ?? r.next?.net_qty ?? '-';
+                                                const prevMrp = r.prev?.mrp ?? '-';
+                                                const nextMrp = r.next?.mrp ?? '-';
+                                                const prevTotal = r.prev?.total_value ?? '-';
+                                                const nextTotal = r.next?.total_value ?? '-';
+                                                const name = r.next?.product_name || r.prev?.product_name || '-';
+                                                const variant = r.next?.variant_name || r.prev?.variant_name || '';
+                                                return (
+                                                  <tr key={idx} className={`border-b last:border-0 ${cls}`}>
+                                                    <td className="py-1.5 pr-2 font-medium">{label}</td>
+                                                    <td className="py-1.5 px-2">
+                                                      {name}{variant ? <span className="text-gray-500"> · {variant}</span> : null}
+                                                    </td>
+                                                    <td className="py-1.5 px-2 text-right">
+                                                      {r.kind === 'added' ? nextQty
+                                                       : r.kind === 'removed' ? prevQty
+                                                       : (<>{prevQty} <span className="text-gray-400">→</span> <strong>{nextQty}</strong></>)}
+                                                    </td>
+                                                    <td className="py-1.5 px-2 text-right">
+                                                      {r.kind === 'added' ? formatCurrency(nextMrp || 0)
+                                                       : r.kind === 'removed' ? formatCurrency(prevMrp || 0)
+                                                       : (<>{formatCurrency(prevMrp || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(nextMrp || 0)}</strong></>)}
+                                                    </td>
+                                                    <td className="py-1.5 pl-2 text-right">
+                                                      {r.kind === 'added' ? formatCurrency(nextTotal || 0)
+                                                       : r.kind === 'removed' ? formatCurrency(prevTotal || 0)
+                                                       : (<>{formatCurrency(prevTotal || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(nextTotal || 0)}</strong></>)}
+                                                    </td>
+                                                  </tr>
+                                                );
+                                              })}
+                                            </tbody>
+                                          </table>
+                                        )}
+                                        {previousTotals && (
+                                          <div className="mt-3 pt-2 border-t text-xs text-gray-700 grid grid-cols-2 md:grid-cols-4 gap-3">
+                                            <div><span className="text-gray-500">Gross</span><br/><span>{formatCurrency(previousTotals.gross_value || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.gross_value || 0)}</strong></span></div>
+                                            <div><span className="text-gray-500">Rejection</span><br/><span>{formatCurrency(previousTotals.rejection_amount || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.rejection_amount || 0)}</strong></span></div>
+                                            <div><span className="text-gray-500">Net Payable</span><br/><span>{formatCurrency(previousTotals.net_payable || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.net_payable || 0)}</strong></span></div>
+                                            <div><span className="text-gray-500">Final Payable</span><br/><span>{formatCurrency(previousTotals.final_payable || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.final_payable || 0)}</strong></span></div>
+                                          </div>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })()}
                           {expandedInvoices[invoice.id] && (
                             <tr className="bg-green-50">
                               <td colSpan={10} className="p-3">

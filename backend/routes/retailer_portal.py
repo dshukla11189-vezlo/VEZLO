@@ -5990,18 +5990,47 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
     # RULE #4: Keep the same invoice number
     new_invoice_number = original_invoice_number
     
-    # RULE #5: Add revision stamp
+    # RULE #5: Add revision stamp (with before/after snapshot so the admin
+    # can inline-expand any revised invoice and see exactly what changed).
     # Look up the user's real name from the database (login token doesn't include name)
     reviser_user = await db.users.find_one({"id": current_user.get("user_id")}, {"_id": 0, "name": 1, "email": 1})
     reviser_name = reviser_user.get("name") if reviser_user else None
     if not reviser_name:
         reviser_name = reviser_user.get("email") if reviser_user else "Admin"
-    
+
+    # Snapshot of the invoice BEFORE this revision - kept lean (only the fields
+    # needed by the diff UI on the frontend).
+    def _snapshot_item(it):
+        return {
+            "product_id": it.get("product_id", ""),
+            "product_name": it.get("product_name", ""),
+            "variant_name": it.get("variant_name", ""),
+            "quantity": it.get("quantity", it.get("net_qty", 0)) or 0,
+            "supplied_qty": it.get("supplied_qty", 0) or 0,
+            "rejected_qty": it.get("rejected_qty", 0) or 0,
+            "mrp": it.get("mrp", 0) or 0,
+            "total_value": it.get("total_value", 0) or 0,
+        }
+
+    previous_items_snapshot = [_snapshot_item(it) for it in (original_invoice.get("items") or [])]
+    previous_totals_snapshot = {
+        "gross_value": original_invoice.get("gross_value", 0) or 0,
+        "rejection_amount": original_invoice.get("rejection_amount", 0) or 0,
+        "total_mrp_value": original_invoice.get("total_mrp_value", 0) or 0,
+        "commission_amount": original_invoice.get("commission_amount", 0) or 0,
+        "net_payable": original_invoice.get("net_payable", 0) or 0,
+        "final_payable": original_invoice.get("final_payable", 0) or 0,
+    }
+
     revision_stamp = {
         "revised_on": datetime.now(timezone.utc).isoformat(),
         "revised_by": current_user.get("user_id"),
         "revised_by_name": reviser_name,
-        "original_invoice_id": invoice_id
+        "original_invoice_id": invoice_id,
+        "previous_items": previous_items_snapshot,
+        "previous_totals": previous_totals_snapshot,
+        "previous_invoice_date": original_invoice.get("invoice_date", ""),
+        "previous_remarks": original_invoice.get("remarks", ""),
     }
     
     new_invoice_id = str(uuid.uuid4())
@@ -6175,8 +6204,9 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
         "remarks": input.get("remarks", original_invoice.get("remarks", "")),
         "created_by": original_invoice.get("created_by"),
         "created_at": original_invoice.get("created_at"),
-        # RULE #5: Revision stamp
-        "revision_history": [revision_stamp],
+        # RULE #5: Revision history - accumulate so we keep every previous
+        # snapshot when an invoice is revised multiple times.
+        "revision_history": [*(original_invoice.get("revision_history") or []), revision_stamp],
         "is_revised": True,
         "last_revised_on": revision_stamp["revised_on"],
         "last_revised_by": revision_stamp["revised_by"],

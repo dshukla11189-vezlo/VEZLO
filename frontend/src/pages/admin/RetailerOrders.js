@@ -748,6 +748,53 @@ export default function RetailerOrders() {
   const [deletedItems, setDeletedItems] = useState([]); // Track deleted items for re-adding
   const [dailyReqLoading, setDailyReqLoading] = useState(false);
   const [dailyReqError, setDailyReqError] = useState('');
+  // DPR "Pending Stock" support - keyed by product_id, value in Kg.
+  // Only populated when previous-day stock closing exists AND is closed.
+  const [pendingStockMap, setPendingStockMap] = useState({});
+  const [pendingStockAvailable, setPendingStockAvailable] = useState(false); // false = closing not yet done
+
+  // Parse a packaging weight name like "500+ gm", "250 gm", "90-110 gm"
+  // into an average weight in grams. Returns null if not parseable.
+  const parsePackagingWeightGm = (name) => {
+    if (!name) return null;
+    const s = String(name).toLowerCase();
+    const range = s.match(/(\d+)\s*-\s*(\d+)\s*(?:gm|g)\b/);
+    if (range) return (Number(range[1]) + Number(range[2])) / 2;
+    const single = s.match(/(\d+)\s*\+?\s*(?:gm|g)\b/);
+    if (single) return Number(single[1]);
+    return null;
+  };
+
+  // Compute the "Final Purchase Req" quantity for a DPR row after subtracting
+  // pending stock. Unit-preserving. Returns { qty, unitLabel } where unitLabel
+  // is a bare unit key ("kg" | "pieces" | "packets" | "bunches" | "dozens") so
+  // callers can localise the label. `pendingKg` defaults to the state map.
+  const computeFinalPurchaseReq = (item, pendingKgOverride) => {
+    const pendingKg = pendingKgOverride != null
+      ? Number(pendingKgOverride) || 0
+      : Number(pendingStockMap[item.productId] || 0);
+    const pu = item.purchaseUnit;
+    if (pu === 'Piece' || pu === 'Packet' || pu === 'Bunch') {
+      const wg = parsePackagingWeightGm(item.purchaseWeightName);
+      const originalUnits = Math.round(item.qtyUnits) || 0;
+      let finalUnits = originalUnits;
+      if (wg && wg > 0 && pendingKg > 0) {
+        const pendingUnits = Math.floor((pendingKg * 1000) / wg);
+        finalUnits = Math.max(0, originalUnits - pendingUnits);
+      }
+      const unitKey = pu === 'Piece' ? 'pieces' : pu === 'Packet' ? 'packets' : 'bunches';
+      return { qty: finalUnits, unitLabel: unitKey };
+    }
+    if (pu === 'Dozen' || (item.qtyDozens || 0) > 0) {
+      // Dozen conversion needs per-piece weight which we don't track reliably;
+      // keep Final = original to avoid guessing (documented limitation).
+      const dz = item.qtyDozens > 0 ? Math.ceil(item.qtyDozens) : Math.round(item.qtyUnits);
+      return { qty: dz, unitLabel: 'dozens' };
+    }
+    // Default Kg branch
+    const finalKg = Math.max(0, (item.requirementKg || 0) - pendingKg);
+    return { qty: Number(finalKg.toFixed(1)), unitLabel: 'kg' };
+  };
   const [dailyReqRetailer, setDailyReqRetailer] = useState('');
   const [dailyReqSaving, setDailyReqSaving] = useState(false);
   const [dailyReqSaved, setDailyReqSaved] = useState(false);
@@ -5486,6 +5533,48 @@ export default function RetailerOrders() {
     }
   }, [activeTab, dailyReqDate, dailyReqSubTab]); // Removed calculateDailyRequirement from deps to prevent loops
 
+  // Fetch previous-day closing stock for DPR "Pending Stock" reduction.
+  // Non-blocking: any failure (or entry not yet closed) leaves pendingStockMap
+  // empty so the DPR still renders normally.
+  useEffect(() => {
+    let cancelled = false;
+    const loadPendingStock = async () => {
+      if (activeTab !== 'dailyRequirement' || dailyReqSubTab !== 'purchase' || !dailyReqDate) return;
+      try {
+        // dailyReqDate is tomorrow; pending stock = previous day's closing
+        const d = new Date(dailyReqDate + 'T00:00:00');
+        d.setDate(d.getDate() - 1);
+        const prev = d.toISOString().split('T')[0];
+        const res = await api.get(`/api/stock-status/history?from_date=${prev}&to_date=${prev}`);
+        if (cancelled) return;
+        const items = res.data?.items || res.data || [];
+        // Only pick rows that are actually closed - otherwise closing_qty
+        // reflects an in-progress entry and shouldn't reduce DPR.
+        const anyClosed = items.some(x => x.status === 'closed');
+        if (!anyClosed) {
+          setPendingStockMap({});
+          setPendingStockAvailable(false);
+          return;
+        }
+        const map = {};
+        items.forEach(row => {
+          if (row.status === 'closed' && row.product_id != null && row.closing_qty != null) {
+            map[row.product_id] = Number(row.closing_qty) || 0;
+          }
+        });
+        setPendingStockMap(map);
+        setPendingStockAvailable(true);
+      } catch (err) {
+        if (!cancelled) {
+          setPendingStockMap({});
+          setPendingStockAvailable(false);
+        }
+      }
+    };
+    loadPendingStock();
+    return () => { cancelled = true; };
+  }, [activeTab, dailyReqSubTab, dailyReqDate]);
+
   // ==================== MRP TAB FUNCTIONS ====================
   // Load MRP data for a date
   const loadMrpData = useCallback(async (date) => {
@@ -6550,6 +6639,21 @@ export default function RetailerOrders() {
       }
     };
     
+    // Final Purchase Req for PDF - subtracts pending stock (unit-preserving, clamped).
+    const getFinalPurchaseReqDisplay = (item) => {
+      const { qty, unitLabel } = computeFinalPurchaseReq(item);
+      const unitStr = unitLabel === 'kg' ? labels.kg
+                      : unitLabel === 'pieces' ? labels.pieces
+                      : unitLabel === 'packets' ? labels.packets
+                      : unitLabel === 'bunches' ? labels.bunches
+                      : labels.dozens;
+      const weightSuffix = (unitLabel === 'pieces' || unitLabel === 'packets' || unitLabel === 'bunches') && item.purchaseWeightName
+        ? ` ${labels.of} ${item.purchaseWeightName}`
+        : '';
+      const qtyStr = unitLabel === 'kg' ? qty.toFixed(1) : qty;
+      return `${qtyStr} ${unitStr}${weightSuffix}`;
+    };
+    
     // Count missing translations - using fresh product data
     const missingTranslations = dailyReqData.filter(item => {
       let freshTranslation = productTranslationMap[item.productId];
@@ -6619,10 +6723,19 @@ export default function RetailerOrders() {
             return sortedCategories.map(category => {
               const items = groups[category];
               // Split totals by unit family - don't mix native units into KG sum
-              const kgTotal = items.filter(it => !['Piece','Packet','Dozen'].includes(it.purchaseUnit)).reduce((s, it) => s + (it.requirementKg || 0), 0);
-              const pieceTotal = items.filter(it => it.purchaseUnit === 'Piece').reduce((s, it) => s + (it.qtyPieces || it.qtyUnits || 0), 0);
-              const packetTotal = items.filter(it => it.purchaseUnit === 'Packet').reduce((s, it) => s + (it.qtyPackets || it.qtyUnits || 0), 0);
-              const dozenTotal = items.filter(it => it.purchaseUnit === 'Dozen').reduce((s, it) => s + (it.qtyDozens || it.qtyUnits || 0), 0);
+              // Uses FINAL Purchase Req (after Pending Stock deduction) so totals match the PDF rows.
+              const kgTotal = items
+                .filter(it => !['Piece','Packet','Dozen'].includes(it.purchaseUnit))
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const pieceTotal = items
+                .filter(it => it.purchaseUnit === 'Piece')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const packetTotal = items
+                .filter(it => it.purchaseUnit === 'Packet')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const dozenTotal = items
+                .filter(it => it.purchaseUnit === 'Dozen')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
               
               // Build compact total string with non-zero components
               const totalParts = [];
@@ -6654,7 +6767,7 @@ export default function RetailerOrders() {
                         <tr>
                           <td class="text-center">${globalIdx}</td>
                           <td>${getDisplayName(item)}</td>
-                          <td class="text-center purchase-req">${getPurchaseReqDisplay(item)}</td>
+                          <td class="text-center purchase-req">${getFinalPurchaseReqDisplay(item)}</td>
                           <td class="text-center" style="color: #15803d; font-weight: 600;">${ppDisplay}</td>
                           <td>${item.remarks || '-'}</td>
                         </tr>
@@ -6674,10 +6787,19 @@ export default function RetailerOrders() {
           <div style="margin-top: 20px; padding: 10px; background-color: #f5f5f5; border-radius: 4px; text-align: center;">
             <strong>Grand ${labels.total}: ${(() => {
               const allItems = dailyReqData;
-              const kgTotal = allItems.filter(it => !['Piece','Packet','Dozen'].includes(it.purchaseUnit)).reduce((s, it) => s + (it.requirementKg || 0), 0);
-              const pieceTotal = allItems.filter(it => it.purchaseUnit === 'Piece').reduce((s, it) => s + (it.qtyPieces || it.qtyUnits || 0), 0);
-              const packetTotal = allItems.filter(it => it.purchaseUnit === 'Packet').reduce((s, it) => s + (it.qtyPackets || it.qtyUnits || 0), 0);
-              const dozenTotal = allItems.filter(it => it.purchaseUnit === 'Dozen').reduce((s, it) => s + (it.qtyDozens || it.qtyUnits || 0), 0);
+              // Uses FINAL Purchase Req (after Pending Stock deduction) - matches PDF rows.
+              const kgTotal = allItems
+                .filter(it => !['Piece','Packet','Dozen'].includes(it.purchaseUnit))
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const pieceTotal = allItems
+                .filter(it => it.purchaseUnit === 'Piece')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const packetTotal = allItems
+                .filter(it => it.purchaseUnit === 'Packet')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
+              const dozenTotal = allItems
+                .filter(it => it.purchaseUnit === 'Dozen')
+                .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
               const totalParts = [];
               if (kgTotal > 0) totalParts.push(kgTotal.toFixed(2) + ' ' + labels.kg);
               if (pieceTotal > 0) totalParts.push(pieceTotal + ' pcs');
@@ -6762,12 +6884,27 @@ export default function RetailerOrders() {
       }
     };
     
+    // Final Purchase Req for CSV export (after Pending Stock deduction).
+    const getFinalPurchaseReqDisplay = (item) => {
+      const { qty, unitLabel } = computeFinalPurchaseReq(item);
+      const unitStr = unitLabel === 'kg' ? labels.kg
+                      : unitLabel === 'pieces' ? labels.pieces
+                      : unitLabel === 'packets' ? labels.packets
+                      : unitLabel === 'bunches' ? labels.bunches
+                      : labels.dozens;
+      const weightSuffix = (unitLabel === 'pieces' || unitLabel === 'packets' || unitLabel === 'bunches') && item.purchaseWeightName
+        ? ` ${labels.of} ${item.purchaseWeightName}`
+        : '';
+      const qtyStr = unitLabel === 'kg' ? qty.toFixed(1) : qty;
+      return `${qtyStr} ${unitStr}${weightSuffix}`;
+    };
+    
     // Prepare CSV content - Serial#, Product Name, Purchase Req, Required PP/Kg, Remarks
     const headers = [labels.serial, labels.productName, labels.purchaseReq, labels.purchasePrice, labels.remarks];
     const rows = dailyReqData.map((item, idx) => [
       idx + 1,
       getDisplayName(item),
-      getPurchaseReqDisplay(item),
+      getFinalPurchaseReqDisplay(item),
       item.purchasePrice ? `₹${parseFloat(item.purchasePrice).toFixed(2)}` : '',
       item.remarks || ''
     ]);
@@ -11228,6 +11365,21 @@ export default function RetailerOrders() {
                                         <th className="p-2 text-left w-24">Variant</th>
                                         <th className="p-2 text-center w-20">Qty (Units)</th>
                                         <th className="p-2 text-center w-40">Purchase Req</th>
+                                        <th className="p-2 text-center w-28">
+                                          <div className="flex items-center justify-center gap-1">
+                                            <span>Pending Stock</span>
+                                            {!pendingStockAvailable && (
+                                              <span
+                                                title="Yesterday's stock closing is not done - Pending Stock shown as 0"
+                                                className="inline-flex items-center px-1 py-0.5 rounded text-[9px] font-medium bg-amber-100 text-amber-800 border border-amber-300"
+                                                data-testid="dpr-stock-closing-pending-chip"
+                                              >
+                                                Closing pending
+                                              </span>
+                                            )}
+                                          </div>
+                                        </th>
+                                        <th className="p-2 text-center w-40">Final Purchase Req</th>
                                         <th className="p-2 text-center w-28">Req. PP/Kg</th>
                                         <th className="p-2 text-left w-48">Remarks</th>
                                         <th className="p-2 text-center w-10">X</th>
@@ -11402,6 +11554,36 @@ export default function RetailerOrders() {
                                                   </div>
                                                 )}
                                               </td>
+                                              {/* Pending Stock (readonly, product-level closing_qty in Kg) */}
+                                              <td className="p-2 text-center" data-testid={`dpr-pending-stock-${item.productId}`}>
+                                                {(() => {
+                                                  const pending = Number(pendingStockMap[item.productId] || 0);
+                                                  return (
+                                                    <span className="text-xs font-medium text-gray-700">
+                                                      {pending.toFixed(1)} <span className="text-gray-500">Kg</span>
+                                                    </span>
+                                                  );
+                                                })()}
+                                              </td>
+                                              {/* Final Purchase Req (readonly, derived = Purchase Req - Pending Stock, clamped >= 0) */}
+                                              <td className="p-2 text-center" data-testid={`dpr-final-purchase-req-${item.productId}`}>
+                                                {(() => {
+                                                  const { qty, unitLabel } = computeFinalPurchaseReq(item);
+                                                  const unitDisplay = unitLabel === 'kg' ? 'Kg'
+                                                                      : unitLabel === 'pieces' ? 'Pcs'
+                                                                      : unitLabel === 'packets' ? 'Pkts'
+                                                                      : unitLabel === 'bunches' ? 'Bnch'
+                                                                      : 'Dz';
+                                                  const weightSuffix = (unitLabel !== 'kg' && unitLabel !== 'dozens' && item.purchaseWeightName)
+                                                    ? <span className="text-blue-600"> of {item.purchaseWeightName}</span>
+                                                    : null;
+                                                  return (
+                                                    <span className="text-xs font-bold text-emerald-700">
+                                                      {qty} <span className="text-gray-600 font-medium">{unitDisplay}</span>{weightSuffix}
+                                                    </span>
+                                                  );
+                                                })()}
+                                              </td>
                                               {/* Required Purchase Price (PP/Kg) - Auto-populated from COGS */}
                                               <td className="p-2 text-center">
                                                 <Input
@@ -11457,7 +11639,7 @@ export default function RetailerOrders() {
                                             {expandedPurchaseItem === `${item.productId}-${item.variantId || localIdx}` && item.retailers?.length > 0 && (
                                               <tr className="bg-blue-50 border-b">
                                                 <td></td>
-                                                <td colSpan="7" className="p-2">
+                                                <td colSpan="9" className="p-2">
                                                   <div className="text-xs text-gray-700">
                                                     <span className="font-semibold text-blue-700">Retailers:</span>
                                                     <div className="flex flex-wrap gap-2 mt-1">
@@ -11480,7 +11662,7 @@ export default function RetailerOrders() {
                                         <td className="p-2" colSpan="3">Category Total</td>
                                         <td className="p-2 text-center">{categoryTotalUnits}</td>
                                         <td className="p-2 text-center text-blue-700">{categoryTotalRequirement.toFixed(2)}</td>
-                                        <td className="p-2" colSpan="2"></td>
+                                        <td className="p-2" colSpan="5"></td>
                                       </tr>
                                     </tfoot>
                                   </table>
@@ -11585,6 +11767,31 @@ export default function RetailerOrders() {
                                             {item.purchaseUnit === 'Piece' ? 'Each piece' : item.purchaseUnit === 'Packet' ? 'Each packet' : 'Each bunch'} of {item.purchaseWeightName}
                                           </div>
                                         )}
+                                        {/* Row 1b: Pending Stock + Final Purchase Req chips (mobile) */}
+                                        {(() => {
+                                          const pending = Number(pendingStockMap[item.productId] || 0);
+                                          const { qty, unitLabel } = computeFinalPurchaseReq(item, pending);
+                                          const unitDisplay = unitLabel === 'kg' ? 'Kg'
+                                                              : unitLabel === 'pieces' ? 'Pcs'
+                                                              : unitLabel === 'packets' ? 'Pkts'
+                                                              : unitLabel === 'bunches' ? 'Bnch'
+                                                              : 'Dz';
+                                          return (
+                                            <div className="flex items-center gap-2 pl-6 text-[11px]">
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gray-100 text-gray-700">
+                                                <span className="text-gray-500">Pending:</span>
+                                                <span className="font-medium">{pending.toFixed(1)} Kg</span>
+                                                {!pendingStockAvailable && (
+                                                  <span className="ml-1 text-[9px] text-amber-700 font-semibold" title="Yesterday's stock closing is not done">Closing pending</span>
+                                                )}
+                                              </span>
+                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">
+                                                <span className="text-emerald-700/70">Final:</span>
+                                                <span className="font-bold">{qty} {unitDisplay}</span>
+                                              </span>
+                                            </div>
+                                          );
+                                        })()}
                                         
                                         {/* Row 2: Remarks - Full width below */}
                                         <textarea

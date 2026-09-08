@@ -12,7 +12,7 @@ import {
   ChevronDown, ChevronUp, RefreshCw, Eye, Plus, 
   ShoppingCart, Calendar, X, Search, Menu, LogOut, User,
   DollarSign, Home, Truck, FileText, CreditCard, ClipboardList,
-  ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap
+  ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap, Ticket
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
@@ -1419,6 +1419,19 @@ export default function FieldTeamDashboard() {
                 </button>
               );
             })}
+
+            {/* My Tasks (Tickets) */}
+            <button
+              onClick={() => {
+                setSideMenuOpen(false);
+                navigate('/tickets');
+              }}
+              className="w-full flex items-center gap-3 px-4 py-3 rounded-lg text-left transition-colors text-gray-700 hover:bg-gray-100 mt-1"
+              data-testid="field-menu-my-tasks"
+            >
+              <Ticket size={20} />
+              <span className="font-medium">My Tasks</span>
+            </button>
             
             {/* Assigned Retailers */}
             <div className="mt-4 pt-4 border-t">
@@ -1493,6 +1506,16 @@ export default function FieldTeamDashboard() {
               >
                 <AlertTriangle className="w-4 h-4 mr-1" />
                 Record Rejection
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate('/tickets')}
+                data-testid="field-header-my-tasks-btn"
+                className="border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+              >
+                <Ticket className="w-4 h-4 mr-1" />
+                My Tasks
               </Button>
               <Button
                 variant="outline"

@@ -791,9 +791,9 @@ export default function RetailerOrders() {
       const dz = item.qtyDozens > 0 ? Math.ceil(item.qtyDozens) : Math.round(item.qtyUnits);
       return { qty: dz, unitLabel: 'dozens' };
     }
-    // Default Kg branch
+    // Default Kg branch - rounded to whole number (matches "Qty (Units)" column convention)
     const finalKg = Math.max(0, (item.requirementKg || 0) - pendingKg);
-    return { qty: Number(finalKg.toFixed(1)), unitLabel: 'kg' };
+    return { qty: Math.round(finalKg), unitLabel: 'kg' };
   };
   const [dailyReqRetailer, setDailyReqRetailer] = useState('');
   const [dailyReqSaving, setDailyReqSaving] = useState(false);
@@ -6650,7 +6650,7 @@ export default function RetailerOrders() {
       const weightSuffix = (unitLabel === 'pieces' || unitLabel === 'packets' || unitLabel === 'bunches') && item.purchaseWeightName
         ? ` ${labels.of} ${item.purchaseWeightName}`
         : '';
-      const qtyStr = unitLabel === 'kg' ? qty.toFixed(1) : qty;
+      const qtyStr = qty; // qty is already a whole number for all unit branches
       return `${qtyStr} ${unitStr}${weightSuffix}`;
     };
     
@@ -6739,7 +6739,7 @@ export default function RetailerOrders() {
               
               // Build compact total string with non-zero components
               const totalParts = [];
-              if (kgTotal > 0) totalParts.push(kgTotal.toFixed(2) + ' ' + labels.kg);
+              if (kgTotal > 0) totalParts.push(kgTotal + ' ' + labels.kg);
               if (pieceTotal > 0) totalParts.push(pieceTotal + ' pcs');
               if (packetTotal > 0) totalParts.push(packetTotal + ' pkt');
               if (dozenTotal > 0) totalParts.push(dozenTotal + ' doz');
@@ -6801,7 +6801,7 @@ export default function RetailerOrders() {
                 .filter(it => it.purchaseUnit === 'Dozen')
                 .reduce((s, it) => s + (computeFinalPurchaseReq(it).qty || 0), 0);
               const totalParts = [];
-              if (kgTotal > 0) totalParts.push(kgTotal.toFixed(2) + ' ' + labels.kg);
+              if (kgTotal > 0) totalParts.push(kgTotal + ' ' + labels.kg);
               if (pieceTotal > 0) totalParts.push(pieceTotal + ' pcs');
               if (packetTotal > 0) totalParts.push(packetTotal + ' pkt');
               if (dozenTotal > 0) totalParts.push(dozenTotal + ' doz');
@@ -6895,7 +6895,7 @@ export default function RetailerOrders() {
       const weightSuffix = (unitLabel === 'pieces' || unitLabel === 'packets' || unitLabel === 'bunches') && item.purchaseWeightName
         ? ` ${labels.of} ${item.purchaseWeightName}`
         : '';
-      const qtyStr = unitLabel === 'kg' ? qty.toFixed(1) : qty;
+      const qtyStr = qty; // qty is already a whole number for all unit branches
       return `${qtyStr} ${unitStr}${weightSuffix}`;
     };
     

@@ -1,5 +1,37 @@
 # Vezlo - Product Requirements Document
 
+### February 2026 (Update 18) - P&L Reflects Regenerated Invoices via Dispatch Sync ✅
+
+**User request:** When an admin regenerates a retailer invoice (edits qty/mrp/lines), every P&L view (Daily P&L, Retailer-wise P&L, Product-wise P&L, and the P&L Excel export) must reflect the new numbers. Do not refactor the P&L code paths - simply write the edits back onto the underlying `retailer_dispatches` document so the existing dispatch-based P&L pipeline picks them up.
+
+**Solution shipped (surgical, one endpoint):**
+- Extended `POST /api/retailer-invoices/{invoice_id}/regenerate` (`retailer_portal.py` L6222-6338) with a "STEP 5b: Sync dispatch items" block that runs right after the new invoice is inserted and dispatches are re-linked. For every `dispatch_id` referenced by the new invoice:
+  1. Groups invoice `all_items` by `dispatch_id` (falling back to the invoice's first dispatch id for orphan/newly-added lines).
+  2. Matches invoice items to existing dispatch lines by `(product_id, normalized variant_name)` and overwrites `supplied_qty`, `mrp`, and `total_value` on the dispatch line.
+  3. Removed lines (present in dispatch but no longer on invoice) → **zero-out** policy: `supplied_qty=0, total_value=0`, line preserved for audit history (user choice Q1a).
+  4. Brand-new lines (added on the invoice but not on any dispatch) → **appended to the first linked dispatch** with `added_via_invoice_regeneration=True` flag (user choice Q2b).
+  5. Aggregate `total_mrp_value` and `net_payable` are recomputed using the dispatch's `commission_percentage`.
+  6. Audit stamp written on the dispatch: `invoice_synced_at`, `invoice_synced_by`, `invoice_synced_from_invoice_id`, `invoice_synced_from_invoice_number`.
+- Failures in sync are logged but never fail the regeneration itself (safety net).
+
+**Impact:** All existing P&L endpoints - `/api/reports/pnl` (Daily / Customer / Product tabs), `/api/reports/pnl/excel`, `/api/dashboard/today`, stock-status recalculations - continue to read from `retailer_dispatches` and now automatically show the corrected numbers everywhere without any P&L code changes.
+
+**Verification (Preview):**
+- Backend regression: `/app/backend/tests/test_invoice_regeneration_dispatch_sync.py` — **3/3 pytest pass** covering:
+  1. Edited qty & mrp propagate to the dispatch and aggregate `total_mrp_value` / `net_payable` are recomputed.
+  2. Removing an item zeroes the dispatch line but preserves it for audit.
+  3. Adding a brand-new item appends it to the primary dispatch with `added_via_invoice_regeneration=True`.
+
+**Files Modified:**
+- `/app/backend/routes/retailer_portal.py` (regenerate endpoint + sync block)
+- `/app/backend/tests/test_invoice_regeneration_dispatch_sync.py` (new)
+
+**⚠️ REDEPLOY REQUIRED** — Preview verified. Push to Production when ready.
+
+---
+
+
+
 
 ### February 2026 (Update 17) - Indent Creation Idempotency: One Indent Per (Retailer, Date) ✅
 

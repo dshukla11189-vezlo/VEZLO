@@ -6225,7 +6225,125 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
         {"id": {"$in": original_dispatch_ids}},
         {"$set": {"invoice_number": new_invoice_number, "invoice_id": new_invoice_id}}
     )
-    
+
+    # STEP 5b: Sync dispatch items with the regenerated invoice.
+    # Every P&L view (Daily / Customer / Product / Excel export) already reads
+    # sales from retailer_dispatches, so pushing the edited supplied_qty & mrp
+    # back into the underlying dispatch(es) makes those views automatically
+    # reflect the regeneration. See product-level P&L in dashboard_analytics.py
+    # (get_pnl_report / export_pnl_excel).
+    # Policy (confirmed with user):
+    #   - Removed item from invoice -> zero out supplied_qty on the dispatch line
+    #     (keep the row for audit history).
+    #   - Brand-new item added in invoice that wasn't on any linked dispatch ->
+    #     append it to the FIRST linked dispatch (original_dispatch_ids[0]).
+    try:
+        def _norm(s):
+            return str(s or "").strip().lower()
+
+        # Group invoice items by dispatch_id (falls back to the first dispatch
+        # id when an invoice item didn't carry one - happens with combined
+        # items or newly-added items from the edit UI).
+        invoice_items_by_dispatch: dict = {}
+        orphan_invoice_items: list = []
+        primary_dispatch_id = original_dispatch_ids[0] if original_dispatch_ids else None
+
+        for inv_item in all_items:
+            did = inv_item.get("dispatch_id") or ""
+            if did and did in original_dispatch_ids:
+                invoice_items_by_dispatch.setdefault(did, []).append(inv_item)
+            else:
+                # No dispatch_id or dispatch_id not part of this invoice's
+                # linked dispatches - treat as orphan and pin to primary.
+                orphan_invoice_items.append(inv_item)
+
+        if orphan_invoice_items and primary_dispatch_id:
+            invoice_items_by_dispatch.setdefault(primary_dispatch_id, []).extend(orphan_invoice_items)
+
+        sync_stamp = {
+            "invoice_synced_at": datetime.now(timezone.utc).isoformat(),
+            "invoice_synced_by": current_user.get("user_id"),
+            "invoice_synced_from_invoice_id": new_invoice_id,
+            "invoice_synced_from_invoice_number": new_invoice_number,
+        }
+
+        for did in original_dispatch_ids:
+            dispatch_doc = await db.retailer_dispatches.find_one({"id": did}, {"_id": 0})
+            if not dispatch_doc:
+                logger.warning(f"[INVOICE_SYNC] Dispatch {did} not found while syncing regenerated invoice {new_invoice_number}")
+                continue
+
+            inv_items_for_this_dispatch = invoice_items_by_dispatch.get(did, [])
+            # Build lookup keyed by (product_id, normalized variant_name) so we
+            # can match dispatch lines to their new invoice values.
+            inv_lookup = {}
+            for it in inv_items_for_this_dispatch:
+                key = (it.get("product_id", ""), _norm(it.get("variant_name")))
+                inv_lookup[key] = it
+
+            matched_keys = set()
+            new_items = []
+            for d_item in (dispatch_doc.get("items") or []):
+                key = (d_item.get("product_id", ""), _norm(d_item.get("variant_name")))
+                inv_match = inv_lookup.get(key)
+                new_line = dict(d_item)  # preserve all other fields
+                if inv_match is not None:
+                    new_supplied = float(inv_match.get("supplied_qty", 0) or 0)
+                    new_mrp = float(inv_match.get("mrp", d_item.get("mrp", 0)) or 0)
+                    new_line["supplied_qty"] = new_supplied
+                    new_line["mrp"] = new_mrp
+                    new_line["total_value"] = round(new_supplied * new_mrp, 2)
+                    matched_keys.add(key)
+                else:
+                    # Removed from invoice -> zero-out (Q1 policy: keep audit line)
+                    new_line["supplied_qty"] = 0
+                    new_line["total_value"] = 0
+                new_items.append(new_line)
+
+            # Any invoice items for THIS dispatch that didn't match an existing
+            # dispatch line are brand-new adds. Per Q2 policy, we only append
+            # them onto the primary dispatch to avoid scattering new lines.
+            if did == primary_dispatch_id:
+                for key, inv_item in inv_lookup.items():
+                    if key in matched_keys:
+                        continue
+                    new_supplied = float(inv_item.get("supplied_qty", 0) or 0)
+                    new_mrp = float(inv_item.get("mrp", 0) or 0)
+                    appended = {
+                        "product_id": inv_item.get("product_id", ""),
+                        "product_name": inv_item.get("product_name", ""),
+                        "variant_id": inv_item.get("variant_id", ""),
+                        "variant_name": inv_item.get("variant_name", "") or "Kg",
+                        "indent_variant_id": inv_item.get("indent_variant_id", ""),
+                        "indent_qty": float(inv_item.get("indent_qty", 0) or 0),
+                        "supplied_qty": new_supplied,
+                        "mrp": new_mrp,
+                        "total_value": round(new_supplied * new_mrp, 2),
+                        "added_via_invoice_regeneration": True,
+                    }
+                    new_items.append(appended)
+
+            # Recompute dispatch aggregate totals
+            new_total_mrp_value = round(sum((it.get("supplied_qty", 0) or 0) * (it.get("mrp", 0) or 0) for it in new_items), 2)
+            dispatch_commission_pct = dispatch_doc.get("commission_percentage", 0) or 0
+            new_net_payable = round(new_total_mrp_value * (1 - dispatch_commission_pct / 100), 2)
+
+            await db.retailer_dispatches.update_one(
+                {"id": did},
+                {"$set": {
+                    "items": new_items,
+                    "total_mrp_value": new_total_mrp_value,
+                    "net_payable": new_net_payable,
+                    **sync_stamp,
+                }}
+            )
+            logger.info(f"[INVOICE_SYNC] Dispatch {did} synced from regenerated invoice {new_invoice_number}: total_mrp={new_total_mrp_value}, net_payable={new_net_payable}")
+    except Exception as sync_err:
+        # Never fail the regeneration because of a sync issue. Log loudly so we
+        # can spot it in observability. P&L will still work off the invoice
+        # data one day when we migrate; today it uses dispatches.
+        logger.error(f"[INVOICE_SYNC] Failed to sync dispatches for regenerated invoice {new_invoice_number}: {sync_err}", exc_info=True)
+
     # RULE #3: Calculate pending balance if underpaid
     pending_balance = max(0, final_payable - new_paid_amount)
     

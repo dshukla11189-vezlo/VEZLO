@@ -612,11 +612,27 @@ export default function RetailerOrders() {
     totalRejections: 0,
     totalRejectionCogs: 0
   });
-  
-  // Rejection Loss date filter
-  const [rejectionLossDateFrom, setRejectionLossDateFrom] = useState(() => {
-    return getISTDateWithOffset(-84); // 12 weeks = 84 days in IST
+
+  // Server-side aggregated totals for the top Net Receivable and Payments
+  // cards. Kept separate from `dashboardStats` because it's computed via a
+  // lightweight Mongo aggregation over the FULL invoice history (since the
+  // retail launch date) so admins see the true "since day one" picture
+  // regardless of what date window the Invoices tab table is showing.
+  const [paymentSummary, setPaymentSummary] = useState({
+    total_invoiced: 0,
+    total_paid: 0,
+    pending_amount: 0,
+    invoice_count: 0,
+    pending_invoice_count: 0,
   });
+  
+  // Rejection Loss date filter.
+  // Default range now aligns with the retail vertical launch date so the
+  // Net Receivable and Payments cards up top load the entire "since day one"
+  // picture by default. Changing the "From"/"To" here narrows both the
+  // Rejection Loss card AND those two payment cards.
+  const RETAIL_LAUNCH_DATE = '2026-03-18';
+  const [rejectionLossDateFrom, setRejectionLossDateFrom] = useState(RETAIL_LAUNCH_DATE);
   const [rejectionLossDateTo, setRejectionLossDateTo] = useState(getISTDate());
   const [showRejectionAnalyticsModal, setShowRejectionAnalyticsModal] = useState(false);
   const [rejectionRetailerDrilldown, setRejectionRetailerDrilldown] = useState(null); // For retailer-specific drill-down
@@ -1055,6 +1071,26 @@ export default function RetailerOrders() {
     }
   }, [selectedRetailer, invoiceRetailerFilter, invoiceDateFrom, invoiceDateTo]);
 
+  // Server-side aggregation for the top Net Receivable / Payments / Pending
+  // cards. Refetches whenever the top retailer filter OR the Rejection Loss
+  // date window changes so those cards always reflect the current scope.
+  const loadPaymentSummary = useCallback(async () => {
+    try {
+      const params = new URLSearchParams();
+      if (selectedRetailer) params.append('retailer_id', selectedRetailer);
+      if (rejectionLossDateFrom) params.append('start_date', rejectionLossDateFrom);
+      if (rejectionLossDateTo) params.append('end_date', rejectionLossDateTo);
+      const { data } = await api.get(`/api/retailer-invoices/summary?${params.toString()}`);
+      setPaymentSummary(data);
+    } catch (error) {
+      console.error('Failed to load payment summary:', error);
+    }
+  }, [selectedRetailer, rejectionLossDateFrom, rejectionLossDateTo]);
+
+  useEffect(() => {
+    loadPaymentSummary();
+  }, [loadPaymentSummary]);
+
   // Load retailer statement/ledger
   const loadStatement = useCallback(async (retailerId, startDate, endDate) => {
     if (!retailerId) {
@@ -1386,23 +1422,12 @@ export default function RetailerOrders() {
     });
   }, [rejections, rejectionLossDateFrom, rejectionLossDateTo, allDispatchesForRejection, selectedRetailer]);
 
-  // Set date range from first invoice to today once invoices are loaded
-  const [hasSetInitialDateRange, setHasSetInitialDateRange] = useState(false);
-  useEffect(() => {
-    if (invoices.length > 0 && !hasSetInitialDateRange) {
-      // Find the earliest invoice date
-      const invoiceDates = invoices
-        .map(inv => inv.invoice_date?.split('T')[0])
-        .filter(d => d)
-        .sort();
-      
-      if (invoiceDates.length > 0) {
-        const earliestDate = invoiceDates[0];
-        setRejectionLossDateFrom(earliestDate);
-        setHasSetInitialDateRange(true);
-      }
-    }
-  }, [invoices, hasSetInitialDateRange]);
+  // Historical note: an older useEffect used to override
+  // rejectionLossDateFrom with the earliest invoice_date the moment the
+  // (3-day) invoices list arrived. That was removed because it collapsed
+  // the top cards' date window to the last few days as soon as the tab
+  // loaded. The default now stays at RETAIL_LAUNCH_DATE (see above).
+
 
   // Sync rejection amounts to invoices
   const [syncingRejections, setSyncingRejections] = useState(false);
@@ -3071,8 +3096,11 @@ export default function RetailerOrders() {
       return acc;
     }, { qty: 0, value: 0 });
     
-    // Use filtered invoices if retailer selected
-    const filteredInvoicesForStats = selectedRetailer 
+    // Note: the two "Net Receivable" and "Payments" cards up top now come
+    // from GET /api/retailer-invoices/summary (see paymentSummary state)
+    // so they show ALL-TIME data by default and honour the retailer+date
+    // filters even when the 3-day invoice list below is narrow.
+    const filteredInvoicesForStats = selectedRetailer
       ? invoices.filter(i => i.retailer_id === selectedRetailer)
       : invoices;
     
@@ -10072,8 +10100,8 @@ export default function RetailerOrders() {
               <IndianRupee size={14} />
               <span>Net Receivable</span>
             </div>
-            <p className="text-lg font-bold text-green-700">{formatCurrency(dashboardStats.totalNetReceivable)}</p>
-            <p className="text-xs text-gray-500">Invoiced: {formatCurrency(dashboardStats.totalInvoiced)}</p>
+            <p className="text-lg font-bold text-green-700" data-testid="top-net-receivable">{formatCurrency(paymentSummary.total_invoiced)}</p>
+            <p className="text-xs text-gray-500">Invoiced: {formatCurrency(paymentSummary.total_invoiced)}</p>
             {pendingPaymentsCount > 0 && (
               <button 
                 onClick={() => setShowPendingPaymentsModal(true)}
@@ -10088,9 +10116,9 @@ export default function RetailerOrders() {
               <CreditCard size={14} />
               <span>Payments</span>
             </div>
-            <p className="text-lg font-bold text-blue-700">{formatCurrency(dashboardStats.totalPayments)}</p>
-            <p className={`text-xs ${dashboardStats.pendingAmount > 0 ? 'text-red-600' : 'text-green-600'}`}>
-              Pending: {formatCurrency(dashboardStats.pendingAmount)}
+            <p className="text-lg font-bold text-blue-700" data-testid="top-payments">{formatCurrency(paymentSummary.total_paid)}</p>
+            <p className={`text-xs ${paymentSummary.pending_amount > 0 ? 'text-red-600' : 'text-green-600'}`} data-testid="top-pending">
+              Pending: {formatCurrency(paymentSummary.pending_amount)}
             </p>
           </div>
         </div>

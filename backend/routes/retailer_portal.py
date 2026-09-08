@@ -5054,6 +5054,93 @@ async def get_retailer_invoices(
     return invoices
 
 # Final Summary API - shows complete reconciliation view (MUST be before /{invoice_id} route)
+@router.get("/retailer-invoices/summary")
+async def get_retailer_invoices_summary(
+    retailer_id: str = None,
+    start_date: str = None,
+    end_date: str = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Lightweight aggregate for the Retailer Orders top cards:
+      - total_invoiced   (sum of invoice.net_payable)
+      - total_paid       (sum of invoice.paid_amount)
+      - pending_amount   (net_payable - paid_amount - total_credit_adjusted, for pending/partial)
+      - invoice_count / pending_invoice_count
+
+    Filters:
+      - retailer_id (optional)
+      - start_date, end_date (invoice_date range, ISO yyyy-mm-dd)
+
+    Aggregation is done in Mongo so we don't ship the full invoice list to
+    the browser just to sum a few numbers. Called on every retailer/date
+    change from the Retailer Orders page.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    match: dict = {}
+    if retailer_id:
+        match["retailer_id"] = retailer_id
+    if start_date or end_date:
+        date_q: dict = {}
+        if start_date:
+            date_q["$gte"] = f"{start_date}T00:00:00.000Z"
+        if end_date:
+            date_q["$lte"] = f"{end_date}T23:59:59.999Z"
+        match["invoice_date"] = date_q
+
+    pipeline = [
+        {"$match": match},
+        {"$group": {
+            "_id": None,
+            "total_invoiced": {"$sum": {"$ifNull": ["$net_payable", 0]}},
+            "total_paid": {"$sum": {"$ifNull": ["$paid_amount", 0]}},
+            "invoice_count": {"$sum": 1},
+            "pending_amount": {"$sum": {
+                "$cond": [
+                    {"$in": [{"$ifNull": ["$status", "pending"]}, ["pending", "partial"]]},
+                    {"$max": [
+                        0,
+                        {"$subtract": [
+                            {"$subtract": [
+                                {"$ifNull": ["$net_payable", 0]},
+                                {"$ifNull": ["$paid_amount", 0]},
+                            ]},
+                            {"$ifNull": ["$total_credit_adjusted", 0]},
+                        ]}
+                    ]},
+                    0,
+                ]
+            }},
+            "pending_invoice_count": {"$sum": {
+                "$cond": [
+                    {"$in": [{"$ifNull": ["$status", "pending"]}, ["pending", "partial"]]},
+                    1, 0,
+                ]
+            }},
+        }},
+    ]
+
+    result = await db.retailer_invoices.aggregate(pipeline).to_list(1)
+    if not result:
+        return {
+            "total_invoiced": 0.0,
+            "total_paid": 0.0,
+            "pending_amount": 0.0,
+            "invoice_count": 0,
+            "pending_invoice_count": 0,
+        }
+    r = result[0]
+    return {
+        "total_invoiced": round(float(r.get("total_invoiced", 0) or 0), 2),
+        "total_paid": round(float(r.get("total_paid", 0) or 0), 2),
+        "pending_amount": round(float(r.get("pending_amount", 0) or 0), 2),
+        "invoice_count": int(r.get("invoice_count", 0) or 0),
+        "pending_invoice_count": int(r.get("pending_invoice_count", 0) or 0),
+    }
+
+
 @router.get("/retailer-invoices/final-summary")
 async def get_invoice_final_summary(
     retailer_id: str = None,

@@ -52,6 +52,10 @@ export default function TicketsList() {
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [assigneeFilter, setAssigneeFilter] = useState('all');
   const [search, setSearch] = useState('');
+  // Scope tab: all / assigned-to-me / created-by-me. Admin defaults to
+  // "all"; staff & field_team default to "assigned-to-me" since that's
+  // usually what they care about most.
+  const [scope, setScope] = useState(isAdmin ? 'all' : 'assigned_to_me');
 
   const load = async () => {
     try {
@@ -92,14 +96,37 @@ export default function TicketsList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, overdueOnly, assigneeFilter]);
 
+  const visibleTickets = useMemo(() => {
+    const uid = user?.id;
+    if (!uid) return tickets;
+    if (scope === 'assigned_to_me') {
+      return tickets.filter((t) => (t.assigned_to || []).includes(uid));
+    }
+    if (scope === 'created_by_me') {
+      return tickets.filter((t) => t.assigned_by === uid);
+    }
+    return tickets;
+  }, [tickets, scope, user?.id]);
+
   const stats = useMemo(() => {
-    const s = { total: tickets.length, open: 0, in_progress: 0, blocked: 0, completed: 0, overdue: 0 };
-    tickets.forEach((t) => {
+    const s = { total: visibleTickets.length, open: 0, in_progress: 0, blocked: 0, completed: 0, overdue: 0 };
+    visibleTickets.forEach((t) => {
       if (s[t.status] !== undefined) s[t.status] += 1;
       if (t.is_overdue) s.overdue += 1;
     });
     return s;
-  }, [tickets]);
+  }, [visibleTickets]);
+
+  // Counts for the tab chips (independent of the current scope filter)
+  const scopeCounts = useMemo(() => {
+    const uid = user?.id;
+    if (!uid) return { all: tickets.length, assigned_to_me: 0, created_by_me: 0 };
+    return {
+      all: tickets.length,
+      assigned_to_me: tickets.filter((t) => (t.assigned_to || []).includes(uid)).length,
+      created_by_me: tickets.filter((t) => t.assigned_by === uid).length,
+    };
+  }, [tickets, user?.id]);
 
   const nameById = useMemo(() => {
     const m = {};
@@ -110,6 +137,41 @@ export default function TicketsList() {
   return (
     <Layout title={isAdmin ? 'All Tickets' : role === 'field_team' ? 'My Tasks' : 'Tickets'}>
       <div className="max-w-7xl mx-auto space-y-6" data-testid="tickets-list-page">
+        {/* Scope tabs - all / assigned to me / created by me */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-1">
+          {[
+            { key: 'all', label: 'All' },
+            { key: 'assigned_to_me', label: 'Assigned to me' },
+            { key: 'created_by_me', label: 'Created by me' },
+          ].map((tab) => {
+            const active = scope === tab.key;
+            const count = scopeCounts[tab.key];
+            return (
+              <button
+                key={tab.key}
+                onClick={() => setScope(tab.key)}
+                data-testid={`tab-${tab.key}`}
+                className={
+                  'px-3 py-1.5 text-sm font-medium rounded-t-md border-b-2 -mb-[1px] flex items-center gap-1.5 ' +
+                  (active
+                    ? 'border-emerald-700 text-emerald-800'
+                    : 'border-transparent text-gray-600 hover:text-gray-900')
+                }
+              >
+                {tab.label}
+                <span
+                  className={
+                    'inline-flex items-center justify-center min-w-[20px] h-[18px] px-1 rounded-full text-[10px] ' +
+                    (active ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-600')
+                  }
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Stat cards */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <StatCard label="Total" value={stats.total} testId="stat-total" />
@@ -198,7 +260,7 @@ export default function TicketsList() {
           <CardContent className="p-0">
             {loading ? (
               <div className="p-10 text-center text-gray-500">Loading tickets…</div>
-            ) : tickets.length === 0 ? (
+            ) : visibleTickets.length === 0 ? (
               <div className="p-10 text-center text-gray-500" data-testid="tickets-empty">
                 No tickets found.
               </div>
@@ -211,19 +273,31 @@ export default function TicketsList() {
                       <th className="px-4 py-3">Title</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-4 py-3">Priority</th>
+                      <th className="px-4 py-3">Relation</th>
                       <th className="px-4 py-3">Assignees</th>
                       <th className="px-4 py-3">Due</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {tickets.map((t) => {
+                    {visibleTickets.map((t) => {
                       const sm = STATUS_META[t.status] || STATUS_META.open;
                       const pm = PRIORITY_META[t.priority] || PRIORITY_META.medium;
+                      const uid = user?.id;
+                      const iAmAssignee = uid && (t.assigned_to || []).includes(uid);
+                      const iAmCreator = uid && t.assigned_by === uid;
+                      // Visually distinguish tickets: emerald left-border if
+                      // they are assigned TO me, indigo if I created them
+                      // (and I'm not also an assignee).
+                      const rowAccent = iAmAssignee
+                        ? 'border-l-4 border-l-emerald-500 bg-emerald-50/30'
+                        : iAmCreator
+                        ? 'border-l-4 border-l-indigo-500'
+                        : '';
                       return (
                         <tr
                           key={t.id}
                           data-testid={`ticket-row-${t.ticket_no}`}
-                          className="hover:bg-gray-50 cursor-pointer"
+                          className={`hover:bg-gray-50 cursor-pointer ${rowAccent}`}
                           onClick={() => navigate(`/tickets/${t.id}`)}
                         >
                           <td className="px-4 py-3 font-mono text-xs text-gray-700">{t.ticket_no}</td>
@@ -239,10 +313,31 @@ export default function TicketsList() {
                           <td className="px-4 py-3">
                             <Badge className={pm.color + ' border-0'}>{pm.label}</Badge>
                           </td>
+                          <td className="px-4 py-3">
+                            {iAmAssignee && (
+                              <Badge
+                                className="bg-emerald-100 text-emerald-800 border-0"
+                                data-testid="chip-to-me"
+                              >
+                                To me
+                              </Badge>
+                            )}
+                            {iAmCreator && !iAmAssignee && (
+                              <Badge
+                                className="bg-indigo-100 text-indigo-800 border-0"
+                                data-testid="chip-by-me"
+                              >
+                                By me
+                              </Badge>
+                            )}
+                            {iAmAssignee && iAmCreator && (
+                              <span className="ml-1 text-[10px] text-gray-500 uppercase">self</span>
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-xs text-gray-700">
                             {(t.assigned_to_names && t.assigned_to_names.length > 0
                               ? t.assigned_to_names
-                              : (t.assigned_to || []).map((uid) => nameById[uid] || uid)
+                              : (t.assigned_to || []).map((aid) => nameById[aid] || aid)
                             ).join(', ') || '—'}
                           </td>
                           <td className="px-4 py-3">

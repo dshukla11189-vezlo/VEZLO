@@ -29,6 +29,28 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.role]);
+
+  // Pending ticket count on the sidebar Tickets link so admins/staff/field
+  // see a nudge for tickets assigned to them that aren't done yet.
+  const [pendingTicketCount, setPendingTicketCount] = useState(0);
+  useEffect(() => {
+    if (!user?.id || !['admin', 'staff', 'field_team'].includes(user?.role)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await api.get('/api/tickets');
+        if (cancelled) return;
+        const count = (data || []).filter(
+          (t) =>
+            (t.assigned_to || []).includes(user.id) &&
+            !['completed', 'cancelled'].includes(t.status)
+        ).length;
+        setPendingTicketCount(count);
+      } catch (_) {}
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.role, location.pathname]);
   
   // Admin has access to ALL tabs
   const adminLinks = [
@@ -136,6 +158,7 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
             const Icon = link.icon;
             const isActive = location.pathname === link.path;
             const linkLabel = link.labelKey ? t(link.labelKey) : link.label;
+            const showBadge = link.path === '/tickets' && pendingTicketCount > 0;
             return (
               <Link
                 key={link.path}
@@ -147,7 +170,15 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
                 }`}
               >
                 <Icon size={18} />
-                <span className="text-sm font-medium">{linkLabel}</span>
+                <span className="text-sm font-medium flex-1">{linkLabel}</span>
+                {showBadge && (
+                  <span
+                    className="min-w-[20px] h-[20px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center"
+                    data-testid="sidebar-pending-ticket-badge"
+                  >
+                    {pendingTicketCount}
+                  </span>
+                )}
               </Link>
             );
           })}

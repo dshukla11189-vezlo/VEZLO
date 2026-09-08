@@ -625,6 +625,12 @@ export default function RetailerOrders() {
     invoice_count: 0,
     pending_invoice_count: 0,
   });
+
+  // Pending Amount by Retailer/Zone modal (opened by clicking the
+  // "Pending: ₹X" line on the Payments card).
+  const [pendingByRetailerModalOpen, setPendingByRetailerModalOpen] = useState(false);
+  const [pendingByRetailerRows, setPendingByRetailerRows] = useState([]);
+  const [pendingByRetailerLoading, setPendingByRetailerLoading] = useState(false);
   
   // Rejection Loss date filter.
   // Default range now aligns with the retail vertical launch date so the
@@ -1090,6 +1096,41 @@ export default function RetailerOrders() {
   useEffect(() => {
     loadPaymentSummary();
   }, [loadPaymentSummary]);
+
+  // Zone-grouped per-retailer pending breakdown for the Payments card popup.
+  const openPendingByRetailerModal = useCallback(async () => {
+    setPendingByRetailerModalOpen(true);
+    setPendingByRetailerLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (selectedRetailer) params.append('retailer_id', selectedRetailer);
+      if (rejectionLossDateFrom) params.append('start_date', rejectionLossDateFrom);
+      if (rejectionLossDateTo) params.append('end_date', rejectionLossDateTo);
+      const { data } = await api.get(`/api/retailer-invoices/pending-breakdown?${params.toString()}`);
+      setPendingByRetailerRows(Array.isArray(data) ? data : []);
+    } catch (error) {
+      console.error('Failed to load pending breakdown:', error);
+      setPendingByRetailerRows([]);
+    } finally {
+      setPendingByRetailerLoading(false);
+    }
+  }, [selectedRetailer, rejectionLossDateFrom, rejectionLossDateTo]);
+
+  const pendingByRetailerByZone = useMemo(() => {
+    const byZone = new Map();
+    (pendingByRetailerRows || []).forEach(r => {
+      const z = r.zone || 'Unassigned';
+      if (!byZone.has(z)) byZone.set(z, {
+        zone: z, retailers: [], total_pending: 0, invoice_count: 0
+      });
+      const g = byZone.get(z);
+      g.retailers.push(r);
+      g.total_pending += r.pending_amount || 0;
+      g.invoice_count += r.pending_invoice_count || 0;
+    });
+    byZone.forEach(g => g.retailers.sort((a, b) => b.pending_amount - a.pending_amount));
+    return Array.from(byZone.values()).sort((a, b) => b.total_pending - a.total_pending);
+  }, [pendingByRetailerRows]);
 
   // Load retailer statement/ledger
   const loadStatement = useCallback(async (retailerId, startDate, endDate) => {
@@ -10101,7 +10142,7 @@ export default function RetailerOrders() {
               <span>Net Receivable</span>
             </div>
             <p className="text-lg font-bold text-green-700" data-testid="top-net-receivable">{formatCurrency(paymentSummary.total_invoiced)}</p>
-            <p className="text-xs text-gray-500">Invoiced: {formatCurrency(paymentSummary.total_invoiced)}</p>
+            <p className="text-sm text-gray-600">Invoiced: <span className="font-medium">{formatCurrency(paymentSummary.total_invoiced)}</span></p>
             {pendingPaymentsCount > 0 && (
               <button 
                 onClick={() => setShowPendingPaymentsModal(true)}
@@ -10117,9 +10158,16 @@ export default function RetailerOrders() {
               <span>Payments</span>
             </div>
             <p className="text-lg font-bold text-blue-700" data-testid="top-payments">{formatCurrency(paymentSummary.total_paid)}</p>
-            <p className={`text-xs ${paymentSummary.pending_amount > 0 ? 'text-red-600' : 'text-green-600'}`} data-testid="top-pending">
-              Pending: {formatCurrency(paymentSummary.pending_amount)}
-            </p>
+            <button
+              type="button"
+              onClick={openPendingByRetailerModal}
+              disabled={paymentSummary.pending_amount <= 0}
+              className={`text-sm ${paymentSummary.pending_amount > 0 ? 'text-red-600 hover:text-red-800 hover:underline cursor-pointer' : 'text-green-600 cursor-default'}`}
+              data-testid="top-pending"
+            >
+              Pending: <span className="font-medium">{formatCurrency(paymentSummary.pending_amount)}</span>
+              {paymentSummary.pending_amount > 0 && <span className="ml-1">→</span>}
+            </button>
           </div>
         </div>
         
@@ -18729,6 +18777,80 @@ export default function RetailerOrders() {
             </div>
           </div>
         )}
+
+        {/* ==================== PENDING BY RETAILER (ZONE GROUPED) MODAL ==================== */}
+        {pendingByRetailerModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" data-testid="pending-by-retailer-modal">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col">
+              <div className="flex items-center justify-between p-4 border-b bg-red-50">
+                <div>
+                  <h3 className="text-lg font-semibold text-red-800">Pending Payments — By Retailer</h3>
+                  <p className="text-xs text-red-700 mt-0.5">
+                    {rejectionLossDateFrom} → {rejectionLossDateTo}
+                    <span className="mx-2">·</span>
+                    Total pending <span className="font-semibold">{formatCurrency(paymentSummary.pending_amount)}</span> across <span className="font-semibold">{pendingByRetailerRows.length}</span> retailer{pendingByRetailerRows.length === 1 ? '' : 's'}
+                  </p>
+                </div>
+                <button onClick={() => setPendingByRetailerModalOpen(false)} className="text-gray-400 hover:text-gray-600" data-testid="pending-by-retailer-close">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto flex-1">
+                {pendingByRetailerLoading ? (
+                  <div className="text-center text-gray-500 py-8">Loading pending amounts…</div>
+                ) : pendingByRetailerByZone.length === 0 ? (
+                  <div className="text-center text-gray-500 py-8">No pending payments in this range.</div>
+                ) : (
+                  pendingByRetailerByZone.map(group => (
+                    <div key={group.zone} className="mb-5 last:mb-0" data-testid={`pending-zone-${group.zone.replace(/\s+/g, '-').toLowerCase()}`}>
+                      <div className="flex items-baseline justify-between mb-1 pb-1 border-b-2 border-red-200">
+                        <span className="text-sm font-semibold text-red-800">{group.zone}</span>
+                        <span className="text-xs text-gray-600">
+                          {group.retailers.length} retailer{group.retailers.length === 1 ? '' : 's'} ·
+                          <span className="font-semibold text-red-700 ml-1">{formatCurrency(group.total_pending)}</span>
+                          <span className="mx-1 text-gray-400">·</span>
+                          {group.invoice_count} invoice{group.invoice_count === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b">
+                            <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400 w-10">S No</th>
+                            <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400">Retailer</th>
+                            <th className="text-right py-1 px-2 text-[10px] uppercase text-gray-400">Pending</th>
+                            <th className="text-right py-1 px-2 text-[10px] uppercase text-gray-400">Invoices</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.retailers.map((r, idx) => (
+                            <tr
+                              key={r.retailer_id}
+                              className="border-b last:border-0 hover:bg-red-50 cursor-pointer"
+                              onClick={() => {
+                                setSelectedRetailer(r.retailer_id);
+                                setPendingByRetailerModalOpen(false);
+                              }}
+                              data-testid={`pending-row-${r.retailer_id}`}
+                            >
+                              <td className="py-2 px-2 text-xs text-gray-500">{idx + 1}</td>
+                              <td className="py-2 px-2 text-xs">{r.retailer_name}</td>
+                              <td className="py-2 px-2 text-xs text-right font-semibold text-red-700">{formatCurrency(r.pending_amount)}</td>
+                              <td className="py-2 px-2 text-xs text-right text-gray-600">{r.pending_invoice_count}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="p-3 border-t bg-gray-50 text-[11px] text-gray-500 text-center">
+                Click any retailer row to filter the whole page down to them.
+              </div>
+            </div>
+          </div>
+        )}
+
 
         {/* ==================== U1 ORDERS BREAKDOWN MODAL ==================== */}
         {ordersBreakdownModalOpen && (

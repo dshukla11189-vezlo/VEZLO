@@ -5140,6 +5140,83 @@ async def get_retailer_invoices_summary(
         "pending_invoice_count": int(r.get("pending_invoice_count", 0) or 0),
     }
 
+@router.get("/retailer-invoices/pending-breakdown")
+async def get_retailer_invoices_pending_breakdown(
+    retailer_id: str = None,
+    start_date: str = None,
+    end_date: str = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Per-retailer pending amount for the Payments card "Pending" popup.
+    Returns each retailer's outstanding pending amount along with their
+    zone so the frontend can group by zone in the modal.
+
+    Honours the same filters as /retailer-invoices/summary (retailer_id,
+    start_date, end_date on invoice_date).
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    match: dict = {"status": {"$in": ["pending", "partial"]}}
+    if retailer_id:
+        match["retailer_id"] = retailer_id
+    if start_date or end_date:
+        date_q: dict = {}
+        if start_date:
+            date_q["$gte"] = f"{start_date}T00:00:00.000Z"
+        if end_date:
+            date_q["$lte"] = f"{end_date}T23:59:59.999Z"
+        match["invoice_date"] = date_q
+
+    pipeline = [
+        {"$match": match},
+        {"$group": {
+            "_id": "$retailer_id",
+            "retailer_name": {"$first": "$retailer_name"},
+            "pending_amount": {"$sum": {
+                "$max": [
+                    0,
+                    {"$subtract": [
+                        {"$subtract": [
+                            {"$ifNull": ["$net_payable", 0]},
+                            {"$ifNull": ["$paid_amount", 0]},
+                        ]},
+                        {"$ifNull": ["$total_credit_adjusted", 0]},
+                    ]}
+                ]
+            }},
+            "pending_invoice_count": {"$sum": 1},
+        }},
+        {"$match": {"pending_amount": {"$gt": 0.5}}},  # drop rounding fuzz
+        {"$sort": {"pending_amount": -1}},
+    ]
+
+    rows = await db.retailer_invoices.aggregate(pipeline).to_list(500)
+
+    # Fetch zone + fallback name in ONE batch query.
+    ids = [r["_id"] for r in rows if r.get("_id")]
+    users_by_id: dict = {}
+    if ids:
+        async for u in db.users.find(
+            {"id": {"$in": ids}},
+            {"_id": 0, "id": 1, "name": 1, "company_name": 1, "zone": 1},
+        ):
+            users_by_id[u["id"]] = u
+
+    out = []
+    for r in rows:
+        rid = r.get("_id")
+        u = users_by_id.get(rid) or {}
+        out.append({
+            "retailer_id": rid,
+            "retailer_name": u.get("company_name") or u.get("name") or r.get("retailer_name") or "Unknown",
+            "zone": u.get("zone") or "Unassigned",
+            "pending_amount": round(float(r.get("pending_amount", 0) or 0), 2),
+            "pending_invoice_count": int(r.get("pending_invoice_count", 0) or 0),
+        })
+    return out
+
 
 @router.get("/retailer-invoices/final-summary")
 async def get_invoice_final_summary(

@@ -482,6 +482,10 @@ export default function RetailerOrders() {
   const [invoiceRetailerFilter, setInvoiceRetailerFilter] = useState('');
   const [invoiceRetailerSearch, setInvoiceRetailerSearch] = useState('');
   const [showInvoiceRetailerDropdown, setShowInvoiceRetailerDropdown] = useState(false);
+  // Search state for the "Create Invoice" retailer picker (separate from
+  // the filter above so both can be used independently).
+  const [invoiceCreateRetailerSearch, setInvoiceCreateRetailerSearch] = useState('');
+  const [showInvoiceCreateRetailerDropdown, setShowInvoiceCreateRetailerDropdown] = useState(false);
   
   // Credit Note tab filter state
   // Default: last 3 days including today.
@@ -13619,16 +13623,71 @@ export default function RetailerOrders() {
                       <RefreshCw size={14} className="mr-1" /> Fix Statuses
                     </Button>
                   )}
-                  <select
-                    value={invoiceForm.retailer_id}
-                    onChange={(e) => setInvoiceForm(prev => ({ ...prev, retailer_id: e.target.value }))}
-                    className="h-8 px-2 rounded border text-sm flex-shrink-0"
-                  >
-                    <option value="">Select Retailer</option>
-                    {activeRetailers.map(r => (
-                      <option key={r.id} value={r.id}>{r.company_name || r.name}</option>
-                    ))}
-                  </select>
+                  {/* Searchable Retailer Picker (Create Invoice) - keeps
+                      the dropdown usable as the retailer count grows. */}
+                  <div className="relative flex-shrink-0">
+                    <Input
+                      type="text"
+                      value={invoiceCreateRetailerSearch}
+                      onChange={(e) => {
+                        setInvoiceCreateRetailerSearch(e.target.value);
+                        setShowInvoiceCreateRetailerDropdown(true);
+                      }}
+                      onFocus={() => setShowInvoiceCreateRetailerDropdown(true)}
+                      onBlur={() => setTimeout(() => setShowInvoiceCreateRetailerDropdown(false), 150)}
+                      placeholder={
+                        invoiceForm.retailer_id
+                          ? (activeRetailers.find(r => r.id === invoiceForm.retailer_id)?.company_name
+                              || activeRetailers.find(r => r.id === invoiceForm.retailer_id)?.name
+                              || 'Search retailer...')
+                          : 'Search retailer...'
+                      }
+                      className="h-8 w-56 text-sm"
+                      data-testid="invoice-create-retailer-search"
+                    />
+                    {showInvoiceCreateRetailerDropdown && (
+                      <div className="absolute z-50 right-0 w-72 mt-1 bg-white border rounded-md shadow-lg max-h-72 overflow-y-auto">
+                        {invoiceForm.retailer_id && (
+                          <div
+                            onClick={() => {
+                              setInvoiceForm(prev => ({ ...prev, retailer_id: '' }));
+                              setInvoiceCreateRetailerSearch('');
+                              setShowInvoiceCreateRetailerDropdown(false);
+                            }}
+                            className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-500 border-b"
+                          >
+                            × Clear selection
+                          </div>
+                        )}
+                        {activeRetailers
+                          .filter(r => {
+                            const name = (r.company_name || r.name || '').toLowerCase();
+                            return name.includes(invoiceCreateRetailerSearch.toLowerCase());
+                          })
+                          .slice(0, 25)
+                          .map(r => (
+                            <div
+                              key={r.id}
+                              onClick={() => {
+                                setInvoiceForm(prev => ({ ...prev, retailer_id: r.id }));
+                                setInvoiceCreateRetailerSearch('');
+                                setShowInvoiceCreateRetailerDropdown(false);
+                              }}
+                              className={`px-3 py-2 text-sm hover:bg-gray-100 cursor-pointer ${invoiceForm.retailer_id === r.id ? 'bg-emerald-50 font-medium' : ''}`}
+                              data-testid={`invoice-create-retailer-option-${r.id}`}
+                            >
+                              {r.company_name || r.name}
+                            </div>
+                          ))}
+                        {activeRetailers.filter(r => {
+                          const name = (r.company_name || r.name || '').toLowerCase();
+                          return name.includes(invoiceCreateRetailerSearch.toLowerCase());
+                        }).length === 0 && (
+                          <div className="px-3 py-2 text-xs text-gray-500 italic">No matching retailer</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <Button size="sm" className="bg-[#14532D] flex-shrink-0" onClick={openInvoiceModal} disabled={!invoiceForm.retailer_id}>
                     <Plus size={14} className="mr-1" /> Create Invoice
                   </Button>

@@ -40,7 +40,7 @@ export default function TicketsList() {
   const navigate = useNavigate();
   const user = getUser();
   const role = user?.role;
-  const canCreate = role === 'admin' || role === 'staff';
+  const canCreate = role === 'admin' || role === 'staff' || role === 'field_team';
   const isAdmin = role === 'admin';
 
   const [tickets, setTickets] = useState([]);
@@ -72,18 +72,18 @@ export default function TicketsList() {
 
   const loadUsers = async () => {
     try {
-      const { data } = await api.get('/api/users');
-      const arr = Array.isArray(data) ? data : (data?.users || []);
-      setUsers(arr.filter((u) => ['admin', 'staff', 'field_team'].includes(u.role)));
+      // Uses the tickets-scoped assignable-users endpoint so field team
+      // users (who cannot access /api/users) can also load the list.
+      const { data } = await api.get('/api/tickets/assignable-users');
+      const arr = Array.isArray(data) ? data : [];
+      setUsers(arr);
     } catch (_) {
       // silent - filter dropdown is optional
     }
   };
 
   useEffect(() => {
-    if (role === 'admin' || role === 'staff') {
-      loadUsers();
-    }
+    loadUsers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

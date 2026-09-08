@@ -185,18 +185,20 @@ class TestFieldUserBoundaries:
         )
         assert r.status_code == 403
 
-    def test_field_cannot_create_ticket(self, sessions):
+    def test_field_can_create_ticket(self, sessions):
+        """Field team can now create tickets (spec update, iteration 65)."""
         r = requests.post(
             f"{BASE_URL}/api/tickets",
             json={
                 "title": _title("field-create"),
-                "assigned_to": [sessions["field"]["user"]["id"]],
+                "assigned_to": [sessions["field2"]["user"]["id"]],
                 "priority": "medium",
             },
             headers=sessions["field"]["headers"],
             timeout=30,
         )
-        assert r.status_code == 403
+        assert r.status_code == 200, r.text
+        assert r.json()["assigned_by"] == sessions["field"]["user"]["id"]
 
 
 class TestStaffBoundaries:
@@ -447,11 +449,15 @@ class TestCategoryCreation:
         assert r.status_code == 200, r.text
         assert r.json()["name"] == name
 
-    def test_field_cannot_add_category(self, sessions):
+    def test_field_can_add_category(self, sessions):
+        """Since field team can now create tickets (iteration 65), they can
+        also create categories the same way admin/staff can."""
+        name = f"TEST_CAT_FIELD_{uuid.uuid4().hex[:6]}"
         r = requests.post(
             f"{BASE_URL}/api/ticket-categories",
-            json={"name": f"TEST_CAT_FIELD_{uuid.uuid4().hex[:6]}"},
+            json={"name": name},
             headers=sessions["field"]["headers"],
             timeout=30,
         )
-        assert r.status_code == 403
+        assert r.status_code == 200, r.text
+        assert r.json()["name"] == name

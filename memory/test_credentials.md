@@ -21,10 +21,11 @@
 - **Password**: staff123
 - **Role**: Staff
 
-## Staff Account (Samrath Salunke)
+## Staff Account (Shradha Salunke)
 - **Email**: samrathsalunke2@gmail.com
 - **Password**: staff123
 - **Role**: Staff
+- **Display name in DB**: Shradha Salunke (email retains legacy "samrath" prefix)
 
 ## Field Team Accounts
 | Name | Email | Password | Role |

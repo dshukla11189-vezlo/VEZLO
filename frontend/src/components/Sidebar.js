@@ -1,13 +1,34 @@
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { logout, getUser } from '../utils/auth';
+import api from '../utils/api';
 import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes, Ticket } from 'lucide-react';
 
 export default function Sidebar({ isOpen, onClose, isMobile }) {
   const { t } = useTranslation();
   const location = useLocation();
   const user = getUser();
+
+  // For field_team users we also show the list of assigned retailers below
+  // the primary nav so they can jump straight into any retailer's view
+  // (matches the dashboard's own hamburger menu). Clicking a retailer
+  // navigates to /field-team/dashboard?retailer=<id>.
+  const [fieldRetailers, setFieldRetailers] = useState([]);
+  useEffect(() => {
+    if (user?.role !== 'field_team') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await api.get('/api/field-team/portfolio-summary');
+        if (!cancelled) {
+          setFieldRetailers(data?.retailer_summaries || []);
+        }
+      } catch (_) {}
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.role]);
   
   // Admin has access to ALL tabs
   const adminLinks = [
@@ -130,6 +151,28 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
               </Link>
             );
           })}
+
+          {/* Field team: assigned retailers below the primary links so the
+              menu doesn't feel bare when they're on the tickets page. */}
+          {user?.role === 'field_team' && fieldRetailers.length > 0 && (
+            <div className="mt-4 pt-4 border-t border-gray-200">
+              <p className="px-4 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                My Retailers
+              </p>
+              {fieldRetailers.map((r) => (
+                <Link
+                  key={r.retailer_id}
+                  to={`/field-team/dashboard?retailer=${r.retailer_id}`}
+                  onClick={handleNavClick}
+                  data-testid={`sidebar-retailer-${r.retailer_id}`}
+                  className="flex items-center gap-3 px-4 py-2 rounded-lg mb-1 hover:bg-gray-100 text-gray-700"
+                >
+                  <ShoppingCart size={16} />
+                  <span className="text-sm truncate">{r.retailer_name}</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </nav>
 
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-gray-200 bg-white">

@@ -84,15 +84,15 @@ export default function TicketDetail() {
 
   const loadUsers = async () => {
     try {
-      const { data } = await api.get('/api/users');
-      const arr = Array.isArray(data) ? data : (data?.users || []);
+      const { data } = await api.get('/api/tickets/assignable-users');
+      const arr = Array.isArray(data) ? data : [];
       setUsers(arr);
     } catch (_) {}
   };
 
   useEffect(() => {
     load();
-    if (user?.role === 'admin' || user?.role === 'staff') {
+    if (user?.role === 'admin' || user?.role === 'staff' || user?.role === 'field_team') {
       loadUsers();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

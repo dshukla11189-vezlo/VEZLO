@@ -14,13 +14,14 @@ import {
   DollarSign, Home, Truck, FileText, CreditCard, ClipboardList,
   ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap, Ticket
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import RetailerDashboard from '../retailer/Dashboard';
 
 export default function FieldTeamDashboard() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   
   // View mode: 'cumulative' for portfolio overview, or a specific retailer_id
   const [viewMode, setViewMode] = useState('cumulative');
@@ -55,6 +56,9 @@ export default function FieldTeamDashboard() {
   
   // Side menu
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
+
+  // Pending ticket count (small nudge badge on "My Tasks" button)
+  const [pendingTicketCount, setPendingTicketCount] = useState(0);
   
   // Date range for charts
   const [dashboardDateFrom, setDashboardDateFrom] = useState('');
@@ -160,6 +164,37 @@ export default function FieldTeamDashboard() {
       console.error('Error loading user:', e);
     }
   }, []);
+
+  // Pending ticket count (badge on "My Tasks" button). Pending = anything
+  // assigned to me whose status is neither completed nor cancelled.
+  const loadPendingTicketCount = useCallback(async () => {
+    try {
+      const { data } = await api.get('/api/tickets');
+      const uid = JSON.parse(localStorage.getItem('user') || '{}').id;
+      const pending = (data || []).filter(
+        (t) =>
+          (t.assigned_to || []).includes(uid) &&
+          !['completed', 'cancelled'].includes(t.status)
+      ).length;
+      setPendingTicketCount(pending);
+    } catch (_) {
+      // silent - badge is nice-to-have
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPendingTicketCount();
+  }, [loadPendingTicketCount]);
+
+  // Deep-link support: the sidebar can open a specific retailer via
+  // /field-team/dashboard?retailer=<id>. Sync viewMode to that param.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const rid = params.get('retailer');
+    if (rid) {
+      setViewMode(rid);
+    }
+  }, [location.search]);
 
   // Fetch portfolio summary and all dispatches/rejections for graphs
   const fetchPortfolioData = useCallback(async () => {
@@ -1512,10 +1547,18 @@ export default function FieldTeamDashboard() {
                 size="sm"
                 onClick={() => navigate('/tickets')}
                 data-testid="field-header-my-tasks-btn"
-                className="border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 relative"
               >
                 <Ticket className="w-4 h-4 mr-1" />
                 My Tasks
+                {pendingTicketCount > 0 && (
+                  <span
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center"
+                    data-testid="field-pending-badge"
+                  >
+                    {pendingTicketCount}
+                  </span>
+                )}
               </Button>
               <Button
                 variant="outline"

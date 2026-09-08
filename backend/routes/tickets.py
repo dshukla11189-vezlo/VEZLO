@@ -155,7 +155,8 @@ async def _log_activity(
 
 
 def _can_create(user: dict) -> bool:
-    return user.get("role") in ("admin", "staff")
+    # admin, staff, and field team can all create tickets.
+    return user.get("role") in ("admin", "staff", "field_team")
 
 
 def _is_admin(user: dict) -> bool:
@@ -171,9 +172,10 @@ def _viewer_permissions(t: dict, user: dict) -> dict:
     is_assignee = uid in (t.get("assigned_to") or [])
     can_view = is_admin or is_creator or is_assignee
     # "structural" = title, description, category, priority, assigned_to,
-    # due_date, location. Only admin (any ticket) and staff-creator (their
-    # own tickets) can change these. Assignees cannot.
-    can_edit_structural = is_admin or (role == "staff" and is_creator)
+    # due_date, location. Only admin (any ticket) and the ticket's own
+    # creator (staff OR field_team, on their own tickets) can change these.
+    # Assignees who are not the creator cannot.
+    can_edit_structural = is_admin or (role in ("staff", "field_team") and is_creator)
     can_change_status = is_admin or is_creator or is_assignee
     return {
         "can_view": can_view,
@@ -265,6 +267,22 @@ async def create_ticket_category(
 # Tickets
 # --------------------------------------------------------------------------
 
+@router.get("/tickets/assignable-users")
+async def list_assignable_users(current_user: dict = Depends(get_current_user)):
+    """
+    Return the list of users who can be assigned a ticket (admin / staff /
+    field_team). Accessible by anyone who can create tickets so the New
+    Ticket modal works without needing the admin-only /api/users endpoint.
+    """
+    if current_user.get("role") not in ("admin", "staff", "field_team"):
+        raise HTTPException(403, "Not authorized")
+    users = await db.users.find(
+        {"role": {"$in": ["admin", "staff", "field_team"]}},
+        {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1},
+    ).to_list(500)
+    return sorted(users, key=lambda u: (u.get("role") or "", u.get("name") or ""))
+
+
 @router.get("/tickets/dashboard/summary")
 async def tickets_dashboard_summary(current_user: dict = Depends(get_current_user)):
     """Admin-only org-wide workload dashboard."""
@@ -338,10 +356,9 @@ async def list_tickets(
             query["assigned_to"] = assigned_to
         if assigned_by:
             query["assigned_by"] = assigned_by
-    elif role == "staff":
+    elif role in ("staff", "field_team"):
+        # Staff and field_team see everything they created OR are assigned to.
         query["$or"] = [{"assigned_by": uid}, {"assigned_to": uid}]
-    elif role == "field_team":
-        query["assigned_to"] = uid
     else:
         # retailer or other roles have no access
         raise HTTPException(403, "Not authorized")

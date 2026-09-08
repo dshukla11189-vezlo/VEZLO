@@ -13532,7 +13532,7 @@ export default function RetailerOrders() {
             <CardHeader className="py-3 flex flex-col gap-3">
               <div className="flex flex-row items-center justify-between">
                 <CardTitle className="text-sm flex-shrink-0">Invoices</CardTitle>
-                <div className="flex gap-2 items-center overflow-x-auto pb-1 ml-2">
+                <div className="flex flex-wrap gap-2 items-center pb-1 ml-2">
                   <Button size="sm" variant="outline" onClick={exportInvoices} title="Export to Excel" className="flex-shrink-0">
                     <FileSpreadsheet size={14} className="mr-1" /> Export
                   </Button>
@@ -13642,19 +13642,19 @@ export default function RetailerOrders() {
                               || 'Search retailer...')
                           : 'Search retailer...'
                       }
-                      className="h-8 w-56 text-sm"
+                      className="h-8 w-64 text-sm"
                       data-testid="invoice-create-retailer-search"
                     />
                     {showInvoiceCreateRetailerDropdown && (
-                      <div className="absolute z-50 right-0 w-72 mt-1 bg-white border rounded-md shadow-lg max-h-72 overflow-y-auto">
+                      <div className="absolute z-[100] left-0 w-96 mt-1 bg-white border rounded-md shadow-xl max-h-[420px] overflow-y-auto">
                         {invoiceForm.retailer_id && (
                           <div
-                            onClick={() => {
+                            onMouseDown={() => {
                               setInvoiceForm(prev => ({ ...prev, retailer_id: '' }));
                               setInvoiceCreateRetailerSearch('');
                               setShowInvoiceCreateRetailerDropdown(false);
                             }}
-                            className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-500 border-b"
+                            className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-500 border-b sticky top-0 bg-white"
                           >
                             × Clear selection
                           </div>
@@ -13664,16 +13664,16 @@ export default function RetailerOrders() {
                             const name = (r.company_name || r.name || '').toLowerCase();
                             return name.includes(invoiceCreateRetailerSearch.toLowerCase());
                           })
-                          .slice(0, 25)
+                          .slice(0, 50)
                           .map(r => (
                             <div
                               key={r.id}
-                              onClick={() => {
+                              onMouseDown={() => {
                                 setInvoiceForm(prev => ({ ...prev, retailer_id: r.id }));
                                 setInvoiceCreateRetailerSearch('');
                                 setShowInvoiceCreateRetailerDropdown(false);
                               }}
-                              className={`px-3 py-2 text-sm hover:bg-gray-100 cursor-pointer ${invoiceForm.retailer_id === r.id ? 'bg-emerald-50 font-medium' : ''}`}
+                              className={`px-3 py-2 text-sm hover:bg-emerald-50 cursor-pointer ${invoiceForm.retailer_id === r.id ? 'bg-emerald-50 font-medium' : ''}`}
                               data-testid={`invoice-create-retailer-option-${r.id}`}
                             >
                               {r.company_name || r.name}
@@ -13774,18 +13774,19 @@ export default function RetailerOrders() {
                       setShowInvoiceRetailerDropdown(true);
                     }}
                     onFocus={() => setShowInvoiceRetailerDropdown(true)}
+                    onBlur={() => setTimeout(() => setShowInvoiceRetailerDropdown(false), 150)}
                     placeholder={invoiceRetailerFilter ? retailers.find(r => r.id === invoiceRetailerFilter)?.company_name || retailers.find(r => r.id === invoiceRetailerFilter)?.name || 'All Retailers' : 'All Retailers'}
-                    className="h-8 w-44 text-xs"
+                    className="h-8 w-56 text-xs"
                   />
                   {showInvoiceRetailerDropdown && (
-                    <div className="absolute z-50 w-64 mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-y-auto">
+                    <div className="absolute z-[100] left-0 w-96 mt-1 bg-white border rounded-md shadow-xl max-h-[420px] overflow-y-auto">
                       <div
-                        onClick={() => {
+                        onMouseDown={() => {
                           setInvoiceRetailerFilter('');
                           setInvoiceRetailerSearch('');
                           setShowInvoiceRetailerDropdown(false);
                         }}
-                        className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600"
+                        className="px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer font-medium text-gray-600 sticky top-0 bg-white border-b"
                       >
                         All Retailers
                       </div>
@@ -13794,16 +13795,16 @@ export default function RetailerOrders() {
                           const name = (r.company_name || r.name || '').toLowerCase();
                           return name.includes(invoiceRetailerSearch.toLowerCase());
                         })
-                        .slice(0, 20)
+                        .slice(0, 50)
                         .map(r => (
                           <div
                             key={r.id}
-                            onClick={() => {
+                            onMouseDown={() => {
                               setInvoiceRetailerFilter(r.id);
                               setInvoiceRetailerSearch('');
                               setShowInvoiceRetailerDropdown(false);
                             }}
-                            className={`px-3 py-2 text-xs hover:bg-gray-100 cursor-pointer ${invoiceRetailerFilter === r.id ? 'bg-blue-50' : ''}`}
+                            className={`px-3 py-2 text-sm hover:bg-emerald-50 cursor-pointer ${invoiceRetailerFilter === r.id ? 'bg-emerald-50 font-medium' : ''}`}
                           >
                             {r.company_name || r.name}
                           </div>

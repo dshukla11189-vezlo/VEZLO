@@ -3751,6 +3751,19 @@ export default function RetailerOrders() {
         0
       );
     });
+    // Dispatched qty per retailer for the same date - lets admins compare
+    // order vs dispatched at a glance without opening the Dispatches tab.
+    const dispatchedByRetailer = {};
+    (dispatches || []).forEach(d => {
+      if ((d.dispatch_date || '').split('T')[0] !== targetDate) return;
+      const rid = d.retailer_id;
+      if (!rid) return;
+      if (!dispatchedByRetailer[rid]) dispatchedByRetailer[rid] = 0;
+      dispatchedByRetailer[rid] += (d.items || []).reduce(
+        (sum, item) => sum + (item.supplied_qty || item.dispatched_qty || item.quantity || 0),
+        0
+      );
+    });
     // Filter to active retailers only (status !== 'churned')
     const activeList = (retailers || []).filter(r => r.status !== 'churned');
     return activeList.map(r => ({
@@ -3758,26 +3771,28 @@ export default function RetailerOrders() {
       retailer_name: r.company_name || r.name || 'Unknown',
       zone: r.zone || 'Unassigned',
       order_qty: ordersByRetailer[r.id] || 0,
+      dispatch_qty: dispatchedByRetailer[r.id] || 0,
     })).sort((a, b) => b.order_qty - a.order_qty);   // DESC by qty; zero-qty rows naturally sink
-  }, [ordersBreakdownModalOpen, ordersBreakdownMode, indents, retailers]);
+  }, [ordersBreakdownModalOpen, ordersBreakdownMode, indents, dispatches, retailers]);
 
   // Zone-wise segregation of the ordersBreakdown list. Zones are sorted by total qty DESC
-  // (biggest-selling zone first); retailers with 0 qty are hidden from the segregated view
-  // so admins can focus on active indents.
+  // (biggest-selling zone first); retailers with 0 order AND 0 dispatch are hidden so admins
+  // can focus on active rows. Zone header includes both order and dispatch totals.
   const ordersBreakdownByZone = useMemo(() => {
-    const withOrders = ordersBreakdownRows.filter(r => r.order_qty > 0);
+    const withActivity = ordersBreakdownRows.filter(r => (r.order_qty > 0) || (r.dispatch_qty > 0));
     const byZone = new Map();
-    withOrders.forEach(r => {
+    withActivity.forEach(r => {
       const z = r.zone || 'Unassigned';
-      if (!byZone.has(z)) byZone.set(z, { zone: z, retailers: [], total_qty: 0, retailer_count: 0 });
+      if (!byZone.has(z)) byZone.set(z, {
+        zone: z, retailers: [], total_qty: 0, total_dispatch_qty: 0, retailer_count: 0
+      });
       const g = byZone.get(z);
       g.retailers.push(r);
       g.total_qty += r.order_qty;
+      g.total_dispatch_qty += r.dispatch_qty;
       g.retailer_count += 1;
     });
-    // Within each zone: sort retailers by qty DESC (already sorted globally, but be explicit).
     byZone.forEach(g => g.retailers.sort((a, b) => b.order_qty - a.order_qty));
-    // Zones sorted by total_qty DESC.
     return Array.from(byZone.values()).sort((a, b) => b.total_qty - a.total_qty);
   }, [ordersBreakdownRows]);
 
@@ -18708,7 +18723,10 @@ export default function RetailerOrders() {
                       <div className="flex items-baseline justify-between mb-1 pb-1 border-b-2 border-emerald-200">
                         <span className="text-sm font-semibold text-emerald-800">{group.zone}</span>
                         <span className="text-xs text-gray-500">
-                          {group.retailer_count} retailer{group.retailer_count === 1 ? '' : 's'} · <span className="font-semibold text-emerald-700">{group.total_qty}</span> qty
+                          {group.retailer_count} retailer{group.retailer_count === 1 ? '' : 's'} ·
+                          <span className="font-semibold text-emerald-700 ml-1">{group.total_qty}</span> ordered
+                          <span className="mx-1 text-gray-300">/</span>
+                          <span className="font-semibold text-blue-700">{group.total_dispatch_qty}</span> dispatched
                         </span>
                       </div>
                       <table className="w-full text-sm">
@@ -18717,16 +18735,28 @@ export default function RetailerOrders() {
                             <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400 w-10">S No</th>
                             <th className="text-left py-1 px-2 text-[10px] uppercase text-gray-400">Retailer Name</th>
                             <th className="text-right py-1 px-2 text-[10px] uppercase text-gray-400">Order Qty</th>
+                            <th className="text-right py-1 px-2 text-[10px] uppercase text-gray-400">Dispatch Qty</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {group.retailers.map((row, idx) => (
-                            <tr key={row.retailer_id} className="border-b last:border-0">
-                              <td className="py-2 px-2 text-xs text-gray-500">{idx + 1}</td>
-                              <td className="py-2 px-2 text-xs">{row.retailer_name}</td>
-                              <td className="py-2 px-2 text-xs text-right font-medium">{row.order_qty}</td>
-                            </tr>
-                          ))}
+                          {group.retailers.map((row, idx) => {
+                            // Colour hint: full dispatch = green; partial = amber; nothing = gray.
+                            const dispatchClass = row.dispatch_qty === 0
+                              ? 'text-gray-400'
+                              : row.dispatch_qty >= row.order_qty && row.order_qty > 0
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-amber-700 font-semibold';
+                            return (
+                              <tr key={row.retailer_id} className="border-b last:border-0">
+                                <td className="py-2 px-2 text-xs text-gray-500">{idx + 1}</td>
+                                <td className="py-2 px-2 text-xs">{row.retailer_name}</td>
+                                <td className="py-2 px-2 text-xs text-right font-medium">{row.order_qty}</td>
+                                <td className={`py-2 px-2 text-xs text-right ${dispatchClass}`} data-testid={`dispatch-qty-${row.retailer_id}`}>
+                                  {row.dispatch_qty}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

@@ -1,0 +1,36 @@
+{
+  "summary": "Backend pytest (14/14 in test_ticketing.py) all pass. Frontend E2E across admin, staff, field_team executed end-to-end. Admin, staff and overdue/team/category flows work. One CRITICAL frontend bug and one MEDIUM UX bug found. Both traced to same underlying assumption in TicketDetail.js.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "TicketDetail.js", "issue": "Field team (assignee) does NOT see the status dropdown, blocking the acceptance test 'Ayaz marks ticket Completed'. Root cause: component uses `user?.user_id`, but the object stored in localStorage by /api/auth/login uses key `id` (see UserResponse in backend/models.py). So `isCreator` and `isAssignee` are always false; only admin (via isAdmin) can change status. Same bug also blocks staff-creator's ability to edit title/description (canEditStructural). Fix: replace every `user?.user_id` with `user?.id` in /app/frontend/src/pages/tickets/TicketDetail.js (lines 61, 62).", "selector": "[data-testid=\"status-select\"]", "priority": "CRITICAL"},
+      {"component": "TicketDetail.js", "issue": "For field_team users, the 'Assigned by' and 'Assignees' fields display raw UUIDs instead of names, because /api/users is admin/staff-only (field_team gets 403), so `nameById` map is empty. Fix options: (a) include assignee_names + assigned_by_name in ticket response, or (b) expose a minimal user-lookup endpoint accessible by field_team.", "selector": "[data-testid=\"assignees-value\"]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Field team status update", "issue": "Because status-select never renders for field_team assignees, they cannot mark their tasks Completed. Blocks acceptance flow #7.", "affected_selectors": ["[data-testid=\"status-select\"]"]}
+    ],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_ticketing.py", "/app/test_reports/pytest/test_ticketing.xml"],
+  "action_items": [
+    "URGENT: In /app/frontend/src/pages/tickets/TicketDetail.js, replace `user?.user_id` -> `user?.id` in isCreator/isAssignee derivations (lines ~61-62). This will restore status-change ability for field_team assignees and staff creators.",
+    "Resolve assignee/assigned-by name display for field_team on ticket detail page (either embed names in ticket payload or add a permitted user lookup endpoint)."
+  ],
+  "critical_code_review_comments": [
+    "TicketDetail.js should not depend on non-existent `user_id` key on the auth user object; use `id`.",
+    "Consider centralizing 'current user id' resolution in utils/auth.js to avoid this drift in future.",
+    "TicketNewModal handleUpload uses `URL.createObjectURL` for previews but never revokes them (minor memory leak on modal reopen).",
+    "TicketsList useEffect that depends on `[statusFilter, overdueOnly, assigneeFilter]` intentionally excludes `search`; documented via eslint-disable, OK but search only triggers on Enter which is discoverable but slightly non-standard UX."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100%", "frontend": "83% (10/12 acceptance flows passing; 1 blocked by critical bug, 1 medium display issue)"},
+  "test_credentials": "Used credentials from /app/memory/test_credentials.md: admin@freshflow.com/admin123, vanitachopade99@gmail.com/staff123, ayaz.shaikh2025@gmail.com/fieldteam123, gauravkangiri@gmail.com/fieldteam123",
+  "seed_data_creation": "Created TCK-21 (E2E Admin Task, assigned to Ayaz+Gaurav, future due) and TCK-22 (E2E Overdue Task, assigned to Ayaz, yesterday due, category 'QA Test Category'). Also created ticket category 'QA Test Category' via the + inline UI.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "After main agent flips `user?.user_id` -> `user?.id` in TicketDetail.js, retest: (1) log in as Ayaz, open TCK-21, verify status-select is visible and can move Open -> In progress -> Completed; verify completed_at appears; verify OVERDUE badge is absent on TCK-21; (2) verify staff Vanita as creator of her own ticket can still edit title (test canEditStructural path if exposed) and change status. Also verify 'Assignees'/'Assigned by' name display for field team once the users-lookup fix lands. Backend pytest already covers 403 boundaries; do not need to re-run unless routes change. Base URL: https://produce-hub-122.preview.emergentagent.com",
+  "rca of the issue": "TicketDetail.js at lines 61-62 computes `isCreator = ticket.assigned_by === user?.user_id` and `isAssignee = (ticket.assigned_to||[]).includes(user?.user_id)`. However the user object stored in localStorage during login is the API response of /api/auth/login, which is a UserResponse Pydantic model exposing key `id` (see /app/backend/models.py UserResponse). There is no `user_id` key on the stored object (verified by localStorage.getItem('user') showing `{\"id\": ...}`). Consequently `user?.user_id === undefined` and both derived booleans are always false. `canChangeStatus = isAdmin || isCreator || isAssignee` therefore evaluates to true only for admins. Reproduction: log in as ayaz.shaikh2025@gmail.com/fieldteam123, open any ticket you are assigned to -> status dropdown missing. Mitigation: rename `user?.user_id` to `user?.id` (2 occurrences)."
+}

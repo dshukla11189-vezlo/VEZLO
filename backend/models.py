@@ -1074,3 +1074,42 @@ class RetailerPlanAssignment(BaseModel):
 
 class GenerateOrdersRequest(BaseModel):
     retailer_ids: Optional[List[str]] = None  # If None, generate for all subscribed retailers
+
+
+# ============================================================================
+# TICKETING / TASK ASSIGNMENT MODULE
+# ============================================================================
+
+TicketStatus = Literal["open", "in_progress", "blocked", "completed", "cancelled"]
+TicketPriority = Literal["low", "medium", "high", "urgent"]
+
+
+class TicketCreate(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    category: Optional[str] = "General"
+    priority: TicketPriority = "medium"
+    assigned_to: List[str] = Field(default_factory=list)  # user ids
+    due_date: Optional[datetime] = None
+    location: Optional[str] = None
+    attachments: List[str] = Field(default_factory=list)  # image urls
+
+
+class TicketUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    priority: Optional[TicketPriority] = None
+    assigned_to: Optional[List[str]] = None
+    due_date: Optional[datetime] = None
+    location: Optional[str] = None
+    status: Optional[TicketStatus] = None
+
+
+class TicketCommentCreate(BaseModel):
+    message: str
+    attachment_url: Optional[str] = None
+
+
+class TicketCategoryCreate(BaseModel):
+    name: str

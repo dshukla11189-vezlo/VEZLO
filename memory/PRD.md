@@ -1,5 +1,61 @@
 # Vezlo - Product Requirements Document
 
+### February 2026 (Update 19) - Ticketing / Task Assignment Module ✅
+
+**User request:** Build a ticketing module inside the ERP - reusing existing users/roles/JWT auth, not a bolted-on separate tool. Admin creates+assigns tickets to any admin/staff/field_team user, sees org-wide dashboard. Staff creates+assigns to anyone, sees only own-created+assigned tickets (no org dashboard). Field team receives, changes status, comments, attaches proof photos. Multi-assignee tickets, computed is_overdue at read time (never stored), image uploads via existing Emergent Object Storage, activity/comment feed as audit trail. User confirmed choices Q1a (Tickets in Staff sidebar + injected into Field Team sidebar as "My Tasks"), Q2a (admin/staff/field_team all assignable), Q3b (fixed category dropdown with defaults + ability to add new categories).
+
+**Backend shipped (`/app/backend/routes/tickets.py`):**
+- Collections: `tickets`, `ticket_activity`, `ticket_counters` (auto-inc TCK-####), `ticket_categories` (seeded on first read with Field Visit / Data Quality / Reporting / Onboarding / Marketing / General).
+- Endpoints (all under `/api`):
+  - `GET /tickets` - role-scoped list (admin: all, staff: created-by-me OR assigned-to-me, field_team: assigned-to-me), with `status`, `assigned_to`, `assigned_by`, `overdue_only`, `q` filters.
+  - `POST /tickets` - create (admin/staff only), enforces assignee validation.
+  - `GET /tickets/{id}` - detail; 403 if not admin/creator/assignee.
+  - `PATCH /tickets/{id}` - admin: any field, staff-creator: any field on own tickets, assignees: status only. Structural fields (title, description, category, priority, assigned_to, due_date, location) rejected server-side from anyone else with a clear 403.
+  - `POST /tickets/{id}/comments` - anyone who can view; supports optional attachment_url.
+  - `POST /tickets/{id}/attachments` - upload image (JPEG/PNG/WebP, <=10MB), compressed to WebP@1200px via PIL, stored via `object_storage.put_object` under `vezlo-freshflow/tickets/`. URL appended to `attachments` list + logged as "attachment" activity.
+  - `GET /storage/tickets/{filename}` - serves the image via `object_storage.get_object`.
+  - `GET /tickets/{id}/activity` - full append-only log with resolved user_name + user_role.
+  - `GET /tickets/dashboard/summary` - admin only; org-wide totals + per-user workload breakdown.
+  - `GET /ticket-categories` / `POST /ticket-categories` - category management (admin/staff create).
+- `annotate_ticket()` derives `is_overdue` at read time - never stored. Completing a ticket sets `completed_at` and un-completing clears it.
+- `_enrich_tickets_with_names()` batch-resolves `assigned_by_name` + `assigned_to_names` on every response so field_team users don't need to hit `/api/users` (which is admin/staff-only).
+
+**Frontend shipped:**
+- `/app/frontend/src/pages/tickets/TicketsList.js` - unified list with role-aware chrome: filters, stat cards (Total / Open / In progress / Blocked / Overdue / Completed), Team button (admin only), New Ticket button (admin/staff only), Overdue tag on rows.
+- `/app/frontend/src/pages/tickets/TicketDetail.js` - detail with priority/category/status badges, OVERDUE tag when applicable, description, assignees (names!), due date, location, attachment gallery, status dropdown (guarded server-side too), activity/comment feed with inline photos, add-comment box with photo attachment.
+- `/app/frontend/src/pages/tickets/TicketNewModal.js` - full New Ticket form with multi-select assignees grouped by role, category dropdown with inline "+ Add" (creates new categories via API), priority, due date, location, multi-image staged upload.
+- `/app/frontend/src/pages/tickets/TeamDashboard.js` - admin-only workload table + org stats.
+- Routing: `/tickets`, `/tickets/team` (admin), `/tickets/:id`.
+- Sidebar: Tickets link injected for admin & staff; new "My Tasks" link for field_team.
+
+**Reused from existing ERP (no duplication):**
+- JWT auth via `dependencies.get_current_user`
+- `db.users` collection (roles admin/staff/field_team) - no parallel user table
+- Emergent Object Storage via `object_storage.put_object` / `get_object` (same pattern as products_packaging)
+- Shadcn UI components, Layout, Sidebar
+
+**Verification (Preview):**
+- Backend: `/app/backend/tests/test_ticketing.py` - **14/14 pytest pass** covering every acceptance-checklist item: field can't fetch/edit foreign ticket (403), staff can create+assign, staff can't hit admin dashboard (403), assignee can change status but not title, staff-creator can edit own ticket, past-due -> is_overdue=true, completion clears overdue, admin/staff/field upload attachments, activity log has correct attribution + old/new status, multi-assignee shows up in both, category creation permissions.
+- Frontend: testing_agent iteration_64 - **100% (4/4 retest flows pass)** after fixing two bugs found in iteration_63:
+  1. CRITICAL: TicketDetail used `user?.user_id` but the login user object has `id`. Fixed to `user?.id`.
+  2. MEDIUM: field_team saw raw UUIDs in Assignees/Assigned-by because `/api/users` 403s for them. Fixed by embedding `assigned_by_name` + `assigned_to_names` in every ticket API response.
+
+**Files:**
+- `/app/backend/routes/tickets.py` (new)
+- `/app/backend/models.py` (Ticket models appended)
+- `/app/backend/routes/__init__.py` (register)
+- `/app/backend/server.py` (include_router)
+- `/app/backend/tests/test_ticketing.py` (new, 14 tests)
+- `/app/frontend/src/pages/tickets/TicketsList.js`, `TicketDetail.js`, `TicketNewModal.js`, `TeamDashboard.js` (new)
+- `/app/frontend/src/App.js` (routes)
+- `/app/frontend/src/components/Sidebar.js` (Tickets link for admin/staff/field_team)
+
+**⚠️ REDEPLOY REQUIRED** - Preview verified end-to-end. Push to Production when ready.
+
+---
+
+
+
 ### February 2026 (Update 18) - P&L Reflects Regenerated Invoices via Dispatch Sync ✅
 
 **User request:** When an admin regenerates a retailer invoice (edits qty/mrp/lines), every P&L view (Daily P&L, Retailer-wise P&L, Product-wise P&L, and the P&L Excel export) must reflect the new numbers. Do not refactor the P&L code paths - simply write the edits back onto the underlying `retailer_dispatches` document so the existing dispatch-based P&L pipeline picks them up.

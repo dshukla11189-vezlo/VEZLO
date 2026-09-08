@@ -79,7 +79,7 @@ from starlette.responses import RedirectResponse
 from apscheduler.triggers.cron import CronTrigger
 
 # Import modular routers
-from routes import auth_router, labour_router, health_router, users_router, farmers_router, qc_orders_customers_router, qc_indents_dispatches_router, qc_invoices_router, products_packaging_router, qc_grn_router, retail_plans_router, procurement_router, retailer_orders_wastage_router, expenses_router, backup_data_router, gmail_integration_router, dashboard_analytics_router, retailer_portal_router, admin_router
+from routes import auth_router, labour_router, health_router, users_router, farmers_router, qc_orders_customers_router, qc_indents_dispatches_router, qc_invoices_router, products_packaging_router, qc_grn_router, retail_plans_router, procurement_router, retailer_orders_wastage_router, expenses_router, backup_data_router, gmail_integration_router, dashboard_analytics_router, retailer_portal_router, admin_router, tickets_router
 from routes.daily_cogs import router as daily_cogs_router, compute_daily_cogs_for_date, save_daily_cogs, get_all_products
 from routes.background_jobs import router as background_jobs_router
 from routes.cogs_snapshot import router as cogs_snapshot_router
@@ -791,6 +791,7 @@ app.include_router(fixed_employees_router)  # Fixed employees for payroll (has /
 app.include_router(attendance_router)  # Attendance management (has /api prefix built-in)
 app.include_router(migrations_router, prefix="/api")  # Database migrations for BOM/combo structure
 app.include_router(route_plan_router, prefix="/api")  # Route planning for daily operations
+app.include_router(tickets_router, prefix="/api")  # Ticketing / task assignment module
 
 # Root-level health endpoint for Kubernetes health checks (without /api prefix)
 @app.get("/health")

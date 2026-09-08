@@ -22,6 +22,9 @@ import RetailerDashboard from './pages/retailer/Dashboard';
 import StaffDashboard from './pages/staff/Dashboard';
 import StaffAttendance from './pages/staff/Attendance';
 import FieldTeamDashboard from './pages/field_team/Dashboard';
+import TicketsList from './pages/tickets/TicketsList';
+import TicketDetail from './pages/tickets/TicketDetail';
+import TeamDashboard from './pages/tickets/TeamDashboard';
 import './App.css';
 
 function ProtectedRoute({ children, allowedRoles }) {
@@ -221,6 +224,32 @@ function App() {
             element={
               <ProtectedRoute allowedRoles={['field_team']}>
                 <FieldTeamDashboard />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Tickets - shared across admin/staff/field_team */}
+          <Route
+            path="/tickets"
+            element={
+              <ProtectedRoute allowedRoles={['admin', 'staff', 'field_team']}>
+                <TicketsList />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/tickets/team"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <TeamDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/tickets/:id"
+            element={
+              <ProtectedRoute allowedRoles={['admin', 'staff', 'field_team']}>
+                <TicketDetail />
               </ProtectedRoute>
             }
           />

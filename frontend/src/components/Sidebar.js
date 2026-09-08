@@ -2,7 +2,7 @@ import React, { useEffect, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { logout, getUser } from '../utils/auth';
-import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes } from 'lucide-react';
+import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes, Ticket } from 'lucide-react';
 
 export default function Sidebar({ isOpen, onClose, isMobile }) {
   const { t } = useTranslation();
@@ -23,6 +23,7 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     { path: '/admin/fixed-expenses', icon: Calculator, labelKey: 'app.fixedExpenses' },
     { path: '/admin/cashflow', icon: Wallet, labelKey: 'app.cashflow' },
     { path: '/admin/labor-costs', icon: UserCheck, labelKey: 'app.laborCosts' },
+    { path: '/tickets', icon: Ticket, label: 'Tickets' },
     { path: '/admin/users', icon: Users, labelKey: 'app.userManagement' },
     { path: '/admin/backup', icon: Database, labelKey: 'app.backup' },
   ];
@@ -36,6 +37,7 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     { path: '/admin/retailer-orders', icon: ShoppingCart, labelKey: 'app.retailerOrders' },
     { path: '/admin/wastage-dashboard', icon: Trash2, labelKey: 'app.wastageDashboard' },
     { path: '/admin/variable-expenses', icon: Receipt, labelKey: 'app.variableExpenses' },
+    { path: '/tickets', icon: Ticket, label: 'Tickets' },
     { path: '/staff/attendance', icon: UserCheck, labelKey: 'app.attendance' },
   ];
 
@@ -44,7 +46,17 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     { path: '/retailer/dashboard', icon: Home, labelKey: 'app.dashboard' },
   ];
 
-  const links = user?.role === 'admin' ? adminLinks : user?.role === 'staff' ? staffLinks : retailerLinks;
+  // Field team - dashboard + tickets/tasks
+  const fieldTeamLinks = [
+    { path: '/field-team/dashboard', icon: Home, labelKey: 'app.dashboard' },
+    { path: '/tickets', icon: Ticket, label: 'My Tasks' },
+  ];
+
+  const links =
+    user?.role === 'admin' ? adminLinks
+    : user?.role === 'staff' ? staffLinks
+    : user?.role === 'field_team' ? fieldTeamLinks
+    : retailerLinks;
 
   // Close sidebar on every route change (no isMobile guard)
   useEffect(() => {
@@ -102,18 +114,19 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
           {links.map((link) => {
             const Icon = link.icon;
             const isActive = location.pathname === link.path;
+            const linkLabel = link.labelKey ? t(link.labelKey) : link.label;
             return (
               <Link
                 key={link.path}
                 to={link.path}
-                data-testid={`nav-${t(link.labelKey).toLowerCase().replace(' ', '-')}`}
+                data-testid={`nav-${linkLabel.toLowerCase().replace(/\s+/g, '-')}`}
                 onClick={handleNavClick}
                 className={`flex items-center gap-3 px-4 py-2.5 rounded-lg mb-1 hover:bg-gray-100 ${
                   isActive ? 'bg-[#14532D] text-white hover:bg-[#166534]' : 'text-gray-700'
                 }`}
               >
                 <Icon size={18} />
-                <span className="text-sm font-medium">{t(link.labelKey)}</span>
+                <span className="text-sm font-medium">{linkLabel}</span>
               </Link>
             );
           })}

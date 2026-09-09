@@ -7523,6 +7523,75 @@ async def get_last_sold_variants(
     return last_variants
 
 
+@router.get("/daily-mrp/latest")
+async def get_latest_daily_mrp(
+    before_date: str,
+    lookback_days: int = 60,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Return the most recent MRP entry for each (product_id, variant_id) from
+    ANY date strictly BEFORE `before_date`, looking back up to
+    `lookback_days`. Used by the DPR "Stickers & MRP" flow so a fresh day
+    can pre-fill from yesterday (or day-before-yesterday, or earlier)
+    instead of defaulting to zero when yesterday has no data.
+
+    Response:
+      {
+        "<product_id>_<variant_id>": {
+          "mrp": <float>, "blinkit_price": <float>,
+          "source_date": "yyyy-mm-dd",
+          "product_name": <str>, "variant_name": <str>, "category": <str>
+        },
+        ...
+      }
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    from datetime import timedelta
+    try:
+        anchor = datetime.strptime(before_date, "%Y-%m-%d")
+    except Exception:
+        raise HTTPException(status_code=400, detail="before_date must be yyyy-mm-dd")
+    from_date = (anchor - timedelta(days=max(1, lookback_days))).strftime("%Y-%m-%d")
+
+    # Descending sort by date, then group-first pattern via aggregation.
+    pipeline = [
+        {"$match": {
+            "date": {"$gte": from_date, "$lt": before_date},
+            "mrp": {"$gt": 0},   # only entries with a real MRP
+        }},
+        {"$sort": {"date": -1}},
+        {"$group": {
+            "_id": {
+                "product_id": "$product_id",
+                "variant_id": {"$ifNull": ["$variant_id", ""]},
+            },
+            "mrp": {"$first": "$mrp"},
+            "blinkit_price": {"$first": "$blinkit_price"},
+            "product_name": {"$first": "$product_name"},
+            "variant_name": {"$first": "$variant_name"},
+            "category": {"$first": "$category"},
+            "source_date": {"$first": "$date"},
+        }},
+    ]
+
+    rows = await db.daily_mrp.aggregate(pipeline).to_list(5000)
+    out = {}
+    for r in rows:
+        key = f"{r['_id']['product_id']}_{r['_id']['variant_id']}"
+        out[key] = {
+            "mrp": float(r.get("mrp") or 0),
+            "blinkit_price": float(r.get("blinkit_price") or 0),
+            "product_name": r.get("product_name") or "",
+            "variant_name": r.get("variant_name") or "",
+            "category": r.get("category") or "",
+            "source_date": r.get("source_date") or "",
+        }
+    return out
+
+
 @router.get("/daily-mrp/for-dispatch")
 async def get_mrp_for_dispatch(
     date: str,

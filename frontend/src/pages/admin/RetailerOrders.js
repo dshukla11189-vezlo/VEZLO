@@ -5993,16 +5993,47 @@ export default function RetailerOrders() {
         setMrpAutoInitDone(true); // Mark as done to prevent loop
         
         try {
+          // Pull the latest historical MRP for each (product, variant) from
+          // any date strictly before today - yesterday, day before, etc.
+          // This is the fix requested by the user: if yesterday has no
+          // MRP, walk further back automatically instead of defaulting to
+          // zero. Server does the heavy lifting via /daily-mrp/latest.
+          let latestMap = {};
+          try {
+            const latestRes = await api.get(
+              `/api/daily-mrp/latest?before_date=${dailyReqDate}&lookback_days=90`
+            );
+            latestMap = latestRes.data || {};
+          } catch (histErr) {
+            console.warn('Could not load historical MRP; falling back to 0', histErr);
+          }
+
+          const lookupHistorical = (item) => {
+            const vid = item.variantId || '';
+            const key = `${item.productId}_${vid}`;
+            if (latestMap[key]) return latestMap[key];
+            // Fallback: try any variant of this product (some products only
+            // sold as "Kg" without a real variant id).
+            const anyVariantKey = Object.keys(latestMap).find(k => k.startsWith(item.productId + '_'));
+            return anyVariantKey ? latestMap[anyVariantKey] : null;
+          };
+
           // Create entries in batch
-          const entries = missingProducts.map(item => ({
-            product_id: item.productId,
-            product_name: item.productName,
-            category: item.category,
-            variant_id: item.variantId || '',
-            variant_name: item.variantName || '',
-            mrp: 0,
-            blinkit_price: blinkitPrices[item.productId]?.blinkit_price || 0
-          }));
+          const entries = missingProducts.map(item => {
+            const historical = lookupHistorical(item);
+            return {
+              product_id: item.productId,
+              product_name: item.productName,
+              category: item.category,
+              variant_id: item.variantId || '',
+              variant_name: item.variantName || '',
+              mrp: historical ? (historical.mrp || 0) : 0,
+              blinkit_price:
+                blinkitPrices[item.productId]?.blinkit_price
+                || (historical ? (historical.blinkit_price || 0) : 0),
+            };
+          });
+          const prefilledCount = entries.filter(e => e.mrp > 0).length;
           
           // Save all entries
           await api.post('/api/daily-mrp', { date: dailyReqDate, items: [...mrpData.map(e => ({
@@ -6017,6 +6048,10 @@ export default function RetailerOrders() {
           
           // Reload MRP data
           await loadMrpData(dailyReqDate);
+
+          if (prefilledCount > 0) {
+            toast.success(`Pre-filled ${prefilledCount} of ${entries.length} MRP entries from latest available data`);
+          }
         } catch (error) {
           console.error('Auto-init failed:', error);
           // Silent fail - user can manually add
@@ -6546,40 +6581,55 @@ export default function RetailerOrders() {
     printWindow.document.close();
   };
 
-  // Copy MRP from previous date
+  // Copy MRP from the LATEST available previous date (yesterday, day before,
+  // or as far back as 90 days). Prevents an empty screen when yesterday has
+  // no MRP data recorded.
   const copyMrpFromPreviousDate = async () => {
     setSavingMrp(true);
     try {
-      // Get previous date
-      const prevDate = new Date(dailyReqDate);
-      prevDate.setDate(prevDate.getDate() - 1);
-      const prevDateStr = prevDate.toISOString().split('T')[0];
-      
-      // Fetch previous date's MRP data
-      const prevRes = await api.get(`/api/daily-mrp?date=${prevDateStr}`);
-      const prevData = prevRes.data || [];
-      
-      if (prevData.length === 0) {
-        toast.error(`No MRP data found for ${prevDateStr}`);
+      // Server walks back for us and returns the newest MRP per (product,variant).
+      const res = await api.get(
+        `/api/daily-mrp/latest?before_date=${dailyReqDate}&lookback_days=90`
+      );
+      const latestMap = res.data || {};
+
+      const entries = Object.entries(latestMap).map(([key, v]) => {
+        // key is `${product_id}_${variant_id}`; variant_id can be empty
+        const underscoreIdx = key.indexOf('_');
+        const productId = underscoreIdx === -1 ? key : key.slice(0, underscoreIdx);
+        const variantId = underscoreIdx === -1 ? '' : key.slice(underscoreIdx + 1);
+        return {
+          product_id: productId,
+          product_name: v.product_name || '',
+          category: v.category || '',
+          variant_id: variantId,
+          variant_name: v.variant_name || '',
+          mrp: v.mrp || 0,
+          blinkit_price: v.blinkit_price || 0,
+        };
+      });
+
+      if (entries.length === 0) {
+        toast.error('No historical MRP data found in the last 90 days');
         setSavingMrp(false);
         return;
       }
-      
-      // Create entries for current date based on previous date
-      // Note: blinkit_price from previous date is copied, user can update with fresh fetch
-      const entries = prevData.map(item => ({
-        product_id: item.product_id,
-        product_name: item.product_name,
-        category: item.category,
-        variant_id: item.variant_id,
-        variant_name: item.variant_name,
-        mrp: item.mrp,
-        blinkit_price: item.blinkit_price || 0
-      }));
-      
+
       await api.post('/api/daily-mrp', { date: dailyReqDate, items: entries });
       await loadMrpData(dailyReqDate);
-      toast.success(`Copied ${entries.length} MRP entries from ${prevDateStr}`);
+
+      // Report which source dates the values came from - most-recent first.
+      const dateCounts = {};
+      Object.values(latestMap).forEach(v => {
+        const d = v.source_date || 'unknown';
+        dateCounts[d] = (dateCounts[d] || 0) + 1;
+      });
+      const dateSummary = Object.entries(dateCounts)
+        .sort((a, b) => b[0].localeCompare(a[0]))
+        .slice(0, 3)
+        .map(([d, c]) => `${c} from ${d}`)
+        .join(', ');
+      toast.success(`Copied ${entries.length} MRP entries (${dateSummary})`);
     } catch (error) {
       console.error('Failed to copy MRP data:', error);
       toast.error('Failed to copy MRP from previous date');

@@ -2718,25 +2718,43 @@ Email: ${companyEmail}`;
       const header = rows[0].map(h => String(h || '').trim());
       // Locate columns by header name (safer than fixed E/H/AB/AD/AF because
       // Ninjacart could add columns in future).
-      const findCol = (matcher) => header.findIndex(h => matcher(String(h).toLowerCase()));
+      const findCol = (matcher) => header.findIndex((h, idx) => matcher(String(h).toLowerCase(), idx));
       const idxDelivery = findCol(h => h === 'deliverydate' || h === 'delivery date' || h === 'delivery_date' || h === 'pocreationdate' || h === 'po_creationdate');
-      const idxStatus = findCol(h => h === 'grnstatus' || h === 'status');
+      const idxGrnStatus = findCol(h => h === 'grnstatus');
+      // Column AK "Status" is the payment approval status. Ninjacart retries
+      // failed payments, so a single actual credit can appear as 2-3 rows all
+      // marked Paid with the same amount. Only rows where Status = Approved
+      // are real credits; Rejected / Re-Initiated / Pending are retry noise.
+      const idxPayStatus = findCol((h, idx) => h === 'status' && idx !== idxGrnStatus);
       const idxAmt = findCol(h => h.replace(/\s/g, '') === 'paymentrequestvalue');
       const idxUtr = findCol(h => h === 'utr_no' || h.replace(/\s/g, '') === 'utrno');
       const idxPayDate = findCol(h => h === 'grn_paymentdate' || h.replace(/\s/g, '') === 'grnpaymentdate');
       // If PaymentRequestValue is missing, fall back to PaidAmount.
       const idxPaidAmt = findCol(h => h.replace(/\s/g, '') === 'paidamount');
-      if (idxDelivery === -1 || idxStatus === -1) {
+      if (idxDelivery === -1 || idxGrnStatus === -1) {
         toast.error('Could not find required columns (DeliveryDate or GRNStatus) in the sheet');
         return;
       }
-      // Group Paid rows by delivery date.
+      if (idxPayStatus === -1) {
+        toast.error('Could not find payment "Status" column (col AK). Please re-download the sheet from Ninjacart.');
+        return;
+      }
+      // Group Paid + Approved rows by delivery date.
       const groups = {}; // yyyy-mm-dd -> { amount, dates:[], utrs:[], rowCount }
+      let skippedNotApproved = 0;
       for (let i = 1; i < rows.length; i++) {
         const row = rows[i];
         if (!row) continue;
-        const status = String(row[idxStatus] || '').trim().toLowerCase();
-        if (status !== 'paid') continue;
+        const grnStatus = String(row[idxGrnStatus] || '').trim().toLowerCase();
+        if (grnStatus !== 'paid') continue;
+        const payStatus = String(row[idxPayStatus] || '').trim().toLowerCase();
+        // Only count actual credits. Ninjacart retry rows show as
+        // Rejected / Re-Initiated / Pending — skip them to avoid inflating
+        // the amount when the same GRN was retried.
+        if (payStatus !== 'approved') {
+          skippedNotApproved += 1;
+          continue;
+        }
         const grnDate = parseDeliveryDate(row[idxDelivery]);
         if (!grnDate) continue;
         const amt = parseFloat(
@@ -2753,8 +2771,15 @@ Email: ${companyEmail}`;
         if (utr) g.utrs.push(utr);
       }
       if (Object.keys(groups).length === 0) {
-        toast.error('No Paid rows found in the file');
+        toast.error(
+          skippedNotApproved > 0
+            ? `No Paid + Approved rows found. Skipped ${skippedNotApproved} row(s) that were not Approved (Rejected / Re-Initiated / Pending).`
+            : 'No Paid rows found in the file'
+        );
         return;
+      }
+      if (skippedNotApproved > 0) {
+        toast.success(`Skipped ${skippedNotApproved} non-Approved retry row(s) from the sheet.`);
       }
       // Auto-expand the Saved GRN Records date filter to cover the CSV
       // range so match-lookup runs against the full window regardless of
@@ -7276,6 +7301,9 @@ Email: ${companyEmail}`;
                     </span>
                   );
                 })()}
+              </p>
+              <p className="text-[11px] text-gray-500 mt-1 italic">
+                Only rows where GRNStatus = <span className="font-semibold text-emerald-700">Paid</span> AND Status (col AK) = <span className="font-semibold text-emerald-700">Approved</span> are counted. Rejected / Re-Initiated / Pending retry rows are skipped.
               </p>
             </div>
             <div className="p-4 overflow-y-auto flex-1">

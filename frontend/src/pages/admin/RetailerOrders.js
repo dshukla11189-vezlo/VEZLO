@@ -12231,7 +12231,18 @@ export default function RetailerOrders() {
                                       {r.primary_variant_name || '—'}
                                       {variantExtra && <span className="ml-1 text-[10px] text-gray-400">{variantExtra}</span>}
                                     </td>
-                                    <td className="px-3 py-2 text-right text-gray-500">{r.primary_old_mrp > 0 ? `₹${r.primary_old_mrp}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right text-gray-500">
+                                      {r.primary_old_mrp > 0 ? (
+                                        <>
+                                          ₹{r.primary_old_mrp}
+                                          {r.primary_is_cross_variant && r.primary_old_variant_name ? (
+                                            <div className="text-[9px] italic text-gray-400 leading-tight">
+                                              prev: {r.primary_old_variant_name}
+                                            </div>
+                                          ) : null}
+                                        </>
+                                      ) : '—'}
+                                    </td>
                                     <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.primary_new_mrp}</td>
                                     <td className="px-3 py-2 text-right text-gray-500">{r.primary_old_mrp_per_kg ? `₹${r.primary_old_mrp_per_kg}` : '—'}</td>
                                     <td className="px-3 py-2 text-right font-semibold">{r.primary_new_mrp_per_kg ? `₹${r.primary_new_mrp_per_kg}` : '—'}</td>

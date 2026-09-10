@@ -317,12 +317,16 @@ async def list_rate_changes(
             "variant_id": vid,
             "variant_name": curr["variant_name"],
             "weight_gm": curr["weight_gm"],
-            "old_mrp": old_mrp if exact_match else 0,
+            # Always surface the previous MRP if we have one, even from a
+            # different pack size. Frontend uses old_variant_name to hint
+            # "prev pack" so the value is never mistaken for an exact match.
+            "old_mrp": old_mrp,
             "new_mrp": new_mrp,
             "old_mrp_per_kg": old_mrp_per_kg,
             "new_mrp_per_kg": new_mrp_per_kg,
             "old_source_date": old_source_date,
-            "old_variant_name": old_variant_name if not exact_match else "",
+            "old_variant_name": "" if exact_match else old_variant_name,
+            "is_cross_variant": not exact_match and bool(old_variant_name),
             "delta": delta,
             "change_pct": change_pct,
             "delta_per_kg": delta_per_kg,
@@ -374,6 +378,7 @@ async def list_rate_changes(
             "primary_delta_per_kg": primary_for_dir.get("delta_per_kg"),
             "primary_change_pct_per_kg": primary_for_dir.get("change_pct_per_kg"),
             "primary_old_variant_name": primary_for_dir.get("old_variant_name") or "",
+            "primary_is_cross_variant": primary_for_dir.get("is_cross_variant", False),
             "published": any_published,
             "variants": variants,
         })

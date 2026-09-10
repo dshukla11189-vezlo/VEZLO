@@ -828,7 +828,16 @@ export default function RetailerOrders() {
   const [expandedPurchaseItem, setExpandedPurchaseItem] = useState(null); // Track which purchase item row is expanded to show retailers
   
   // Daily Requirement sub-tabs state
-  const [dailyReqSubTab, setDailyReqSubTab] = useState('purchase'); // 'purchase' or 'stickersMrp'
+  const [dailyReqSubTab, setDailyReqSubTab] = useState('purchase'); // 'purchase' | 'stickersMrp' | 'rateChanges'
+
+  // Rate Changes tab state (DPR: day-over-day MRP shifts; admin can
+  // selectively publish rows to the retailer portal)
+  const [rateChanges, setRateChanges] = useState([]);
+  const [rateChangesLoading, setRateChangesLoading] = useState(false);
+  const [rateChangesSearch, setRateChangesSearch] = useState('');
+  const [rateChangesDirection, setRateChangesDirection] = useState('all'); // 'all' | 'up' | 'down' | 'new'
+  const [selectedRateChanges, setSelectedRateChanges] = useState({}); // key = product_id+variant_id -> true
+  const [publishingRateChanges, setPublishingRateChanges] = useState(false);
   
   // Category collapse state for Purchase and Stickers tabs
   const [expandedPurchaseCategories, setExpandedPurchaseCategories] = useState({});
@@ -5135,6 +5144,72 @@ export default function RetailerOrders() {
   // Calculate stickers data from indents
   // Dedup key: product_id + canonical variant_id (resolved via packagings map)
   // EXCEPTION: For products with purchase_unit = "Piece" or "Packet", aggregate ALL variants under product_id only
+  // Rate Changes: load day-over-day MRP changes for the selected DPR date
+  const loadRateChanges = useCallback(async (targetDate) => {
+    if (!targetDate) return;
+    setRateChangesLoading(true);
+    try {
+      const res = await api.get(`/api/dpr/rate-changes?date=${targetDate}`);
+      const rows = res.data?.changes || [];
+      setRateChanges(rows);
+      // Pre-select the ones already published so admin can uncheck to unpublish
+      const preselected = {};
+      rows.forEach(r => {
+        if (r.published) preselected[`${r.product_id}_${r.variant_id || ''}`] = true;
+      });
+      setSelectedRateChanges(preselected);
+    } catch (err) {
+      console.error('Failed to load rate changes:', err);
+      toast.error('Failed to load rate changes');
+      setRateChanges([]);
+    } finally {
+      setRateChangesLoading(false);
+    }
+  }, []);
+
+  // Publish (or unpublish) selected rate changes to the retailer portal
+  const publishRateChanges = useCallback(async () => {
+    if (!dailyReqDate) return;
+    const currentPublished = new Set(
+      rateChanges.filter(r => r.published).map(r => `${r.product_id}_${r.variant_id || ''}`)
+    );
+    const nowSelected = new Set(
+      Object.keys(selectedRateChanges).filter(k => selectedRateChanges[k])
+    );
+    const toPublish = [];
+    const toUnpublish = [];
+    rateChanges.forEach(r => {
+      const key = `${r.product_id}_${r.variant_id || ''}`;
+      const before = currentPublished.has(key);
+      const after = nowSelected.has(key);
+      if (after && !before) toPublish.push({ product_id: r.product_id, variant_id: r.variant_id || '' });
+      if (!after && before) toUnpublish.push({ product_id: r.product_id, variant_id: r.variant_id || '' });
+    });
+    if (toPublish.length === 0 && toUnpublish.length === 0) {
+      toast('No changes to save');
+      return;
+    }
+    setPublishingRateChanges(true);
+    try {
+      if (toPublish.length > 0) {
+        await api.post('/api/dpr/rate-changes/publish', { date: dailyReqDate, items: toPublish });
+      }
+      if (toUnpublish.length > 0) {
+        await api.post('/api/dpr/rate-changes/unpublish', { date: dailyReqDate, items: toUnpublish });
+      }
+      const parts = [];
+      if (toPublish.length) parts.push(`${toPublish.length} published`);
+      if (toUnpublish.length) parts.push(`${toUnpublish.length} unpublished`);
+      toast.success(parts.join(' · '));
+      await loadRateChanges(dailyReqDate);
+    } catch (err) {
+      console.error('Publish rate changes failed:', err);
+      toast.error(err?.response?.data?.detail || 'Failed to publish rate changes');
+    } finally {
+      setPublishingRateChanges(false);
+    }
+  }, [dailyReqDate, rateChanges, selectedRateChanges, loadRateChanges]);
+
   const calculateStickersData = useCallback(async () => {
     if (!dailyReqDate) {
       return;
@@ -11438,6 +11513,19 @@ export default function RetailerOrders() {
                   <Tag size={14} className="mr-1" />
                   Stickers & MRP
                 </Button>
+                <Button
+                  variant={dailyReqSubTab === 'rateChanges' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setDailyReqSubTab('rateChanges');
+                    loadRateChanges(dailyReqDate);
+                  }}
+                  className={dailyReqSubTab === 'rateChanges' ? 'bg-[#14532D]' : ''}
+                  data-testid="dpr-rate-changes-tab"
+                >
+                  <TrendingUp size={14} className="mr-1" />
+                  Rate Changes
+                </Button>
               </div>
 
               {/* Purchase Sub-tab */}
@@ -11984,6 +12072,188 @@ export default function RetailerOrders() {
                     </div>
                   )}
                 </>
+              )}
+
+              {/* Rate Changes Sub-tab: day-over-day MRP diffs; admin can
+                  publish selected rows to the retailer portal so those
+                  retailers see today's rate changes at login. */}
+              {dailyReqSubTab === 'rateChanges' && (
+                <div>
+                  <div className="flex flex-col md:flex-row gap-3 mb-4 items-start md:items-center justify-between">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-gray-700">
+                        Rate changes for {dailyReqDate}
+                      </span>
+                      <span className="text-xs bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
+                        {rateChanges.length} product{rateChanges.length === 1 ? '' : 's'}
+                      </span>
+                      {(() => {
+                        const pubCount = Object.values(selectedRateChanges).filter(Boolean).length;
+                        return pubCount > 0 ? (
+                          <span className="text-xs bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded">
+                            {pubCount} selected
+                          </span>
+                        ) : null;
+                      })()}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Input
+                        placeholder="Search product…"
+                        value={rateChangesSearch}
+                        onChange={(e) => setRateChangesSearch(e.target.value)}
+                        className="h-8 w-44 text-xs"
+                        data-testid="rate-changes-search"
+                      />
+                      <select
+                        value={rateChangesDirection}
+                        onChange={(e) => setRateChangesDirection(e.target.value)}
+                        className="h-8 text-xs border rounded px-2 bg-white"
+                        data-testid="rate-changes-filter"
+                      >
+                        <option value="all">All</option>
+                        <option value="up">Increases only</option>
+                        <option value="down">Decreases only</option>
+                        <option value="new">Newly added</option>
+                      </select>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => loadRateChanges(dailyReqDate)}
+                        disabled={rateChangesLoading}
+                        data-testid="rate-changes-refresh"
+                      >
+                        <RefreshCw size={12} className={`mr-1 ${rateChangesLoading ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-8 text-xs bg-[#14532D] hover:bg-[#166534]"
+                        onClick={publishRateChanges}
+                        disabled={publishingRateChanges || rateChangesLoading || rateChanges.length === 0}
+                        data-testid="rate-changes-publish"
+                      >
+                        {publishingRateChanges ? (
+                          <><RefreshCw size={12} className="mr-1 animate-spin" /> Saving…</>
+                        ) : (
+                          <>Save & Publish to Retailers</>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {rateChangesLoading ? (
+                    <div className="flex items-center justify-center py-12 text-gray-500 text-sm">
+                      <RefreshCw size={16} className="animate-spin mr-2" /> Loading rate changes…
+                    </div>
+                  ) : rateChanges.length === 0 ? (
+                    <div className="text-center py-12 text-gray-500 text-sm border rounded-lg">
+                      <TrendingUp size={40} className="mx-auto mb-3 opacity-30" />
+                      No rate changes recorded for {dailyReqDate}.
+                    </div>
+                  ) : (() => {
+                    const q = rateChangesSearch.trim().toLowerCase();
+                    const filtered = rateChanges.filter(r => {
+                      if (rateChangesDirection !== 'all' && r.direction !== rateChangesDirection) return false;
+                      if (!q) return true;
+                      return (r.product_name || '').toLowerCase().includes(q)
+                        || (r.variant_name || '').toLowerCase().includes(q);
+                    });
+                    const allKeys = filtered.map(r => `${r.product_id}_${r.variant_id || ''}`);
+                    const allChecked = allKeys.length > 0 && allKeys.every(k => selectedRateChanges[k]);
+                    return (
+                      <div className="border rounded-lg overflow-hidden">
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm">
+                            <thead className="bg-gray-50 text-left text-[11px] uppercase text-gray-500">
+                              <tr>
+                                <th className="px-3 py-2 w-8">
+                                  <input
+                                    type="checkbox"
+                                    checked={allChecked}
+                                    onChange={(e) => {
+                                      const next = { ...selectedRateChanges };
+                                      allKeys.forEach(k => { next[k] = e.target.checked; });
+                                      setSelectedRateChanges(next);
+                                    }}
+                                    data-testid="rate-changes-select-all"
+                                  />
+                                </th>
+                                <th className="px-3 py-2">Product</th>
+                                <th className="px-3 py-2">Variant</th>
+                                <th className="px-3 py-2 text-right">Old ₹</th>
+                                <th className="px-3 py-2 text-right">New ₹</th>
+                                <th className="px-3 py-2 text-right">Old ₹/kg</th>
+                                <th className="px-3 py-2 text-right">New ₹/kg</th>
+                                <th className="px-3 py-2 text-right">Δ ₹/kg</th>
+                                <th className="px-3 py-2 text-right">Δ %</th>
+                                <th className="px-3 py-2">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {filtered.map((r) => {
+                                const key = `${r.product_id}_${r.variant_id || ''}`;
+                                const checked = !!selectedRateChanges[key];
+                                const isUp = r.direction === 'up';
+                                const isDown = r.direction === 'down';
+                                const isNew = r.direction === 'new';
+                                const arrow = isUp ? '↑' : isDown ? '↓' : isNew ? '★' : '−';
+                                const arrowColor = isUp ? 'text-red-600' : isDown ? 'text-emerald-600' : isNew ? 'text-blue-600' : 'text-gray-400';
+                                const badge = isUp
+                                  ? 'bg-red-50 text-red-700 border-red-200'
+                                  : isDown
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : isNew
+                                      ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                      : 'bg-gray-50 text-gray-600 border-gray-200';
+                                return (
+                                  <tr key={key} className={checked ? 'bg-emerald-50/40' : ''} data-testid={`rate-change-row-${r.product_id}`}>
+                                    <td className="px-3 py-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) => setSelectedRateChanges(prev => ({ ...prev, [key]: e.target.checked }))}
+                                        data-testid={`rate-change-check-${r.product_id}`}
+                                      />
+                                    </td>
+                                    <td className="px-3 py-2 font-medium">
+                                      {r.product_name}
+                                      {r.category ? <span className="ml-1 text-[10px] text-gray-500">· {r.category}</span> : null}
+                                    </td>
+                                    <td className="px-3 py-2 text-gray-600">{r.variant_name || '—'}</td>
+                                    <td className="px-3 py-2 text-right text-gray-500">{r.old_mrp > 0 ? `₹${r.old_mrp}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.new_mrp}</td>
+                                    <td className="px-3 py-2 text-right text-gray-500">{r.old_mrp_per_kg ? `₹${r.old_mrp_per_kg}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right font-semibold">{r.new_mrp_per_kg ? `₹${r.new_mrp_per_kg}` : '—'}</td>
+                                    <td className={`px-3 py-2 text-right font-semibold ${arrowColor}`}>
+                                      {r.delta_per_kg !== null && r.delta_per_kg !== undefined ? `${arrow} ₹${Math.abs(r.delta_per_kg)}` : (isNew ? '★ new' : '—')}
+                                    </td>
+                                    <td className={`px-3 py-2 text-right ${arrowColor}`}>
+                                      {r.change_pct_per_kg !== null && r.change_pct_per_kg !== undefined ? `${r.change_pct_per_kg > 0 ? '+' : ''}${r.change_pct_per_kg}%` : '—'}
+                                    </td>
+                                    <td className="px-3 py-2">
+                                      <span className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-medium ${badge}`}>
+                                        {isNew ? 'NEW' : (isUp ? 'UP' : (isDown ? 'DOWN' : 'SAME'))}
+                                      </span>
+                                      {r.published && (
+                                        <span className="ml-1 inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-medium" title="Published to retailers">
+                                          Published
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="text-[11px] text-gray-500 px-3 py-2 border-t bg-gray-50/60">
+                          Tick rows to publish them on the retailer portal under <b>Today's Rate Changes</b>. Untick to unpublish. Retailers only see rows published for today's IST date.
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
               )}
 
               {/* Stickers Sub-tab */}

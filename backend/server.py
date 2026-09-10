@@ -90,6 +90,7 @@ from routes.migrations import router as migrations_router
 from routes.retail_plans import initialize_default_plans
 from routes.retailer_portal import run_blinkit_scrape_scheduled, generate_auto_indents_wrapper
 from routes.route_plan import router as route_plan_router
+from routes.rate_changes import router as rate_changes_router
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -792,6 +793,7 @@ app.include_router(attendance_router)  # Attendance management (has /api prefix 
 app.include_router(migrations_router, prefix="/api")  # Database migrations for BOM/combo structure
 app.include_router(route_plan_router, prefix="/api")  # Route planning for daily operations
 app.include_router(tickets_router, prefix="/api")  # Ticketing / task assignment module
+app.include_router(rate_changes_router)  # DPR Rate Change publish -> retailer notify (has /api prefix)
 
 # Root-level health endpoint for Kubernetes health checks (without /api prefix)
 @app.get("/health")
@@ -1085,6 +1087,11 @@ async def startup_event():
 
             # QC Ninjacart Payment Reconciliation (unique per dispatch date)
             await db.qc_ninja_payment_recon.create_index("grn_date", unique=True)
+
+            # DPR Rate Change publications (unique per date + product + variant)
+            await db.rate_change_publications.create_index(
+                [("date", 1), ("product_id", 1), ("variant_id", 1)], unique=True
+            )
             
             # Retailer daily sales (new collection)
             await db.retailer_daily_sales.create_index(

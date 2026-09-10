@@ -1,0 +1,359 @@
+"""
+Rate Change Notifications
+=========================
+Compares admin-entered daily MRPs day-over-day and lets admin/staff publish
+selected changes to retailers.
+
+Data source: `daily_mrp` collection (per product_id + variant_id + date).
+Per-kg rate is derived from packaging weight_gm (from qc_packaging).
+
+Admin flow:
+    GET  /api/dpr/rate-changes?date=YYYY-MM-DD
+        → list of (product, variant) rows with old_mrp, new_mrp, direction,
+          change_pct, and whether it's already published for this date.
+    POST /api/dpr/rate-changes/publish
+        → body: {date, items: [{product_id, variant_id}]}
+          upserts a rate_change_publications record per selected row.
+    POST /api/dpr/rate-changes/unpublish
+        → same body — removes the publication.
+
+Retailer flow:
+    GET /api/rate-changes/today
+        → returns rows published for today (IST). Empty list means the
+          retailer portal should show "No rate changes today".
+"""
+from fastapi import APIRouter, HTTPException, Depends
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional
+from pydantic import BaseModel
+import uuid
+import re
+
+router = APIRouter(prefix="/api", tags=["Rate Changes"])
+
+# Dependency
+async def get_db():
+    from server import db
+    return db
+
+from dependencies import get_current_user
+
+
+# ---------- helpers ----------
+def _weight_gm_from_variant(variant_name: str, packaging_map: dict) -> float:
+    """Resolve a variant's weight in grams. First try qc_packaging map,
+    then fall back to regex extraction from the variant name.
+    Ranges like '400 - 500 gm' use midpoint. Bunch defaults to 100g.
+    Returns 0 if not derivable."""
+    if not variant_name:
+        return 0.0
+    key = variant_name.strip().lower()
+    w = packaging_map.get(key, 0) or 0
+    if w:
+        return float(w)
+    low = key
+    m_range = re.search(r"(\d+)\s*-\s*(\d+)\s*(?:gm|g)\b", low)
+    if m_range:
+        return (int(m_range.group(1)) + int(m_range.group(2))) / 2
+    m = re.search(r"(\d+)\+?\s*(?:gm|g)\b", low)
+    if m:
+        return float(m.group(1))
+    m_kg = re.search(r"(\d+(?:\.\d+)?)\s*kg\b", low)
+    if m_kg:
+        return float(m_kg.group(1)) * 1000
+    if "half dozen" in low or "half-dozen" in low:
+        return 500.0
+    if "dozen" in low:
+        return 1000.0
+    if "bunch" in low:
+        return 100.0
+    return 0.0
+
+
+async def _get_packaging_map(db) -> dict:
+    rows = await db.qc_packaging.find(
+        {}, {"_id": 0, "name": 1, "weight_gm": 1}
+    ).to_list(500)
+    return {(r.get("name") or "").strip().lower(): r.get("weight_gm") or 0 for r in rows}
+
+
+async def _mrp_rows_for_date(db, target_date: str, packaging_map: dict) -> dict:
+    """Return {(product_id, variant_id): {mrp, mrp_per_kg, product_name,
+    variant_name, category, weight_gm}} for a single date, keeping the
+    LAST written entry per (product, variant)."""
+    rows = await db.daily_mrp.find(
+        {"date": target_date, "mrp": {"$gt": 0}}, {"_id": 0}
+    ).sort("updated_at", 1).to_list(5000)
+    out = {}
+    for r in rows:
+        pid = r.get("product_id") or ""
+        vid = r.get("variant_id") or ""
+        if not pid:
+            continue
+        mrp = float(r.get("mrp") or 0)
+        if mrp <= 0:
+            continue
+        weight_gm = _weight_gm_from_variant(r.get("variant_name") or "", packaging_map)
+        mrp_per_kg = round(mrp / (weight_gm / 1000), 2) if weight_gm > 0 else None
+        out[(pid, vid)] = {
+            "product_id": pid,
+            "product_name": r.get("product_name") or "",
+            "category": r.get("category") or "",
+            "variant_id": vid,
+            "variant_name": r.get("variant_name") or "",
+            "mrp": mrp,
+            "mrp_per_kg": mrp_per_kg,
+            "weight_gm": weight_gm,
+        }
+    return out
+
+
+async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
+                                  lookback_days: int = 60) -> dict:
+    """Return the most recent MRP per (product, variant) STRICTLY before
+    `before_date`, walking up to `lookback_days` back."""
+    try:
+        anchor = datetime.strptime(before_date, "%Y-%m-%d")
+    except Exception:
+        return {}
+    from_date = (anchor - timedelta(days=max(1, lookback_days))).strftime("%Y-%m-%d")
+    pipeline = [
+        {"$match": {
+            "date": {"$gte": from_date, "$lt": before_date},
+            "mrp": {"$gt": 0},
+        }},
+        {"$sort": {"date": -1, "updated_at": -1}},
+        {"$group": {
+            "_id": {"product_id": "$product_id", "variant_id": {"$ifNull": ["$variant_id", ""]}},
+            "mrp": {"$first": "$mrp"},
+            "product_name": {"$first": "$product_name"},
+            "variant_name": {"$first": "$variant_name"},
+            "category": {"$first": "$category"},
+            "source_date": {"$first": "$date"},
+        }},
+    ]
+    rows = await db.daily_mrp.aggregate(pipeline).to_list(5000)
+    out = {}
+    for r in rows:
+        pid = r["_id"]["product_id"]
+        vid = r["_id"]["variant_id"]
+        vname = r.get("variant_name") or ""
+        weight_gm = _weight_gm_from_variant(vname, packaging_map)
+        mrp = float(r.get("mrp") or 0)
+        mrp_per_kg = round(mrp / (weight_gm / 1000), 2) if weight_gm > 0 else None
+        out[(pid, vid)] = {
+            "product_id": pid,
+            "variant_id": vid,
+            "variant_name": vname,
+            "product_name": r.get("product_name") or "",
+            "category": r.get("category") or "",
+            "mrp": mrp,
+            "mrp_per_kg": mrp_per_kg,
+            "source_date": r.get("source_date") or "",
+            "weight_gm": weight_gm,
+        }
+    return out
+
+
+# ---------- Admin: list ----------
+@router.get("/dpr/rate-changes")
+async def list_rate_changes(
+    date: str,
+    include_unchanged: bool = False,
+    current_user: dict = Depends(get_current_user),
+):
+    """List product/variant rate changes for `date` vs the last date on
+    which each variant had a recorded MRP. Set include_unchanged=true to
+    also include products with the same rate as before."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except Exception:
+        raise HTTPException(status_code=400, detail="date must be yyyy-mm-dd")
+
+    from server import db
+    packaging_map = await _get_packaging_map(db)
+
+    today = await _mrp_rows_for_date(db, date, packaging_map)
+    prev = await _find_last_mrp_before(db, date, packaging_map, lookback_days=60)
+
+    # Build published set for this date
+    pub_rows = await db.rate_change_publications.find(
+        {"date": date}, {"_id": 0, "product_id": 1, "variant_id": 1}
+    ).to_list(2000)
+    published_keys = {(p["product_id"], p.get("variant_id") or "") for p in pub_rows}
+
+    changes = []
+    for key, curr in today.items():
+        pid, vid = key
+        prev_row = prev.get(key)
+        old_mrp = prev_row["mrp"] if prev_row else 0
+        old_mrp_per_kg = prev_row["mrp_per_kg"] if prev_row else None
+        old_source_date = prev_row["source_date"] if prev_row else ""
+        new_mrp = curr["mrp"]
+        new_mrp_per_kg = curr["mrp_per_kg"]
+
+        if old_mrp > 0:
+            delta = round(new_mrp - old_mrp, 2)
+            change_pct = round((delta / old_mrp) * 100, 2) if old_mrp else 0
+            direction = "up" if delta > 0 else ("down" if delta < 0 else "same")
+        else:
+            delta = None
+            change_pct = None
+            direction = "new"
+
+        if not include_unchanged and direction == "same":
+            continue
+
+        # Per-kg delta for clearer signal
+        if old_mrp_per_kg and new_mrp_per_kg:
+            delta_per_kg = round(new_mrp_per_kg - old_mrp_per_kg, 2)
+            change_pct_per_kg = round((delta_per_kg / old_mrp_per_kg) * 100, 2) if old_mrp_per_kg else 0
+        else:
+            delta_per_kg = None
+            change_pct_per_kg = None
+
+        changes.append({
+            "product_id": pid,
+            "product_name": curr["product_name"],
+            "category": curr["category"],
+            "variant_id": vid,
+            "variant_name": curr["variant_name"],
+            "weight_gm": curr["weight_gm"],
+            "old_mrp": old_mrp,
+            "new_mrp": new_mrp,
+            "old_mrp_per_kg": old_mrp_per_kg,
+            "new_mrp_per_kg": new_mrp_per_kg,
+            "old_source_date": old_source_date,
+            "delta": delta,
+            "change_pct": change_pct,
+            "delta_per_kg": delta_per_kg,
+            "change_pct_per_kg": change_pct_per_kg,
+            "direction": direction,
+            "published": (pid, vid) in published_keys,
+        })
+
+    # Sort: biggest absolute per-kg move first, then by product name
+    changes.sort(
+        key=lambda r: (
+            -abs(r.get("delta_per_kg") or r.get("delta") or 0),
+            r.get("product_name") or "",
+        )
+    )
+    return {"date": date, "count": len(changes), "changes": changes}
+
+
+# ---------- Admin: publish / unpublish ----------
+class RateChangeItem(BaseModel):
+    product_id: str
+    variant_id: Optional[str] = ""
+
+
+class RateChangePublish(BaseModel):
+    date: str
+    items: List[RateChangeItem]
+
+
+@router.post("/dpr/rate-changes/publish")
+async def publish_rate_changes(
+    payload: RateChangePublish,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    try:
+        datetime.strptime(payload.date, "%Y-%m-%d")
+    except Exception:
+        raise HTTPException(status_code=400, detail="date must be yyyy-mm-dd")
+
+    from server import db
+    if not payload.items:
+        return {"published": 0}
+
+    packaging_map = await _get_packaging_map(db)
+    today = await _mrp_rows_for_date(db, payload.date, packaging_map)
+    prev = await _find_last_mrp_before(db, payload.date, packaging_map, lookback_days=60)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    published = 0
+    for it in payload.items:
+        key = (it.product_id, it.variant_id or "")
+        curr = today.get(key)
+        if not curr:
+            continue  # ignore silently — nothing to publish
+        prev_row = prev.get(key)
+        old_mrp = prev_row["mrp"] if prev_row else 0
+        new_mrp = curr["mrp"]
+        old_pk = prev_row["mrp_per_kg"] if prev_row else None
+        new_pk = curr["mrp_per_kg"]
+        if old_mrp > 0:
+            delta = round(new_mrp - old_mrp, 2)
+            change_pct = round((delta / old_mrp) * 100, 2)
+            direction = "up" if delta > 0 else ("down" if delta < 0 else "same")
+        else:
+            delta = None
+            change_pct = None
+            direction = "new"
+        doc = {
+            "date": payload.date,
+            "product_id": it.product_id,
+            "variant_id": it.variant_id or "",
+            "product_name": curr["product_name"],
+            "category": curr["category"],
+            "variant_name": curr["variant_name"],
+            "weight_gm": curr["weight_gm"],
+            "old_mrp": old_mrp,
+            "new_mrp": new_mrp,
+            "old_mrp_per_kg": old_pk,
+            "new_mrp_per_kg": new_pk,
+            "delta": delta,
+            "change_pct": change_pct,
+            "direction": direction,
+            "published_by": current_user["user_id"],
+            "published_by_name": current_user.get("name") or current_user.get("email") or "",
+            "published_at": now_iso,
+        }
+        await db.rate_change_publications.update_one(
+            {"date": payload.date, "product_id": it.product_id, "variant_id": it.variant_id or ""},
+            {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4())}},
+            upsert=True,
+        )
+        published += 1
+    return {"published": published, "date": payload.date}
+
+
+@router.post("/dpr/rate-changes/unpublish")
+async def unpublish_rate_changes(
+    payload: RateChangePublish,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    from server import db
+    removed = 0
+    for it in payload.items:
+        res = await db.rate_change_publications.delete_one({
+            "date": payload.date,
+            "product_id": it.product_id,
+            "variant_id": it.variant_id or "",
+        })
+        removed += res.deleted_count
+    return {"removed": removed}
+
+
+# ---------- Retailer view ----------
+@router.get("/rate-changes/today")
+async def get_todays_rate_changes(
+    current_user: dict = Depends(get_current_user),
+):
+    """Returns published rate changes for today (India timezone). Retailers
+    call this — admins/staff also allowed for preview."""
+    from server import db
+    # Use IST (UTC+5:30) so the date matches what the admin sees.
+    ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    today_ist = ist_now.strftime("%Y-%m-%d")
+    rows = await db.rate_change_publications.find(
+        {"date": today_ist}, {"_id": 0}
+    ).sort([("category", 1), ("product_name", 1)]).to_list(1000)
+    return {"date": today_ist, "count": len(rows), "changes": rows}

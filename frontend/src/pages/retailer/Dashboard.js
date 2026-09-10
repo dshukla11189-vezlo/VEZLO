@@ -294,6 +294,10 @@ export default function RetailerDashboard({
   const [mrpData, setMrpData] = useState({}); // MRP lookup: "productId_variantId" -> { mrp, date }
   const [draftLoaded, setDraftLoaded] = useState(false); // Track if we've loaded the draft for this retailer
 
+  // Today's rate changes (published by admin/staff from DPR → Rate Changes)
+  const [todaysRateChanges, setTodaysRateChanges] = useState([]);
+  const [rateChangesModalOpen, setRateChangesModalOpen] = useState(false);
+
   // 11:30 PM IST cutoff: when a retailer submits after this, we offer to place
   // the order for day-after-tomorrow instead of tomorrow.
   const [showTimeCutoffDialog, setShowTimeCutoffDialog] = useState(false);
@@ -846,6 +850,23 @@ export default function RetailerDashboard({
       checkYesterdayClosing();
     }
   }, [dashboardData?.retailer?.id, checkYesterdayClosing]);
+
+  // Today's Rate Changes — small button above Create Order card. Admin/staff
+  // pick which day-over-day MRP changes to publish, and retailers see them
+  // here at the top of their portal on the day they were published.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api.get('/api/rate-changes/today');
+        if (!cancelled) setTodaysRateChanges(res.data?.changes || []);
+      } catch (err) {
+        // Non-fatal: retailer portal continues to function
+        if (!cancelled) setTodaysRateChanges([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // Load Payment Details (for the new Payment Details block)
   const loadPaymentDetails = useCallback(async (startDate = '', endDate = '') => {
@@ -3695,6 +3716,29 @@ export default function RetailerDashboard({
         {/* ==================== DASHBOARD TAB ==================== */}
         {activeTab === 'dashboard' && (
           <>
+            {/* Today's Rate Changes — pill button + inline preview.
+                Shown only on Home / Dashboard tab so it appears at the top
+                right after login, above the Create Order card. */}
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <button
+                onClick={() => setRateChangesModalOpen(true)}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border shadow-sm transition-colors ${
+                  todaysRateChanges.length > 0
+                    ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                    : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100'
+                }`}
+                data-testid="todays-rate-changes-btn"
+              >
+                <TrendingUp size={12} />
+                Today's Rate Changes
+                {todaysRateChanges.length > 0 && (
+                  <span className="ml-1 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-600 text-white text-[10px] font-bold">
+                    {todaysRateChanges.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
             {/* Quick Create Order Card - Above Your Earnings */}
             <Card className="mb-4 border-[#14532D] bg-gradient-to-r from-green-50 to-emerald-50 shadow-md">
               <CardContent className="p-4">
@@ -5324,6 +5368,107 @@ export default function RetailerDashboard({
                         ? (catalogueLanguage === 'hi' ? 'ऑर्डर अपडेट करें' : catalogueLanguage === 'mr' ? 'ऑर्डर अपडेट करा' : 'Update Order')
                         : (catalogueLanguage === 'hi' ? 'ऑर्डर करें' : catalogueLanguage === 'mr' ? 'ऑर्डर करा' : 'Place Order'))
                   }
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Today's Rate Changes modal — opened from the pill button above
+            Create Order card. Shows the day's rate changes admin published,
+            or a friendly empty state. */}
+        {rateChangesModalOpen && (
+          <div
+            className="fixed inset-0 bg-black/60 z-[60] flex items-center justify-center p-4"
+            onClick={() => setRateChangesModalOpen(false)}
+            data-testid="rate-changes-modal"
+          >
+            <div
+              className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-4 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <TrendingUp size={20} className="text-white" />
+                  <h3 className="text-white font-semibold text-base">Today's Rate Changes</h3>
+                </div>
+                <button
+                  onClick={() => setRateChangesModalOpen(false)}
+                  className="text-white/90 hover:text-white text-xl leading-none"
+                  data-testid="rate-changes-modal-close"
+                >
+                  ×
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto flex-1">
+                {todaysRateChanges.length === 0 ? (
+                  <div className="text-center py-8 text-gray-500">
+                    <TrendingUp size={40} className="mx-auto mb-3 opacity-30" />
+                    <p className="text-sm font-medium">No Rate Changes today</p>
+                    <p className="text-xs text-gray-400 mt-1">
+                      When our team updates rates, they'll show up here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {todaysRateChanges.map((r) => {
+                      const isUp = r.direction === 'up';
+                      const isDown = r.direction === 'down';
+                      const isNew = r.direction === 'new';
+                      const arrow = isUp ? '↑' : isDown ? '↓' : isNew ? '★' : '−';
+                      const color = isUp
+                        ? 'text-red-600 bg-red-50 border-red-200'
+                        : isDown
+                          ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
+                          : isNew
+                            ? 'text-blue-600 bg-blue-50 border-blue-200'
+                            : 'text-gray-600 bg-gray-50 border-gray-200';
+                      return (
+                        <div
+                          key={r.id || `${r.product_id}_${r.variant_id}`}
+                          className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${color}`}
+                          data-testid={`rate-change-item-${r.product_id}`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-gray-900 text-sm truncate">{r.product_name}</p>
+                            <p className="text-[11px] text-gray-500 truncate">
+                              {r.variant_name}
+                              {r.category ? ` · ${r.category}` : ''}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-sm font-bold">
+                              <span className="mr-1">{arrow}</span>
+                              ₹{r.new_mrp_per_kg || r.new_mrp}
+                              <span className="text-[10px] font-normal ml-0.5">
+                                {r.new_mrp_per_kg ? '/kg' : ''}
+                              </span>
+                            </p>
+                            {r.old_mrp_per_kg && !isNew ? (
+                              <p className="text-[10px] text-gray-500 line-through">
+                                ₹{r.old_mrp_per_kg}/kg
+                              </p>
+                            ) : null}
+                            {r.change_pct_per_kg !== null && r.change_pct_per_kg !== undefined ? (
+                              <p className="text-[10px] font-medium">
+                                {r.change_pct_per_kg > 0 ? '+' : ''}
+                                {r.change_pct_per_kg}%
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="border-t px-5 py-3 bg-gray-50 flex justify-end">
+                <Button
+                  onClick={() => setRateChangesModalOpen(false)}
+                  className="bg-[#14532D] hover:bg-[#166534]"
+                  data-testid="rate-changes-modal-ok"
+                >
+                  Got it
                 </Button>
               </div>
             </div>

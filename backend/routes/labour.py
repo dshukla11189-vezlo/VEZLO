@@ -749,11 +749,34 @@ async def get_labour_costs_summary(
             # Paid leave defaults to retail vertical
             labour_totals[labour_id]["retail_payment"] += regular_payment
     
-    # Get all labour payments for this date range
+    # Get all labour payments for this date range.
+    # A payment is considered "for" this payroll period when its explicit
+    # period (period_from..period_to) overlaps the requested range.
+    # For legacy payments without an explicit period we fall back to
+    # matching by payment_date. This prevents payments dated in a later
+    # month (e.g. a July salary actually disbursed in August) from being
+    # counted against the later month's payroll.
     all_payments = await db.labour_payments.find({
         "$or": [
-            {"period_from": {"$lte": to_date}, "period_to": {"$gte": from_date}},
-            {"payment_date": {"$gte": from_date, "$lte": to_date}}
+            # Payments with explicit payroll period - strict period overlap
+            {
+                "period_from": {"$exists": True, "$ne": None, "$lte": to_date},
+                "period_to": {"$exists": True, "$ne": None, "$gte": from_date}
+            },
+            # Legacy payments without period - fall back to payment_date
+            {
+                "$and": [
+                    {"$or": [
+                        {"period_from": {"$exists": False}},
+                        {"period_from": None}
+                    ]},
+                    {"$or": [
+                        {"period_to": {"$exists": False}},
+                        {"period_to": None}
+                    ]},
+                    {"payment_date": {"$gte": from_date, "$lte": to_date}}
+                ]
+            }
         ]
     }, {"_id": 0}).to_list(1000)
     
@@ -1154,13 +1177,32 @@ async def get_labour_payment_summary(
     if not labourer:
         raise HTTPException(status_code=404, detail="Labourer not found")
     
-    # Get payments for this labourer in the date range
+    # Get payments for this labourer in the date range.
+    # Prefer explicit payroll period (period_from..period_to) so that a
+    # July salary paid in August is not counted under August. Fall back
+    # to payment_date only for legacy records without a period.
     query = {"labour_id": labour_id}
     if from_date and to_date:
-        # Get payments where period overlaps with the requested range
         query["$or"] = [
-            {"period_from": {"$lte": to_date}, "period_to": {"$gte": from_date}},
-            {"payment_date": {"$gte": from_date, "$lte": to_date}}
+            # Payments with explicit payroll period - strict period overlap
+            {
+                "period_from": {"$exists": True, "$ne": None, "$lte": to_date},
+                "period_to": {"$exists": True, "$ne": None, "$gte": from_date}
+            },
+            # Legacy payments without period - fall back to payment_date
+            {
+                "$and": [
+                    {"$or": [
+                        {"period_from": {"$exists": False}},
+                        {"period_from": None}
+                    ]},
+                    {"$or": [
+                        {"period_to": {"$exists": False}},
+                        {"period_to": None}
+                    ]},
+                    {"payment_date": {"$gte": from_date, "$lte": to_date}}
+                ]
+            }
         ]
     
     payments = await db.labour_payments.find(query, {"_id": 0}).sort("payment_date", -1).to_list(100)

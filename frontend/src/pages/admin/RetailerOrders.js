@@ -12158,7 +12158,7 @@ export default function RetailerOrders() {
                       if (rateChangesDirection !== 'all' && r.direction !== rateChangesDirection) return false;
                       if (!q) return true;
                       return (r.product_name || '').toLowerCase().includes(q)
-                        || (r.primary_variant_name || '').toLowerCase().includes(q);
+                        || (r.variant_name || '').toLowerCase().includes(q);
                     });
                     const allKeys = filtered.map(r => r.product_id);
                     const allChecked = allKeys.length > 0 && allKeys.every(k => selectedRateChanges[k]);
@@ -12181,12 +12181,10 @@ export default function RetailerOrders() {
                                   />
                                 </th>
                                 <th className="px-3 py-2">Product</th>
-                                <th className="px-3 py-2">Variant (Primary)</th>
-                                <th className="px-3 py-2 text-right">Old ₹ Pack</th>
-                                <th className="px-3 py-2 text-right">New ₹ Pack</th>
-                                <th className="px-3 py-2 text-right">Old ₹/kg</th>
-                                <th className="px-3 py-2 text-right">New ₹/kg</th>
-                                <th className="px-3 py-2 text-right">Δ ₹/kg</th>
+                                <th className="px-3 py-2">Variant (Most Dispatched)</th>
+                                <th className="px-3 py-2 text-right">Old ₹</th>
+                                <th className="px-3 py-2 text-right">New ₹</th>
+                                <th className="px-3 py-2 text-right">Δ ₹</th>
                                 <th className="px-3 py-2 text-right">Δ %</th>
                                 <th className="px-3 py-2">Status</th>
                               </tr>
@@ -12207,12 +12205,6 @@ export default function RetailerOrders() {
                                     : isNew
                                       ? 'bg-blue-50 text-blue-700 border-blue-200'
                                       : 'bg-gray-50 text-gray-600 border-gray-200';
-                                const variantExtra = r.variants && r.variants.length > 1
-                                  ? ` · +${r.variants.length - 1} more`
-                                  : '';
-                                const variantTooltip = (r.variants || [])
-                                  .map(v => `${v.variant_name}: ₹${v.old_mrp || '—'} → ₹${v.new_mrp}`)
-                                  .join('\n');
                                 return (
                                   <tr key={key} className={checked ? 'bg-emerald-50/40' : ''} data-testid={`rate-change-row-${r.product_id}`}>
                                     <td className="px-3 py-2">
@@ -12227,30 +12219,28 @@ export default function RetailerOrders() {
                                       {r.product_name}
                                       {r.category ? <span className="ml-1 text-[10px] text-gray-500">· {r.category}</span> : null}
                                     </td>
-                                    <td className="px-3 py-2 text-gray-600" title={variantTooltip}>
-                                      {r.primary_variant_name || '—'}
-                                      {variantExtra && <span className="ml-1 text-[10px] text-gray-400">{variantExtra}</span>}
+                                    <td className="px-3 py-2 text-gray-600">
+                                      {r.variant_name || '—'}
+                                      {r.dispatch_count ? (
+                                        <span className="ml-1 text-[10px] text-gray-400">({r.dispatch_count}× dispatched)</span>
+                                      ) : null}
                                     </td>
                                     <td className="px-3 py-2 text-right text-gray-500">
-                                      {r.primary_old_mrp > 0 ? (
+                                      {r.old_mrp > 0 ? (
                                         <>
-                                          ₹{r.primary_old_mrp}
-                                          {r.primary_is_cross_variant && r.primary_old_variant_name ? (
-                                            <div className="text-[9px] italic text-gray-400 leading-tight">
-                                              prev: {r.primary_old_variant_name}
-                                            </div>
+                                          ₹{r.old_mrp}
+                                          {r.old_date ? (
+                                            <div className="text-[9px] italic text-gray-400 leading-tight">{r.old_date}</div>
                                           ) : null}
                                         </>
                                       ) : '—'}
                                     </td>
-                                    <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.primary_new_mrp}</td>
-                                    <td className="px-3 py-2 text-right text-gray-500">{r.primary_old_mrp_per_kg ? `₹${r.primary_old_mrp_per_kg}` : '—'}</td>
-                                    <td className="px-3 py-2 text-right font-semibold">{r.primary_new_mrp_per_kg ? `₹${r.primary_new_mrp_per_kg}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.new_mrp}</td>
                                     <td className={`px-3 py-2 text-right font-semibold ${arrowColor}`}>
-                                      {r.primary_delta_per_kg !== null && r.primary_delta_per_kg !== undefined ? `${arrow} ₹${Math.abs(r.primary_delta_per_kg)}` : (isNew ? '★ new' : '—')}
+                                      {r.delta !== null && r.delta !== undefined ? `${arrow} ₹${Math.abs(r.delta)}` : (isNew ? '★ new' : '—')}
                                     </td>
                                     <td className={`px-3 py-2 text-right ${arrowColor}`}>
-                                      {r.primary_change_pct_per_kg !== null && r.primary_change_pct_per_kg !== undefined ? `${r.primary_change_pct_per_kg > 0 ? '+' : ''}${r.primary_change_pct_per_kg}%` : '—'}
+                                      {r.change_pct !== null && r.change_pct !== undefined ? `${r.change_pct > 0 ? '+' : ''}${r.change_pct}%` : '—'}
                                     </td>
                                     <td className="px-3 py-2">
                                       <span className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-medium ${badge}`}>
@@ -12269,7 +12259,7 @@ export default function RetailerOrders() {
                           </table>
                         </div>
                         <div className="text-[11px] text-gray-500 px-3 py-2 border-t bg-gray-50/60">
-                          One row per product. Hover the variant to see all impacted pack sizes. Tick rows to publish under <b>Today's Rate Changes</b> on the retailer portal (each retailer sees the primary variant of that product).
+                          One row per product using the most-dispatched variant in the last 30 days. Tick rows to publish under <b>Today's Rate Changes</b> on the retailer portal.
                         </div>
                       </div>
                     );

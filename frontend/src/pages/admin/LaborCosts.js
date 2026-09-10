@@ -164,7 +164,9 @@ export default function LaborCosts() {
     payment_date: new Date().toISOString().split('T')[0],
     transaction_id: '',
     payment_mode: 'Bank Transfer',
-    notes: ''
+    notes: '',
+    period_from: '',
+    period_to: ''
   });
   const [editingPaymentId, setEditingPaymentId] = useState(null);
   const [savingPayment, setSavingPayment] = useState(false);
@@ -181,7 +183,9 @@ export default function LaborCosts() {
       payment_date: new Date().toISOString().split('T')[0],
       transaction_id: '',
       payment_mode: 'Bank Transfer',
-      notes: ''
+      notes: '',
+      period_from: payrollDateFrom,
+      period_to: payrollDateTo
     });
     setPaymentModalMode('add');
     setEditingPaymentId(null);
@@ -196,7 +200,9 @@ export default function LaborCosts() {
       payment_date: payment.payment_date || '',
       transaction_id: payment.transaction_id || '',
       payment_mode: payment.payment_mode || 'Bank Transfer',
-      notes: payment.notes || ''
+      notes: payment.notes || '',
+      period_from: payment.period_from || payrollDateFrom,
+      period_to: payment.period_to || payrollDateTo
     });
     setPaymentModalMode('edit');
     setEditingPaymentId(payment.id);
@@ -223,8 +229,8 @@ export default function LaborCosts() {
         transaction_id: paymentForm.transaction_id,
         payment_mode: paymentForm.payment_mode,
         notes: paymentForm.notes,
-        period_from: payrollDateFrom,
-        period_to: payrollDateTo
+        period_from: paymentForm.period_from || payrollDateFrom,
+        period_to: paymentForm.period_to || payrollDateTo
       };
       
       if (paymentModalMode === 'edit' && editingPaymentId) {
@@ -3170,16 +3176,42 @@ export default function LaborCosts() {
               <div className="space-y-4">
                 <div className="bg-gray-50 p-3 rounded-lg">
                   <p className="text-sm text-gray-600">Paying to:</p>
-                  <p className="font-semibold">{selectedLabourForPayment.labour_name}</p>
-                  <p className="text-xs text-gray-500">
-                    Period: {payrollDateFrom} to {payrollDateTo}
-                  </p>
+                  <p className="font-semibold" data-testid="payment-modal-labour-name">{selectedLabourForPayment.labour_name}</p>
                   <p className="text-sm mt-1">
                     Amount Due: <span className="font-semibold text-orange-600">₹{(selectedLabourForPayment.net_payable || selectedLabourForPayment.total_payment || 0).toLocaleString('en-IN', {maximumFractionDigits: 2})}</span>
                   </p>
                 </div>
                 
                 <div className="space-y-3">
+                  <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg">
+                    <label className="text-sm font-semibold text-amber-900">Payroll Period (this payment is FOR) *</label>
+                    <p className="text-[11px] text-amber-700 mb-2">
+                      This decides which month's payroll shows the payment. Set to the salary month, not the disbursement date.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-gray-600">From</label>
+                        <Input
+                          type="date"
+                          data-testid="payment-modal-period-from"
+                          value={paymentForm.period_from}
+                          onChange={(e) => setPaymentForm({...paymentForm, period_from: e.target.value})}
+                          className="mt-1"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-gray-600">To</label>
+                        <Input
+                          type="date"
+                          data-testid="payment-modal-period-to"
+                          value={paymentForm.period_to}
+                          onChange={(e) => setPaymentForm({...paymentForm, period_to: e.target.value})}
+                          className="mt-1"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  
                   <div>
                     <label className="text-sm font-medium text-gray-700">Amount *</label>
                     <Input

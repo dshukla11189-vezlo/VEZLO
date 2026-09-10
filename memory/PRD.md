@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Payroll Period Bug Fix (Labor Costs)**
+  - Fixed: A July salary paid on an August date was showing as "Paid" in August's payroll totals.
+  - Backend (`/api/labour-costs/payroll` and `labour-payments/summary`): now matches payments strictly by explicit `period_from..period_to` when set. Falls back to `payment_date` only for legacy payments without period fields.
+  - Frontend (`LaborCosts.js` payment modal): Added editable **"Payroll Period (this payment is FOR)"** From/To fields with amber-highlighted guidance so users can (a) tag new payments to the correct salary month regardless of disbursement date, and (b) fix historical payments where the period was recorded incorrectly via the "Details" → payment history → Edit flow.
+
 - **2026-02**: **Ninjacart Payment Recon v2**
   - Added second required filter on column **AK (Status)** — only counts rows where `GRNStatus = Paid` AND `Status = Approved`. Skips Rejected / Re-Initiated / Pending retry rows. Fixes 3x inflation on retry dates (e.g. 8/18/2026 was ~₹61k, now ₹20,359.34).
   - Preview modal now shows a **Proc. Chg** column (col S) and computes real diff `= (CSV Amount − Processing Charge) − GRN Total`. Match / Short / Excess badge per row.

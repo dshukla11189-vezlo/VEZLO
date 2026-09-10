@@ -175,6 +175,18 @@ export default function QuickCommerce() {
   const [viewingGrnPayment, setViewingGrnPayment] = useState(null);  // { grnId, itemIndex, item }
   const [editingGrnPayment, setEditingGrnPayment] = useState(false);
 
+  // ==================== NINJACART PAYMENT CSV/XLSX UPLOAD ====================
+  // Bulk upload of Ninjacart payment sheet. Rows where GRNStatus == "Paid"
+  // are grouped by DeliveryDate; sums of PaymentRequestValue become the
+  // "Amount Received", the latest GRN_PaymentDate becomes payment date, and
+  // UTR_NO values become the reference. Reuses the same PUT /api/qc-grns/{id}
+  // endpoint that the single-date Record Payment modal uses.
+  const [showPaymentUploadModal, setShowPaymentUploadModal] = useState(false);
+  const [paymentUploadRows, setPaymentUploadRows] = useState([]);   // preview list
+  const [paymentUploadFileName, setPaymentUploadFileName] = useState('');
+  const [paymentUploadApplying, setPaymentUploadApplying] = useState(false);
+  const paymentUploadInputRef = useRef(null);
+
   // Other QC Customers (non-Ninjacart) Manual GRN Entry
   const [otherQcPendingDispatches, setOtherQcPendingDispatches] = useState([]);
   const [loadingOtherQc, setLoadingOtherQc] = useState(false);
@@ -2658,6 +2670,262 @@ Email: ${companyEmail}`;
     }
   };
   
+  // ==================== NINJACART PAYMENT SHEET UPLOAD ====================
+  // User workflow: click Upload Payment CSV, pick the Ninjacart payment
+  // sheet (CSV or XLSX). We parse Paid rows, group by DeliveryDate, and
+  // present a preview modal so the user can see match status before we
+  // record payments in bulk.
+  const parseDeliveryDate = (raw) => {
+    // Ninjacart sheet uses M/D/YYYY (e.g. 7/1/2026). Dispatch dates on
+    // items are stored as YYYY-MM-DD.
+    if (!raw) return '';
+    const s = String(raw).trim();
+    // Already ISO?
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (m) {
+      const [, mo, d, y] = m;
+      return `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    }
+    // Fallback via Date parser
+    const dt = new Date(s);
+    if (isNaN(dt.getTime())) return '';
+    const y = dt.getFullYear();
+    const mo = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${d}`;
+  };
+
+  const handleNinjaPaymentUpload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const fname = file.name.toLowerCase();
+    if (!fname.endsWith('.csv') && !fname.endsWith('.xlsx') && !fname.endsWith('.xls')) {
+      toast.error('Please upload a CSV or Excel (.xlsx, .xls) file');
+      return;
+    }
+    try {
+      // Dynamic import so xlsx is only loaded when this feature is used.
+      const XLSX = await import('xlsx');
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+      if (!rows || rows.length < 2) {
+        toast.error('File has no data rows');
+        return;
+      }
+      const header = rows[0].map(h => String(h || '').trim());
+      // Locate columns by header name (safer than fixed E/H/AB/AD/AF because
+      // Ninjacart could add columns in future).
+      const findCol = (matcher) => header.findIndex(h => matcher(String(h).toLowerCase()));
+      const idxDelivery = findCol(h => h === 'deliverydate' || h === 'delivery date' || h === 'delivery_date' || h === 'pocreationdate' || h === 'po_creationdate');
+      const idxStatus = findCol(h => h === 'grnstatus' || h === 'status');
+      const idxAmt = findCol(h => h.replace(/\s/g, '') === 'paymentrequestvalue');
+      const idxUtr = findCol(h => h === 'utr_no' || h.replace(/\s/g, '') === 'utrno');
+      const idxPayDate = findCol(h => h === 'grn_paymentdate' || h.replace(/\s/g, '') === 'grnpaymentdate');
+      // If PaymentRequestValue is missing, fall back to PaidAmount.
+      const idxPaidAmt = findCol(h => h.replace(/\s/g, '') === 'paidamount');
+      if (idxDelivery === -1 || idxStatus === -1) {
+        toast.error('Could not find required columns (DeliveryDate or GRNStatus) in the sheet');
+        return;
+      }
+      // Group Paid rows by delivery date.
+      const groups = {}; // yyyy-mm-dd -> { amount, dates:[], utrs:[], rowCount }
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row) continue;
+        const status = String(row[idxStatus] || '').trim().toLowerCase();
+        if (status !== 'paid') continue;
+        const grnDate = parseDeliveryDate(row[idxDelivery]);
+        if (!grnDate) continue;
+        const amt = parseFloat(
+          idxAmt !== -1 ? row[idxAmt] : (idxPaidAmt !== -1 ? row[idxPaidAmt] : 0)
+        ) || 0;
+        if (amt <= 0) continue;
+        const payDate = idxPayDate !== -1 ? parseDeliveryDate(row[idxPayDate]) : '';
+        const utr = idxUtr !== -1 ? String(row[idxUtr] || '').trim() : '';
+        if (!groups[grnDate]) groups[grnDate] = { amount: 0, latestPayDate: '', utrs: [], rowCount: 0 };
+        const g = groups[grnDate];
+        g.amount += amt;
+        g.rowCount += 1;
+        if (payDate && payDate > g.latestPayDate) g.latestPayDate = payDate;
+        if (utr) g.utrs.push(utr);
+      }
+      if (Object.keys(groups).length === 0) {
+        toast.error('No Paid rows found in the file');
+        return;
+      }
+      // Auto-expand the Saved GRN Records date filter to cover the CSV
+      // range so match-lookup runs against the full window regardless of
+      // whatever narrow filter the user last picked. Also fetch a fresh
+      // GRN list scoped to that same window for the preview.
+      const allDates = Object.keys(groups).sort();
+      const csvFrom = allDates[0];
+      const csvTo = allDates[allDates.length - 1];
+      let ninjacartGrns;
+      try {
+        const res = await api.get(`/api/qc-grns?from_date=${csvFrom}&to_date=${csvTo}&limit=2000`);
+        const allGrns = res.data || [];
+        ninjacartGrns = allGrns.filter(g =>
+          g.customer_name?.toLowerCase().includes('ninja') && g.source !== 'manual_entry'
+        );
+        // Sync the on-screen filter + list so what the user sees below the
+        // modal is consistent with what got matched.
+        setSavedGrnDateFilters({ fromDate: csvFrom, toDate: csvTo });
+        setSavedGrnData(allGrns);
+      } catch (fetchErr) {
+        console.warn('Falling back to already-loaded GRNs for match lookup:', fetchErr);
+        ninjacartGrns = savedGrnData.filter(grn =>
+          grn.customer_name?.toLowerCase().includes('ninja') && grn.source !== 'manual_entry'
+        );
+      }
+      const dateInfo = {}; // yyyy-mm-dd -> { totalAmt, alreadyPaidCount, totalItemCount }
+      ninjacartGrns.forEach(grn => {
+        (grn.items || []).forEach((item) => {
+          const d = item.dispatch_date || '';
+          if (!d) return;
+          if (!dateInfo[d]) dateInfo[d] = { totalAmt: 0, alreadyPaidCount: 0, totalItemCount: 0 };
+          dateInfo[d].totalAmt += item.amount || 0;
+          dateInfo[d].totalItemCount += 1;
+          if (item.payment_received) dateInfo[d].alreadyPaidCount += 1;
+        });
+      });
+      // Build preview rows.
+      const preview = Object.entries(groups)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([grnDate, g]) => {
+          const info = dateInfo[grnDate];
+          let status = 'ready';
+          let statusReason = '';
+          if (!info) {
+            status = 'no_match';
+            statusReason = 'No Ninjacart GRN found for this date';
+          } else if (info.alreadyPaidCount > 0 && info.alreadyPaidCount === info.totalItemCount) {
+            status = 'already_paid';
+            statusReason = 'All items on this date are already marked paid';
+          }
+          return {
+            grn_date: grnDate,
+            payment_date: g.latestPayDate || grnDate,
+            amount: Number(g.amount.toFixed(2)),
+            reference: Array.from(new Set(g.utrs)).join(' + '),
+            row_count: g.rowCount,
+            grn_total: info ? Number(info.totalAmt.toFixed(2)) : 0,
+            status,
+            status_reason: statusReason,
+            selected: status === 'ready',
+          };
+        });
+      setPaymentUploadRows(preview);
+      setPaymentUploadFileName(file.name);
+      setShowPaymentUploadModal(true);
+    } catch (err) {
+      console.error('Payment upload parsing failed:', err);
+      toast.error('Failed to parse the file');
+    } finally {
+      if (paymentUploadInputRef.current) paymentUploadInputRef.current.value = '';
+    }
+  };
+
+  const togglePaymentUploadRow = (grnDate) => {
+    setPaymentUploadRows(prev => prev.map(r =>
+      r.grn_date === grnDate ? { ...r, selected: !r.selected } : r
+    ));
+  };
+
+  const applyNinjaPaymentUpload = async () => {
+    const rowsToApply = paymentUploadRows.filter(r => r.selected);
+    if (rowsToApply.length === 0) {
+      toast.error('Select at least one date to record');
+      return;
+    }
+    setPaymentUploadApplying(true);
+    let success = 0;
+    let failed = 0;
+    try {
+      // Fetch fresh GRNs across the CSV's date range so we work off
+      // authoritative data at apply-time (the preview may have been open
+      // for a while).
+      const applyDates = rowsToApply.map(r => r.grn_date).sort();
+      const applyFrom = applyDates[0];
+      const applyTo = applyDates[applyDates.length - 1];
+      let ninjacartGrns;
+      try {
+        const res = await api.get(`/api/qc-grns?from_date=${applyFrom}&to_date=${applyTo}&limit=2000`);
+        ninjacartGrns = (res.data || []).filter(g =>
+          g.customer_name?.toLowerCase().includes('ninja') && g.source !== 'manual_entry'
+        );
+      } catch (_) {
+        ninjacartGrns = savedGrnData.filter(grn =>
+          grn.customer_name?.toLowerCase().includes('ninja') && grn.source !== 'manual_entry'
+        );
+      }
+      for (const preview of rowsToApply) {
+        try {
+          // Collect GRN docs whose items are on this dispatch_date.
+          const grnsThisDate = ninjacartGrns
+            .filter(g => (g.items || []).some(it => (it.dispatch_date || '') === preview.grn_date));
+          if (grnsThisDate.length === 0) {
+            failed += 1;
+            continue;
+          }
+          // Compute total GRN amount for this date across all items so we
+          // can store payment_difference (matches handleMarkAllGrnPaymentsForDate).
+          let totalGrnAmount = 0;
+          grnsThisDate.forEach(g => {
+            (g.items || []).forEach(it => {
+              if ((it.dispatch_date || '') === preview.grn_date) {
+                totalGrnAmount += it.amount || 0;
+              }
+            });
+          });
+          const paymentDifference = preview.amount - totalGrnAmount;
+          const remark = `Ninjacart CSV upload — ${preview.row_count} transaction(s)`;
+
+          // Iterate GRNs and update matching items.
+          let isFirstItem = true;
+          for (const grn of grnsThisDate) {
+            const updatedItems = (grn.items || []).map((it) => {
+              if ((it.dispatch_date || '') !== preview.grn_date) return it;
+              const patched = {
+                ...it,
+                payment_received: true,
+                payment_date: preview.payment_date,
+                payment_mode: 'bank_transfer',
+                payment_reference: preview.reference,
+                payment_remarks: remark,
+                amount_received: isFirstItem ? preview.amount : null,
+                payment_difference: isFirstItem ? paymentDifference : null,
+                grn_date_total: isFirstItem ? totalGrnAmount : null,
+              };
+              isFirstItem = false;
+              return patched;
+            });
+            await api.put(`/api/qc-grns/${grn.id}`, { ...grn, items: updatedItems });
+          }
+          success += 1;
+        } catch (err) {
+          console.error(`Payment upload failed for ${preview.grn_date}:`, err);
+          failed += 1;
+        }
+      }
+      if (success > 0) {
+        toast.success(`Recorded payment for ${success} date${success === 1 ? '' : 's'}${failed ? ` (${failed} failed)` : ''}`);
+      } else if (failed > 0) {
+        toast.error(`Failed to record ${failed} date${failed === 1 ? '' : 's'}`);
+      }
+      setShowPaymentUploadModal(false);
+      setPaymentUploadRows([]);
+      setPaymentUploadFileName('');
+      await loadData();
+      await loadSavedGrns(savedGrnDateFilters.fromDate, savedGrnDateFilters.toDate);
+    } finally {
+      setPaymentUploadApplying(false);
+    }
+  };
+
+
   // Unmark all GRN payments for a date (toggle from "All Paid" back to "Mark All Paid")
   const handleUnmarkAllGrnPaymentsForDate = async (date, dateData) => {
     if (!window.confirm(`Unmark all payments for ${date}?\n\nThis will reset all ${dateData.items.length} items to unpaid status.`)) return;
@@ -5994,10 +6262,32 @@ Email: ${companyEmail}`;
                         {/* NINJACART SECTION - Date-grouped view */}
                         {sortedDates.length > 0 && (
                           <div>
-                            <h5 className="text-sm font-semibold text-green-800 mb-2 flex items-center gap-2">
-                              <Package size={16} />
-                              Ninjacart GRN Records
-                            </h5>
+                            <div className="flex items-center justify-between mb-2">
+                              <h5 className="text-sm font-semibold text-green-800 flex items-center gap-2">
+                                <Package size={16} />
+                                Ninjacart GRN Records
+                              </h5>
+                              <div>
+                                <input
+                                  ref={paymentUploadInputRef}
+                                  type="file"
+                                  accept=".csv,.xlsx,.xls"
+                                  className="hidden"
+                                  onChange={handleNinjaPaymentUpload}
+                                  data-testid="ninja-payment-upload-input"
+                                />
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => paymentUploadInputRef.current?.click()}
+                                  className="border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+                                  data-testid="ninja-payment-upload-btn"
+                                >
+                                  <Upload size={14} className="mr-1" />
+                                  Upload Payment CSV
+                                </Button>
+                              </div>
+                            </div>
                             <div className="space-y-2">
                         {sortedDates.map((date) => {
                           const dateData = itemsByDate[date];
@@ -6953,6 +7243,147 @@ Email: ${companyEmail}`;
           </div>
         </div>
       )}
+
+      {/* Ninjacart Payment CSV Preview Modal */}
+      {showPaymentUploadModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="ninja-payment-upload-modal">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col">
+            <div className="p-4 border-b bg-emerald-50">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-semibold flex items-center gap-2 text-emerald-900">
+                  <Upload size={20} />
+                  Preview Ninjacart Payment Upload
+                </h3>
+                <button
+                  onClick={() => { setShowPaymentUploadModal(false); setPaymentUploadRows([]); }}
+                  className="text-gray-500 hover:text-gray-700"
+                  data-testid="ninja-payment-upload-close"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <p className="text-xs text-gray-600 mt-1">
+                {paymentUploadFileName} · {paymentUploadRows.length} date{paymentUploadRows.length === 1 ? '' : 's'}
+                {(() => {
+                  const ready = paymentUploadRows.filter(r => r.status === 'ready').length;
+                  const already = paymentUploadRows.filter(r => r.status === 'already_paid').length;
+                  const noMatch = paymentUploadRows.filter(r => r.status === 'no_match').length;
+                  return (
+                    <span className="ml-2">
+                      · <span className="text-emerald-700 font-medium">{ready} ready</span>
+                      {already > 0 && <> · <span className="text-amber-700">{already} already paid</span></>}
+                      {noMatch > 0 && <> · <span className="text-red-700">{noMatch} no match</span></>}
+                    </span>
+                  );
+                })()}
+              </p>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              {paymentUploadRows.length === 0 ? (
+                <div className="text-center py-8 text-gray-500 text-sm">No dates to preview</div>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 text-left text-xs uppercase text-gray-500 sticky top-0">
+                    <tr>
+                      <th className="px-2 py-2 w-8">
+                        <input
+                          type="checkbox"
+                          checked={paymentUploadRows.every(r => r.status !== 'ready' || r.selected)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setPaymentUploadRows(prev => prev.map(r =>
+                              r.status === 'ready' ? { ...r, selected: checked } : r
+                            ));
+                          }}
+                          data-testid="ninja-payment-upload-select-all"
+                        />
+                      </th>
+                      <th className="px-2 py-2">GRN Date</th>
+                      <th className="px-2 py-2">Payment Date</th>
+                      <th className="px-2 py-2 text-right">Amount</th>
+                      <th className="px-2 py-2 text-right">GRN Total</th>
+                      <th className="px-2 py-2">Reference (UTR)</th>
+                      <th className="px-2 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {paymentUploadRows.map(r => {
+                      const isReady = r.status === 'ready';
+                      const rowBg = r.status === 'already_paid' ? 'bg-amber-50/60'
+                        : r.status === 'no_match' ? 'bg-red-50/60'
+                        : '';
+                      const diff = isReady && r.grn_total > 0 ? (r.amount - r.grn_total) : 0;
+                      return (
+                        <tr key={r.grn_date} className={rowBg} data-testid={`ninja-payment-preview-row-${r.grn_date}`}>
+                          <td className="px-2 py-2">
+                            <input
+                              type="checkbox"
+                              disabled={!isReady}
+                              checked={r.selected}
+                              onChange={() => togglePaymentUploadRow(r.grn_date)}
+                            />
+                          </td>
+                          <td className="px-2 py-2 font-mono text-xs">{r.grn_date}</td>
+                          <td className="px-2 py-2 font-mono text-xs">{r.payment_date}</td>
+                          <td className="px-2 py-2 text-right font-semibold text-emerald-700">
+                            ₹{r.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            {r.row_count > 1 && (
+                              <span className="ml-1 text-[10px] text-gray-500">({r.row_count} rows)</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right text-xs text-gray-700">
+                            {isReady ? `₹${r.grn_total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—'}
+                            {isReady && Math.abs(diff) > 0.5 && (
+                              <div className={`text-[10px] ${diff < 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                                {diff < 0 ? 'Short ' : 'Excess '}₹{Math.abs(diff).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 font-mono text-[11px] break-all max-w-[220px]">{r.reference || '—'}</td>
+                          <td className="px-2 py-2">
+                            {r.status === 'ready' ? (
+                              <span className="inline-flex items-center gap-1 text-xs text-emerald-700"><CheckCircle size={12} /> Ready</span>
+                            ) : r.status === 'already_paid' ? (
+                              <span className="inline-flex items-center gap-1 text-xs text-amber-700" title={r.status_reason}><AlertTriangle size={12} /> Already paid</span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs text-red-700" title={r.status_reason}><X size={12} /> No GRN</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="p-4 border-t bg-gray-50 flex items-center justify-between">
+              <div className="text-xs text-gray-600">
+                {(() => {
+                  const sel = paymentUploadRows.filter(r => r.selected);
+                  const total = sel.reduce((sum, r) => sum + r.amount, 0);
+                  return `${sel.length} date${sel.length === 1 ? '' : 's'} selected · ₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+                })()}
+              </div>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => { setShowPaymentUploadModal(false); setPaymentUploadRows([]); }}>Cancel</Button>
+                <Button
+                  onClick={applyNinjaPaymentUpload}
+                  disabled={paymentUploadApplying || paymentUploadRows.filter(r => r.selected).length === 0}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  data-testid="ninja-payment-upload-apply"
+                >
+                  {paymentUploadApplying ? (
+                    <><Loader2 size={14} className="animate-spin mr-1" /> Recording…</>
+                  ) : (
+                    <><CheckCircle size={14} className="mr-1" /> Record {paymentUploadRows.filter(r => r.selected).length} payment{paymentUploadRows.filter(r => r.selected).length === 1 ? '' : 's'}</>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       
       {/* Bulk GRN Payment Modal */}
       {showBulkGrnPaymentModal && bulkGrnPaymentData && (

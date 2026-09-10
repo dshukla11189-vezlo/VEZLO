@@ -195,6 +195,13 @@ export default function QuickCommerce() {
   const [otherQcGrnInputs, setOtherQcGrnInputs] = useState({});  // { customerId_productId: { grn_qty, rate } }
   const [savingOtherQcGrn, setSavingOtherQcGrn] = useState(false);
 
+  // Ninjacart Payment Recon (Difference of Payments) — populated from
+  // /api/qc-payment-recon each time the savedGrn date filter is applied.
+  const [paymentReconData, setPaymentReconData] = useState({ rows: [], totals: { count: 0, short: 0, excess: 0, net: 0 } });
+  const [paymentReconExpanded, setPaymentReconExpanded] = useState(false);
+  const [paymentReconLoading, setPaymentReconLoading] = useState(false);
+  const [ninjaPendingCollapsed, setNinjaPendingCollapsed] = useState(true);
+
   // Dialog states
   const [openIndent, setOpenIndent] = useState(false);
   const [openCustomer, setOpenCustomer] = useState(false);
@@ -444,6 +451,66 @@ export default function QuickCommerce() {
     } finally {
       setLoadingSavedGrns(false);
     }
+    // Also refresh the payment-recon summary for the same window so the
+    // "Difference of Payments" card at the top stays in sync with the
+    // date filter picker.
+    loadPaymentRecon(fromDate, toDate);
+  };
+
+  // Load Ninjacart payment reconciliation (Difference of Payments) for a
+  // date window. Returns per-date short/excess after subtracting Ninjacart's
+  // processing fee from the CSV credit amount.
+  const loadPaymentRecon = async (fromDate, toDate) => {
+    setPaymentReconLoading(true);
+    try {
+      const res = await api.get(`/api/qc-payment-recon?from_date=${fromDate}&to_date=${toDate}`);
+      setPaymentReconData(res.data || { rows: [], totals: { count: 0, short: 0, excess: 0, net: 0 } });
+    } catch (err) {
+      console.warn('Failed to load payment recon:', err);
+      setPaymentReconData({ rows: [], totals: { count: 0, short: 0, excess: 0, net: 0 } });
+    } finally {
+      setPaymentReconLoading(false);
+    }
+  };
+
+  // Download payment-recon rows for the current date filter as CSV.
+  const downloadPaymentReconCsv = () => {
+    const rows = paymentReconData.rows || [];
+    if (rows.length === 0) {
+      toast.error('No recon rows in the selected range');
+      return;
+    }
+    const header = ['GRN Date', 'Payment Date', 'CSV Amount', 'Processing Charge', 'GRN Total', 'Diff (Short/Excess)', 'Direction', 'UTR(s)', 'Rows'];
+    const lines = [header.join(',')];
+    rows.forEach(r => {
+      const dir = (r.diff || 0) < 0 ? 'Short' : (r.diff || 0) > 0 ? 'Excess' : 'Match';
+      const safe = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      lines.push([
+        safe(r.grn_date),
+        safe(r.payment_date || ''),
+        (r.csv_amount || 0).toFixed(2),
+        (r.processing_charge || 0).toFixed(2),
+        (r.grn_total || 0).toFixed(2),
+        (r.diff || 0).toFixed(2),
+        dir,
+        safe(r.utrs || ''),
+        r.row_count || 0,
+      ].join(','));
+    });
+    const totals = paymentReconData.totals || {};
+    lines.push('');
+    lines.push(`Totals,,${(totals.csv_amount || 0).toFixed(2)},${(totals.processing_charge || 0).toFixed(2)},${(totals.grn_total || 0).toFixed(2)},${(totals.net || 0).toFixed(2)},Net,,${totals.count || 0}`);
+    lines.push(`Short Total,,,,,${(totals.short || 0).toFixed(2)}`);
+    lines.push(`Excess Total,,,,,${(totals.excess || 0).toFixed(2)}`);
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Ninjacart_Payment_Diff_${savedGrnDateFilters.fromDate}_to_${savedGrnDateFilters.toDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Load Other QC Customers Pending Dispatches (non-Ninjacart)
@@ -2731,6 +2798,10 @@ Email: ${companyEmail}`;
       const idxPayDate = findCol(h => h === 'grn_paymentdate' || h.replace(/\s/g, '') === 'grnpaymentdate');
       // If PaymentRequestValue is missing, fall back to PaidAmount.
       const idxPaidAmt = findCol(h => h.replace(/\s/g, '') === 'paidamount');
+      // Column S "ProcessingCharge" — Ninjacart's per-invoice fee. Subtract
+      // from csv_amount before comparing to our GRN total, so the diff we
+      // dispute with them reflects the ACTUAL bank credit vs invoice total.
+      const idxProcessing = findCol(h => h.replace(/\s/g, '').replace(/_/g, '') === 'processingcharge');
       if (idxDelivery === -1 || idxGrnStatus === -1) {
         toast.error('Could not find required columns (DeliveryDate or GRNStatus) in the sheet');
         return;
@@ -2761,11 +2832,13 @@ Email: ${companyEmail}`;
           idxAmt !== -1 ? row[idxAmt] : (idxPaidAmt !== -1 ? row[idxPaidAmt] : 0)
         ) || 0;
         if (amt <= 0) continue;
+        const pc = idxProcessing !== -1 ? (parseFloat(row[idxProcessing]) || 0) : 0;
         const payDate = idxPayDate !== -1 ? parseDeliveryDate(row[idxPayDate]) : '';
         const utr = idxUtr !== -1 ? String(row[idxUtr] || '').trim() : '';
-        if (!groups[grnDate]) groups[grnDate] = { amount: 0, latestPayDate: '', utrs: [], rowCount: 0 };
+        if (!groups[grnDate]) groups[grnDate] = { amount: 0, processing_charge: 0, latestPayDate: '', utrs: [], rowCount: 0 };
         const g = groups[grnDate];
         g.amount += amt;
+        g.processing_charge += pc;
         g.rowCount += 1;
         if (payDate && payDate > g.latestPayDate) g.latestPayDate = payDate;
         if (utr) g.utrs.push(utr);
@@ -2834,6 +2907,7 @@ Email: ${companyEmail}`;
             grn_date: grnDate,
             payment_date: g.latestPayDate || grnDate,
             amount: Number(g.amount.toFixed(2)),
+            processing_charge: Number((g.processing_charge || 0).toFixed(2)),
             reference: Array.from(new Set(g.utrs)).join(' + '),
             row_count: g.rowCount,
             grn_total: info ? Number(info.totalAmt.toFixed(2)) : 0,
@@ -2868,6 +2942,7 @@ Email: ${companyEmail}`;
     setPaymentUploadApplying(true);
     let success = 0;
     let failed = 0;
+    const reconBatch = [];
     try {
       // Fetch fresh GRNs across the CSV's date range so we work off
       // authoritative data at apply-time (the preview may have been open
@@ -2929,10 +3004,32 @@ Email: ${companyEmail}`;
             });
             await api.put(`/api/qc-grns/${grn.id}`, { ...grn, items: updatedItems });
           }
+          // Real diff = (bank credit − Ninjacart's processing fee) − our GRN total.
+          const pc = preview.processing_charge || 0;
+          const realDiff = Number(((preview.amount - pc) - totalGrnAmount).toFixed(2));
+          reconBatch.push({
+            grn_date: preview.grn_date,
+            payment_date: preview.payment_date || '',
+            csv_amount: preview.amount,
+            processing_charge: pc,
+            grn_total: Number(totalGrnAmount.toFixed(2)),
+            diff: realDiff,
+            utrs: preview.reference || '',
+            row_count: preview.row_count || 0,
+          });
           success += 1;
         } catch (err) {
           console.error(`Payment upload failed for ${preview.grn_date}:`, err);
           failed += 1;
+        }
+      }
+      // Persist the per-date recon rows so the top "Difference of Payments"
+      // summary shows date-wise Short/Excess against Ninjacart.
+      if (reconBatch.length > 0) {
+        try {
+          await api.post('/api/qc-payment-recon/bulk', { items: reconBatch });
+        } catch (reconErr) {
+          console.warn('Payment recon persist failed:', reconErr);
         }
       }
       if (success > 0) {
@@ -5812,19 +5909,35 @@ Email: ${companyEmail}`;
 
               {/* Ninjacart Dispatches Pending GRN - Collapsible by Date */}
               {grnDispatchItems.length > 0 && (
-                <div className="mb-6">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="font-semibold text-sm">Ninjacart Dispatches Pending GRN</h4>
-                    {Object.keys(manualGrnData).some(key => manualGrnData[key].grn_qty) && (
-                      <Button onClick={handleSaveManualGrn} className="bg-green-600 hover:bg-green-700" size="sm">
+                <div className="mb-6 border rounded-lg overflow-hidden">
+                  <div
+                    className={`flex items-center justify-between gap-3 px-3 py-2 cursor-pointer ${ninjaPendingCollapsed ? 'bg-amber-50' : 'bg-amber-100'} hover:bg-amber-100`}
+                    onClick={() => setNinjaPendingCollapsed(v => !v)}
+                    data-testid="ninja-pending-toggle"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {ninjaPendingCollapsed ? <ChevronRight size={16} className="text-amber-800 shrink-0" /> : <ChevronDown size={16} className="text-amber-800 shrink-0" />}
+                      <h4 className="font-semibold text-sm text-amber-900">Ninjacart Dispatches Pending GRN</h4>
+                      <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded">
+                        {grnPendingDates.length} date{grnPendingDates.length === 1 ? '' : 's'} · {grnDispatchItems.length} item{grnDispatchItems.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    {!ninjaPendingCollapsed && Object.keys(manualGrnData).some(key => manualGrnData[key].grn_qty) && (
+                      <Button
+                        onClick={(e) => { e.stopPropagation(); handleSaveManualGrn(); }}
+                        className="bg-green-600 hover:bg-green-700"
+                        size="sm"
+                      >
                         <Save size={14} className="mr-1" />
                         Save Manual GRN
                       </Button>
                     )}
                   </div>
-                  
-                  {/* Collapsible Date Summary Rows */}
-                  <div className="space-y-2">
+
+                  {!ninjaPendingCollapsed && (
+                    <div className="p-3 bg-white">
+                    {/* Collapsible Date Summary Rows */}
+                    <div className="space-y-2">
                     {grnPendingDates.map((date) => {
                       const dateItems = grnDispatchItems.filter(item => (item.dispatch_date?.split('T')[0] || '') === date);
                       const totalSupplied = dateItems.reduce((sum, i) => sum + (i.supplied_qty || 0), 0);
@@ -5944,6 +6057,8 @@ Email: ${companyEmail}`;
                   <p className="text-xs text-gray-500 mt-3">
                     Click a date row to expand, then enter GRN values. Or upload Ninjacart CSV/Excel file to auto-match.
                   </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -5989,6 +6104,100 @@ Email: ${companyEmail}`;
                     </Button>
                   </div>
                 </div>
+
+                {/* Difference of Payments (Short/Excess) — Ninjacart recon
+                    for the same date filter above. Persisted per-date each
+                    time an admin applies the payment CSV. Formula:
+                    diff = (CSV amount − Processing Charge) − GRN Total */}
+                {(() => {
+                  const totals = paymentReconData.totals || {};
+                  const net = totals.net || 0;
+                  const short = totals.short || 0;
+                  const excess = totals.excess || 0;
+                  return (
+                    <div className="mb-4 border rounded-lg overflow-hidden" data-testid="payment-diff-summary">
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 cursor-pointer ${paymentReconExpanded ? 'bg-purple-100' : 'bg-purple-50'} hover:bg-purple-100`}
+                        onClick={() => setPaymentReconExpanded(v => !v)}
+                        data-testid="payment-diff-summary-toggle"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {paymentReconExpanded ? <ChevronDown size={16} className="text-purple-700 shrink-0" /> : <ChevronRight size={16} className="text-purple-700 shrink-0" />}
+                          <span className="font-semibold text-sm text-purple-900">Difference of Payments (Short / Excess)</span>
+                          <span className="text-[11px] text-purple-700/80 hidden sm:inline">— Ninjacart bank credit vs GRN total (after processing charge)</span>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs">
+                          <span className="text-gray-600">{totals.count || 0} date{(totals.count || 0) === 1 ? '' : 's'}</span>
+                          <span className="text-red-700 font-semibold" title="Ninjacart paid less than our GRN total">Short: ₹{short.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                          <span className="text-blue-700 font-semibold" title="Ninjacart paid more than our GRN total">Excess: ₹{excess.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                          <span className={`font-bold ${net < 0 ? 'text-red-700' : 'text-emerald-700'}`} title="Excess − Short">Net: {net < 0 ? '−' : ''}₹{Math.abs(net).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                      </div>
+                      {paymentReconExpanded && (
+                        <div className="bg-white p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <p className="text-[11px] text-gray-500 italic">
+                              Populated when Ninjacart Payment CSV is uploaded. Range follows the date filter above.
+                            </p>
+                            <Button
+                              size="sm"
+                              onClick={downloadPaymentReconCsv}
+                              disabled={paymentReconLoading || (paymentReconData.rows || []).length === 0}
+                              className="h-7 px-3 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                              data-testid="payment-diff-download"
+                            >
+                              <Download size={12} className="mr-1" /> Download CSV
+                            </Button>
+                          </div>
+                          {paymentReconLoading ? (
+                            <div className="flex items-center justify-center py-4 text-xs text-gray-500">
+                              <Loader2 size={14} className="animate-spin mr-2" /> Loading…
+                            </div>
+                          ) : (paymentReconData.rows || []).length === 0 ? (
+                            <p className="text-xs text-gray-500 text-center py-3">
+                              No payment differences recorded for this date range. Upload a Ninjacart Payment CSV to populate.
+                            </p>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs">
+                                <thead className="bg-gray-50 text-left uppercase text-[10px] text-gray-500">
+                                  <tr>
+                                    <th className="px-2 py-1.5">GRN Date</th>
+                                    <th className="px-2 py-1.5">Payment Date</th>
+                                    <th className="px-2 py-1.5 text-right">CSV Amount</th>
+                                    <th className="px-2 py-1.5 text-right">Proc. Chg</th>
+                                    <th className="px-2 py-1.5 text-right">GRN Total</th>
+                                    <th className="px-2 py-1.5 text-right">Diff</th>
+                                    <th className="px-2 py-1.5">UTR(s)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-100">
+                                  {paymentReconData.rows.map(r => {
+                                    const d = r.diff || 0;
+                                    const rowBg = Math.abs(d) < 0.5 ? '' : d < 0 ? 'bg-red-50/60' : 'bg-blue-50/60';
+                                    return (
+                                      <tr key={r.id || r.grn_date} className={rowBg} data-testid={`payment-diff-row-${r.grn_date}`}>
+                                        <td className="px-2 py-1.5 font-mono">{r.grn_date}</td>
+                                        <td className="px-2 py-1.5 font-mono">{r.payment_date || '—'}</td>
+                                        <td className="px-2 py-1.5 text-right">₹{(r.csv_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="px-2 py-1.5 text-right text-gray-600">−₹{(r.processing_charge || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className="px-2 py-1.5 text-right">₹{(r.grn_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                        <td className={`px-2 py-1.5 text-right font-semibold ${d < 0 ? 'text-red-700' : d > 0 ? 'text-blue-700' : 'text-gray-500'}`}>
+                                          {Math.abs(d) < 0.5 ? '—' : `${d < 0 ? 'Short ' : 'Excess '}₹${Math.abs(d).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+                                        </td>
+                                        <td className="px-2 py-1.5 font-mono text-[10px] break-all max-w-[220px]">{r.utrs || '—'}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 
                 {/* Loading state */}
                 {loadingSavedGrns ? (
@@ -7329,7 +7538,9 @@ Email: ${companyEmail}`;
                       <th className="px-2 py-2">GRN Date</th>
                       <th className="px-2 py-2">Payment Date</th>
                       <th className="px-2 py-2 text-right">Amount</th>
+                      <th className="px-2 py-2 text-right" title="Ninjacart Processing Charge (col S)">Proc. Chg</th>
                       <th className="px-2 py-2 text-right">GRN Total</th>
+                      <th className="px-2 py-2 text-right" title="(Amount − Proc. Chg) − GRN Total">Diff</th>
                       <th className="px-2 py-2">Reference (UTR)</th>
                       <th className="px-2 py-2">Status</th>
                     </tr>
@@ -7340,7 +7551,10 @@ Email: ${companyEmail}`;
                       const rowBg = r.status === 'already_paid' ? 'bg-amber-50/60'
                         : r.status === 'no_match' ? 'bg-red-50/60'
                         : '';
-                      const diff = isReady && r.grn_total > 0 ? (r.amount - r.grn_total) : 0;
+                      const pc = r.processing_charge || 0;
+                      // Real diff: bank-credited amount (CSV amount minus
+                      // Ninjacart's processing fee) minus our GRN invoice total.
+                      const diff = isReady && r.grn_total > 0 ? ((r.amount - pc) - r.grn_total) : 0;
                       return (
                         <tr key={r.grn_date} className={rowBg} data-testid={`ninja-payment-preview-row-${r.grn_date}`}>
                           <td className="px-2 py-2">
@@ -7359,13 +7573,20 @@ Email: ${companyEmail}`;
                               <span className="ml-1 text-[10px] text-gray-500">({r.row_count} rows)</span>
                             )}
                           </td>
+                          <td className="px-2 py-2 text-right text-xs text-gray-600">
+                            {pc > 0 ? `−₹${pc.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—'}
+                          </td>
                           <td className="px-2 py-2 text-right text-xs text-gray-700">
                             {isReady ? `₹${r.grn_total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : '—'}
-                            {isReady && Math.abs(diff) > 0.5 && (
-                              <div className={`text-[10px] ${diff < 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                          </td>
+                          <td className="px-2 py-2 text-right text-xs">
+                            {isReady && Math.abs(diff) > 0.5 ? (
+                              <span className={`font-semibold ${diff < 0 ? 'text-red-600' : 'text-blue-600'}`} title={`(Amount − Proc.Chg) − GRN Total`}>
                                 {diff < 0 ? 'Short ' : 'Excess '}₹{Math.abs(diff).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                              </div>
-                            )}
+                              </span>
+                            ) : isReady ? (
+                              <span className="text-emerald-700 text-[11px]">Match</span>
+                            ) : '—'}
                           </td>
                           <td className="px-2 py-2 font-mono text-[11px] break-all max-w-[220px]">{r.reference || '—'}</td>
                           <td className="px-2 py-2">

@@ -1688,3 +1688,101 @@ async def create_manual_grn(
         "total_value": round(total_value, 2)
     }
 
+
+# ============================================================================
+# NINJACART PAYMENT RECONCILIATION (Difference of Payments)
+# ============================================================================
+# Persisted per-date recon records populated when an admin applies the
+# Ninjacart Payment CSV. Real difference is:
+#   diff = (csv_amount - processing_charge) - grn_total
+# Positive => Excess (Ninjacart paid more than our GRN total after their fee)
+# Negative => Short (Ninjacart paid less; we need to reconcile with them)
+
+class NinjaReconItem(BaseModel):
+    grn_date: str            # yyyy-mm-dd
+    payment_date: Optional[str] = ""
+    csv_amount: float = 0            # PaymentRequestValue total for the date
+    processing_charge: float = 0     # sum of col S for Approved rows on the date
+    grn_total: float = 0             # our GRN item.amount total for the date
+    diff: float = 0                  # csv_amount - processing_charge - grn_total
+    utrs: Optional[str] = ""
+    row_count: int = 0
+
+
+class NinjaReconBulk(BaseModel):
+    items: List[NinjaReconItem]
+
+
+@router.post("/qc-payment-recon/bulk")
+async def upsert_ninja_recon(
+    payload: NinjaReconBulk,
+    current_user: dict = Depends(get_current_user)
+):
+    """Upsert per-date payment recon records. Called at the end of the
+    Ninjacart Payment CSV apply flow."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    if not payload.items:
+        return {"upserted": 0}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    upserted = 0
+    for it in payload.items:
+        doc = it.model_dump()
+        doc["updated_at"] = now_iso
+        doc["updated_by"] = current_user.get("user_id")
+        doc["updated_by_name"] = current_user.get("name", "")
+        await db.qc_ninja_payment_recon.update_one(
+            {"grn_date": it.grn_date},
+            {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4()), "created_at": now_iso}},
+            upsert=True,
+        )
+        upserted += 1
+    return {"upserted": upserted}
+
+
+@router.get("/qc-payment-recon")
+async def list_ninja_recon(
+    from_date: str = None,
+    to_date: str = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """List per-date recon records + totals for a date range. Date filter
+    matches on grn_date (dispatch date)."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    query: dict = {}
+    if from_date or to_date:
+        rng: dict = {}
+        if from_date:
+            rng["$gte"] = from_date
+        if to_date:
+            rng["$lte"] = to_date
+        query["grn_date"] = rng
+    rows = await db.qc_ninja_payment_recon.find(query, {"_id": 0}).sort("grn_date", -1).to_list(2000)
+    total_short = 0.0    # abs sum of negatives (Ninjacart paid less)
+    total_excess = 0.0   # sum of positives (Ninjacart paid more)
+    total_csv = 0.0
+    total_pc = 0.0
+    total_grn = 0.0
+    for r in rows:
+        d = float(r.get("diff") or 0)
+        if d < 0:
+            total_short += -d
+        elif d > 0:
+            total_excess += d
+        total_csv += float(r.get("csv_amount") or 0)
+        total_pc += float(r.get("processing_charge") or 0)
+        total_grn += float(r.get("grn_total") or 0)
+    return {
+        "rows": rows,
+        "totals": {
+            "count": len(rows),
+            "csv_amount": round(total_csv, 2),
+            "processing_charge": round(total_pc, 2),
+            "grn_total": round(total_grn, 2),
+            "short": round(total_short, 2),
+            "excess": round(total_excess, 2),
+            "net": round(total_excess - total_short, 2),
+        },
+    }
+

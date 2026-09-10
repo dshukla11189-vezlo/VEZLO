@@ -18,9 +18,13 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
-- **2026-02**: Ninjacart Payment CSV upload — added a second required filter on column **AK (Status)**. A row is now only counted if `GRNStatus = Paid` **AND** `Status = Approved`. Skips Rejected / Re-Initiated / Pending retry rows. Fixes double-counting on dates like 8/18/2026 where Ninjacart retried a single payment 3 times (was inflating totals by ~3×).
-- Preview modal shows explicit helper text: "Only Paid + Approved rows are counted".
-- Toast surfaces the count of skipped non-Approved retry rows.
+- **2026-02**: **Ninjacart Payment Recon v2**
+  - Added second required filter on column **AK (Status)** — only counts rows where `GRNStatus = Paid` AND `Status = Approved`. Skips Rejected / Re-Initiated / Pending retry rows. Fixes 3x inflation on retry dates (e.g. 8/18/2026 was ~₹61k, now ₹20,359.34).
+  - Preview modal now shows a **Proc. Chg** column (col S) and computes real diff `= (CSV Amount − Processing Charge) − GRN Total`. Match / Short / Excess badge per row.
+  - New collection **`qc_ninja_payment_recon`** persists per-date recon rows on apply (unique index on `grn_date`).
+  - New endpoints: `POST /api/qc-payment-recon/bulk`, `GET /api/qc-payment-recon?from_date=&to_date=` (returns rows + totals: short/excess/net).
+  - New **"Difference of Payments (Short / Excess)"** card at top of Saved GRN Records block. Reuses the same date filter picker. Collapsible with date-wise table. Includes CSV download.
+  - **Ninjacart Dispatches Pending GRN** section is now collapsible (collapsed by default) so users reach the GRN payment table faster.
 
 ## Prioritized Backlog
 ### P0

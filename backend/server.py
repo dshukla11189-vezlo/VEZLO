@@ -1082,6 +1082,9 @@ async def startup_event():
             
             # QC GRNs (for date filter on items.dispatch_date)
             await db.qc_grns.create_index("items.dispatch_date")
+
+            # QC Ninjacart Payment Reconciliation (unique per dispatch date)
+            await db.qc_ninja_payment_recon.create_index("grn_date", unique=True)
             
             # Retailer daily sales (new collection)
             await db.retailer_daily_sales.create_index(

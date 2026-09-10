@@ -54,8 +54,17 @@ async def get_cogs_snapshot(
     prev_date = (target_date - timedelta(days=1)).strftime("%Y-%m-%d")
     
     # Get all products
-    products = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "unit": 1}).to_list(500)
+    products = await db.products.find(
+        {},
+        {"_id": 0, "id": 1, "name": 1, "unit": 1, "is_combo": 1, "components": 1}
+    ).to_list(500)
     product_map = {p["name"]: {"id": p.get("id"), "unit": p.get("unit", "Kg")} for p in products}
+    # Look-up for combo products so we can synthesize PP/kg from components
+    # (combo products have no direct procurement so daily_cogs is 0 for them).
+    combo_products = {
+        p["name"]: p for p in products
+        if p.get("is_combo") and p.get("components")
+    }
     
     # Also get product names from daily_cogs that might not be in products collection
     cogs_products = await db.daily_cogs.distinct("product_name")
@@ -92,6 +101,79 @@ async def get_cogs_snapshot(
         # For previous day PP (for delta)
         if cogs_date <= prev_date and pname not in pp_prev_by_product:
             pp_prev_by_product[pname] = pp
+
+    # -----------------------------------------------------------------
+    # COMBO PRODUCTS: Compute PP/kg from components (weighted average).
+    # Combo products have no direct procurement, so their daily_cogs is
+    # always 0. We synthesize PP/kg from each component's PP/kg × its
+    # weight_gm, then divide by total_weight_gm.
+    #   pp_per_kg(combo) = Σ(weight_gm_i × pp_per_kg_i) / total_weight_gm
+    # Components missing PP/kg are skipped from the sum but STILL count
+    # toward total_weight_gm, so partial data produces a partial (lower)
+    # cost rather than a wildly high one. If ZERO components have PP,
+    # we leave the combo blank (matches current behaviour).
+    # -----------------------------------------------------------------
+    def _pp_for_prev(pname: str) -> float:
+        # Resolve component PP for delta calculation.
+        return pp_prev_by_product.get(pname, 0) or 0
+
+    for combo_name, combo_prod in combo_products.items():
+        components = combo_prod.get("components") or []
+        if not components:
+            continue
+        total_weight = sum(float(c.get("weight_gm") or 0) for c in components)
+        if total_weight <= 0:
+            continue
+
+        weighted_sum = 0.0
+        weighted_sum_prev = 0.0
+        latest_dep_date = ""
+        latest_dep_updated = ""
+        matched = False
+        for c in components:
+            w = float(c.get("weight_gm") or 0)
+            if w <= 0:
+                continue
+            # Look up component by name first, fall back to product_id.
+            comp_name = c.get("product_name")
+            comp_pp_data = pp_by_product.get(comp_name) if comp_name else None
+            if not comp_pp_data and c.get("product_id"):
+                # Reverse lookup by product_id (rare fallback).
+                for pn, pinfo in product_map.items():
+                    if pinfo.get("id") == c.get("product_id"):
+                        comp_pp_data = pp_by_product.get(pn)
+                        comp_name = pn
+                        break
+            comp_pp = (comp_pp_data or {}).get("value", 0) or 0
+            if comp_pp > 0:
+                weighted_sum += w * comp_pp
+                matched = True
+                cdate = (comp_pp_data or {}).get("date", "")
+                cupd = (comp_pp_data or {}).get("updated_at", "")
+                if cdate > latest_dep_date:
+                    latest_dep_date = cdate
+                if cupd > latest_dep_updated:
+                    latest_dep_updated = cupd
+            weighted_sum_prev += w * _pp_for_prev(comp_name)
+
+        if not matched:
+            continue
+
+        combo_pp = round(weighted_sum / total_weight, 2)
+        combo_pp_prev = round(weighted_sum_prev / total_weight, 2) if weighted_sum_prev > 0 else 0
+
+        # Only fill if the combo's own daily_cogs is empty/zero. If a
+        # future flow ever writes a real number for the combo, we honour it.
+        existing = pp_by_product.get(combo_name)
+        if not existing or (existing.get("value", 0) or 0) <= 0:
+            pp_by_product[combo_name] = {
+                "value": combo_pp,
+                "date": latest_dep_date or target_date_str,
+                "updated_at": latest_dep_updated,
+                "source": "combo_components",
+            }
+        if combo_name not in pp_prev_by_product and combo_pp_prev > 0:
+            pp_prev_by_product[combo_name] = combo_pp_prev
     
     # Get QC Selling Price from qc_grns
     # We need weighted average of rate_per_kg for the product on the date

@@ -661,6 +661,37 @@ async def derive_fresh_wastage_for_date(
             price = cogs.get("daily_cogs", 0) or 0
             if pname and price > 0:
                 daily_cogs_map[pname] = price
+
+    # ------ Combo Product BOM-based PP/kg injection ---------------------
+    # Combo/Bill-of-Materials products (is_combo=True with components[])
+    # never have direct procurement, so their `daily_cogs.daily_cogs` is 0.
+    # To keep P&L / COGS accurate we synthesize each combo's PP/kg from
+    # its components' PP/kg weighted by weight_gm:
+    #   pp_per_kg(combo) = Σ(weight_gm_i × pp_per_kg_i) / total_weight_gm
+    # This lets the regular non-combo code path (line ~1680) compute
+    # the correct item_cogs = supplied_kg × avg_purchase_price for combos
+    # whose name doesn't match the legacy "(gm Pack)-XX : (…)" pattern.
+    for _p in all_products or []:
+        if not _p.get("is_combo") or not _p.get("components"):
+            continue
+        _cname = _p.get("name")
+        if not _cname or daily_cogs_map.get(_cname, 0) > 0:
+            continue  # already populated by daily_cogs collection
+        _total_w = 0.0
+        _weighted = 0.0
+        _any_matched = False
+        for _c in _p["components"]:
+            _w = float(_c.get("weight_gm") or 0)
+            if _w <= 0:
+                continue
+            _total_w += _w
+            _comp_pp = daily_cogs_map.get(_c.get("product_name"), 0) or 0
+            if _comp_pp > 0:
+                _weighted += _w * _comp_pp
+                _any_matched = True
+        if _any_matched and _total_w > 0:
+            daily_cogs_map[_cname] = round(_weighted / _total_w, 4)
+    # --------------------------------------------------------------------
     
     # ===== 4. HISTORICAL PRICES for fallback =====
     if prefetched_data and "historical_prices" in prefetched_data:

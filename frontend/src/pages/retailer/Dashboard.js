@@ -5423,6 +5423,10 @@ export default function RetailerDashboard({
                               : isNew
                                 ? 'text-blue-600 bg-blue-50 border-blue-200'
                                 : 'text-gray-600 bg-gray-50 border-gray-200';
+                          // Exact-variant match => show pack ₹ old→new.
+                          // Cross-variant fallback (no old_mrp but old_variant_name) =>
+                          // show per-kg diff to keep the comparison honest.
+                          const hasExactPack = r.old_mrp > 0 && !r.old_variant_name;
                           return (
                             <div
                               key={r.id || `${r.product_id}_${r.variant_id}`}
@@ -5435,32 +5439,45 @@ export default function RetailerDashboard({
                                   {r.variant_name}
                                   {r.category ? ` · ${r.category}` : ''}
                                 </p>
-                                {r.new_mrp_per_kg && r.old_mrp_per_kg && !isNew ? (
-                                  <p className="text-[10px] text-gray-400 mt-0.5">
-                                    Per kg: ₹{r.old_mrp_per_kg} → ₹{r.new_mrp_per_kg}
-                                  </p>
-                                ) : r.new_mrp_per_kg ? (
-                                  <p className="text-[10px] text-gray-400 mt-0.5">
-                                    ₹{r.new_mrp_per_kg}/kg
+                                {!hasExactPack && r.old_variant_name ? (
+                                  <p className="text-[10px] text-gray-400 mt-0.5 italic">
+                                    Prev pack: {r.old_variant_name}
                                   </p>
                                 ) : null}
                               </div>
                               <div className="text-right shrink-0">
-                                <p className="text-sm font-bold flex items-center gap-1 justify-end">
-                                  <span>{arrow}</span>
-                                  <span>₹{r.new_mrp}</span>
-                                </p>
-                                {r.old_mrp && !isNew ? (
-                                  <p className="text-[11px] text-gray-500 line-through">
-                                    ₹{r.old_mrp}
+                                {hasExactPack ? (
+                                  <>
+                                    <p className="text-sm font-bold flex items-center gap-1 justify-end">
+                                      <span>{arrow}</span>
+                                      <span>₹{r.new_mrp}</span>
+                                    </p>
+                                    <p className="text-[11px] text-gray-500 line-through">
+                                      ₹{r.old_mrp}
+                                    </p>
+                                    {r.change_pct !== null && r.change_pct !== undefined ? (
+                                      <p className="text-[10px] font-medium">
+                                        {r.change_pct > 0 ? '+' : ''}
+                                        {r.change_pct}%
+                                      </p>
+                                    ) : null}
+                                  </>
+                                ) : r.new_mrp_per_kg && r.old_mrp_per_kg ? (
+                                  <>
+                                    <p className="text-sm font-bold flex items-center gap-1 justify-end">
+                                      <span>{arrow}</span>
+                                      <span>₹{r.new_mrp_per_kg}<span className="text-[10px] font-normal">/kg</span></span>
+                                    </p>
+                                    <p className="text-[11px] text-gray-500 line-through">
+                                      ₹{r.old_mrp_per_kg}/kg
+                                    </p>
+                                  </>
+                                ) : (
+                                  <p className="text-sm font-bold">
+                                    <span className="mr-1">{arrow}</span>
+                                    ₹{r.new_mrp}
                                   </p>
-                                ) : null}
-                                {r.change_pct !== null && r.change_pct !== undefined ? (
-                                  <p className="text-[10px] font-medium">
-                                    {r.change_pct > 0 ? '+' : ''}
-                                    {r.change_pct}%
-                                  </p>
-                                ) : null}
+                                )}
                               </div>
                             </div>
                           );

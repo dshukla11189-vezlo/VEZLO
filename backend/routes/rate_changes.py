@@ -77,30 +77,39 @@ async def _get_packaging_map(db) -> dict:
     return {(r.get("name") or "").strip().lower(): r.get("weight_gm") or 0 for r in rows}
 
 
+def _norm(s: str) -> str:
+    """Normalize a name for cross-collection lookup: trim + lowercase.
+    retailer_dispatches / daily_mrp / products don't always agree on
+    trailing whitespace and case, so we compare on this canonical form."""
+    return (s or "").strip().lower()
+
+
 async def _mrp_rows_for_date(db, target_date: str, packaging_map: dict) -> dict:
-    """Return {(product_id, variant_id): {mrp, mrp_per_kg, product_name,
-    variant_name, category, weight_gm}} for a single date, keeping the
-    LAST written entry per (product, variant)."""
+    """Return today's MRPs keyed by (normalized_product_name, normalized_variant_name).
+    We ALSO carry the stable product_id + variant_id from daily_mrp so
+    the publish flow can round-trip correctly."""
     rows = await db.daily_mrp.find(
         {"date": target_date, "mrp": {"$gt": 0}}, {"_id": 0}
     ).sort("updated_at", 1).to_list(5000)
     out = {}
     for r in rows:
+        pname = r.get("product_name") or ""
+        vname = r.get("variant_name") or ""
         pid = r.get("product_id") or ""
         vid = r.get("variant_id") or ""
-        if not pid:
+        if not pname or not pid:
             continue
         mrp = float(r.get("mrp") or 0)
         if mrp <= 0:
             continue
-        weight_gm = _weight_gm_from_variant(r.get("variant_name") or "", packaging_map)
+        weight_gm = _weight_gm_from_variant(vname, packaging_map)
         mrp_per_kg = round(mrp / (weight_gm / 1000), 2) if weight_gm > 0 else None
-        out[(pid, vid)] = {
+        out[(_norm(pname), _norm(vname))] = {
             "product_id": pid,
-            "product_name": r.get("product_name") or "",
+            "product_name": pname,
             "category": r.get("category") or "",
             "variant_id": vid,
-            "variant_name": r.get("variant_name") or "",
+            "variant_name": vname,
             "mrp": mrp,
             "mrp_per_kg": mrp_per_kg,
             "weight_gm": weight_gm,
@@ -110,17 +119,23 @@ async def _mrp_rows_for_date(db, target_date: str, packaging_map: dict) -> dict:
 
 async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
                                   lookback_days: int = 60) -> dict:
-    """Return the most recent MRP per (product, variant) STRICTLY before
-    `before_date`, walking up to `lookback_days` back. Merges two sources
-    so historical rates flow through even when daily_mrp has no prior row:
+    """Return the most recent MRP per (normalized_product_name,
+    normalized_variant_name) STRICTLY before `before_date`. Merges two
+    sources so historical rates flow through even when daily_mrp has no
+    prior row:
       1. `daily_mrp`  (admin-entered per date)
       2. `retailer_dispatches.items[].mrp` (actual per-dispatch rate)
-    The most recent date wins per (product_id, variant_id)."""
+    Keying on name (not product_id) is deliberate: retailer_dispatches
+    items store per-VARIANT product_id values while daily_mrp uses stable
+    product_ids, so product_id-based joins miss most matches (Cabbage,
+    Cauliflower, etc.). The most recent date wins per key."""
     try:
         anchor = datetime.strptime(before_date, "%Y-%m-%d")
     except Exception:
         return {}
     from_date = (anchor - timedelta(days=max(1, lookback_days))).strftime("%Y-%m-%d")
+
+    combined: dict = {}
 
     # --- (1) daily_mrp source ---------------------------------------------
     mrp_pipeline = [
@@ -130,7 +145,10 @@ async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
         }},
         {"$sort": {"date": -1, "updated_at": -1}},
         {"$group": {
-            "_id": {"product_id": "$product_id", "variant_id": {"$ifNull": ["$variant_id", ""]}},
+            "_id": {
+                "pname": {"$toLower": {"$trim": {"input": "$product_name"}}},
+                "vname": {"$toLower": {"$trim": {"input": {"$ifNull": ["$variant_name", ""]}}}},
+            },
             "mrp": {"$first": "$mrp"},
             "product_name": {"$first": "$product_name"},
             "variant_name": {"$first": "$variant_name"},
@@ -139,14 +157,11 @@ async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
         }},
     ]
     mrp_rows = await db.daily_mrp.aggregate(mrp_pipeline).to_list(5000)
-    combined = {}
     for r in mrp_rows:
-        key = (r["_id"]["product_id"], r["_id"]["variant_id"])
+        key = (r["_id"]["pname"], r["_id"]["vname"])
         combined[key] = {
-            "product_id": key[0],
-            "variant_id": key[1],
-            "variant_name": r.get("variant_name") or "",
             "product_name": r.get("product_name") or "",
+            "variant_name": r.get("variant_name") or "",
             "category": r.get("category") or "",
             "mrp": float(r.get("mrp") or 0),
             "source_date": r.get("source_date") or "",
@@ -154,36 +169,34 @@ async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
         }
 
     # --- (2) retailer_dispatches source -----------------------------------
-    # Group by (product_id, variant_id) and pick the MOST RECENT dispatch
-    # date with mrp > 0. We aggregate in Python rather than a heavy Mongo
-    # pipeline because items live in an array with mixed shapes and
-    # dispatch_date can be datetime or string. Exclude Wholesale (matches
-    # COGS Snapshot's retail SP calc).
+    # Group by normalized (product_name, variant_name) and pick the MOST
+    # RECENT dispatch date with mrp > 0. Exclude Wholesale (matches COGS
+    # Snapshot's retail SP calc).
     disp_rows = await db.retailer_dispatches.find(
         {"dispatch_date": {"$exists": True}, "retailer_name": {"$ne": "Wholesale"}},
         {"_id": 0, "dispatch_date": 1, "items": 1},
     ).to_list(20000)
-    latest_from_disp: dict = {}  # {(pid, vid): {mrp, source_date, product_name, variant_name}}
+    latest_from_disp: dict = {}
     for d in disp_rows:
         ddate = str(d.get("dispatch_date") or "")[:10]
         if not ddate or ddate >= before_date or ddate < from_date:
             continue
         for it in d.get("items") or []:
-            pid = it.get("product_id") or ""
-            vid = it.get("variant_id") or ""
-            if not pid:
+            pname = it.get("product_name") or ""
+            vname = it.get("variant_name") or it.get("packaging_name") or ""
+            if not pname:
                 continue
             mrp = float(it.get("mrp") or 0)
             if mrp <= 0:
                 continue
-            k = (pid, vid)
+            k = (_norm(pname), _norm(vname))
             prev = latest_from_disp.get(k)
             if not prev or ddate > prev["source_date"]:
                 latest_from_disp[k] = {
                     "mrp": mrp,
                     "source_date": ddate,
-                    "product_name": it.get("product_name") or "",
-                    "variant_name": it.get("variant_name") or it.get("packaging_name") or "",
+                    "product_name": pname,
+                    "variant_name": vname,
                     "category": it.get("category") or "",
                 }
     # Merge: retailer_dispatches wins ONLY if it's more recent than daily_mrp.
@@ -191,17 +204,15 @@ async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
         existing = combined.get(k)
         if not existing or row["source_date"] > existing.get("source_date", ""):
             combined[k] = {
-                "product_id": k[0],
-                "variant_id": k[1],
-                "variant_name": row["variant_name"],
                 "product_name": row["product_name"],
+                "variant_name": row["variant_name"],
                 "category": row.get("category") or (existing.get("category") if existing else ""),
                 "mrp": row["mrp"],
                 "source_date": row["source_date"],
                 "source": "retailer_dispatch",
             }
 
-    # Finalize: compute mrp_per_kg for each row using packaging_map / variant name.
+    # Finalize: compute mrp_per_kg using packaging_map / variant name.
     out = {}
     for k, r in combined.items():
         vname = r.get("variant_name") or ""
@@ -242,54 +253,82 @@ async def list_rate_changes(
     today = await _mrp_rows_for_date(db, date, packaging_map)
     prev = await _find_last_mrp_before(db, date, packaging_map, lookback_days=60)
 
-    # Build published set for this date
-    pub_rows = await db.rate_change_publications.find(
-        {"date": date}, {"_id": 0, "product_id": 1, "variant_id": 1}
-    ).to_list(2000)
-    published_keys = {(p["product_id"], p.get("variant_id") or "") for p in pub_rows}
+    # Product-name-only fallback index: pick the MOST RECENT prior entry
+    # per product regardless of variant. Used when today's variant name
+    # doesn't match any prior variant (e.g., admin uses "Pieces of 500+ gm"
+    # while dispatches record "500+ gm", "600+ gm"). Prefer per-kg-based
+    # candidates so the comparison stays comparable across pack sizes.
+    prev_by_product: dict = {}
+    for (pn, _vn), row in prev.items():
+        cand = prev_by_product.get(pn)
+        # Prefer newest source_date; break ties by having a per-kg value.
+        if not cand:
+            prev_by_product[pn] = row
+        else:
+            if row.get("source_date", "") > cand.get("source_date", ""):
+                prev_by_product[pn] = row
+            elif row.get("source_date", "") == cand.get("source_date", "") \
+                    and row.get("mrp_per_kg") and not cand.get("mrp_per_kg"):
+                prev_by_product[pn] = row
 
-    # Group by product_id.
+    # Build published set for this date (product_id-based).
+    pub_rows = await db.rate_change_publications.find(
+        {"date": date}, {"_id": 0, "product_id": 1}
+    ).to_list(2000)
+    published_pids = {p["product_id"] for p in pub_rows}
+
+    # Group by product_id (from today's daily_mrp).
     by_product: dict = {}
-    for key, curr in today.items():
-        pid, vid = key
-        prev_row = prev.get(key)
+    for (pn_key, vn_key), curr in today.items():
+        pid = curr["product_id"]
+        vid = curr["variant_id"]
+        prev_row = prev.get((pn_key, vn_key))
+        if not prev_row:
+            # Fall back to any prior variant of the same product. Per-kg
+            # comparison stays meaningful across pack sizes.
+            prev_row = prev_by_product.get(pn_key)
         old_mrp = prev_row["mrp"] if prev_row else 0
         old_mrp_per_kg = prev_row["mrp_per_kg"] if prev_row else None
         old_source_date = prev_row["source_date"] if prev_row else ""
+        old_variant_name = prev_row["variant_name"] if prev_row else ""
         new_mrp = curr["mrp"]
         new_mrp_per_kg = curr["mrp_per_kg"]
 
-        if old_mrp > 0:
-            delta = round(new_mrp - old_mrp, 2)
-            change_pct = round((delta / old_mrp) * 100, 2) if old_mrp else 0
-            direction = "up" if delta > 0 else ("down" if delta < 0 else "same")
-        else:
-            delta = None
-            change_pct = None
-            direction = "new"
-
+        # Per-kg direction is what we display (variant-agnostic).
         if old_mrp_per_kg and new_mrp_per_kg:
             delta_per_kg = round(new_mrp_per_kg - old_mrp_per_kg, 2)
             change_pct_per_kg = round((delta_per_kg / old_mrp_per_kg) * 100, 2) if old_mrp_per_kg else 0
+            direction = "up" if delta_per_kg > 0 else ("down" if delta_per_kg < 0 else "same")
         else:
             delta_per_kg = None
             change_pct_per_kg = None
+            direction = "new"
+
+        # Per-pack delta only when variant matches exactly.
+        exact_match = old_mrp > 0 and _norm(old_variant_name) == vn_key
+        if exact_match:
+            delta = round(new_mrp - old_mrp, 2)
+            change_pct = round((delta / old_mrp) * 100, 2) if old_mrp else 0
+        else:
+            delta = None
+            change_pct = None
 
         variant_row = {
             "variant_id": vid,
             "variant_name": curr["variant_name"],
             "weight_gm": curr["weight_gm"],
-            "old_mrp": old_mrp,
+            "old_mrp": old_mrp if exact_match else 0,
             "new_mrp": new_mrp,
             "old_mrp_per_kg": old_mrp_per_kg,
             "new_mrp_per_kg": new_mrp_per_kg,
             "old_source_date": old_source_date,
+            "old_variant_name": old_variant_name if not exact_match else "",
             "delta": delta,
             "change_pct": change_pct,
             "delta_per_kg": delta_per_kg,
             "change_pct_per_kg": change_pct_per_kg,
             "direction": direction,
-            "published": (pid, vid) in published_keys,
+            "published": pid in published_pids,
         }
         slot = by_product.setdefault(pid, {
             "product_id": pid,
@@ -301,30 +340,22 @@ async def list_rate_changes(
 
     # Compact each product into a single row: pick the most impactful
     # variant as the "primary" (largest abs per-kg change; new variants
-    # come after up/down since they lack a delta). Roll up direction:
-    # if any variant changed, product.direction reflects the primary.
+    # come after up/down since they lack a delta).
     changes = []
     for pid, slot in by_product.items():
         variants = slot["variants"]
-        # Sort variants: bigger abs per-kg first; those with a value ahead
-        # of "new/none".
         def _sortkey(v):
             has = v.get("delta_per_kg") is not None
             return (0 if has else 1, -abs(v.get("delta_per_kg") or 0), v.get("variant_name") or "")
         variants.sort(key=_sortkey)
         primary = variants[0]
 
-        # Skip products where every variant is "same" (unless include_unchanged)
         changed_variants = [v for v in variants if v["direction"] != "same"]
         if not include_unchanged and not changed_variants:
             continue
 
-        # Product-level direction: prefer changed variant direction; if all
-        # variants are "new", direction is new.
         primary_for_dir = changed_variants[0] if changed_variants else primary
         product_direction = primary_for_dir["direction"]
-
-        # Product-level "published" = ANY variant already published
         any_published = any(v["published"] for v in variants)
 
         changes.append({
@@ -342,11 +373,11 @@ async def list_rate_changes(
             "primary_change_pct": primary_for_dir.get("change_pct"),
             "primary_delta_per_kg": primary_for_dir.get("delta_per_kg"),
             "primary_change_pct_per_kg": primary_for_dir.get("change_pct_per_kg"),
+            "primary_old_variant_name": primary_for_dir.get("old_variant_name") or "",
             "published": any_published,
             "variants": variants,
         })
 
-    # Sort: biggest absolute per-kg move first, then by product name
     changes.sort(
         key=lambda r: (
             -abs(r.get("primary_delta_per_kg") or r.get("primary_delta") or 0),
@@ -372,30 +403,37 @@ class RateChangePublish(BaseModel):
 
 
 def _pick_primary_variant(today_rows: dict, prev_rows: dict, product_id: str) -> tuple:
-    """Given the two per-(pid, vid) MRP maps, pick the variant that
-    represents the biggest MRP move for the product. Falls back to the
-    variant that exists today if only one is available. Returns
-    (variant_id, curr_row, prev_row) or (None, None, None)."""
+    """Given today's per-(pname, vname) MRP map, pick the variant for this
+    product that represents the biggest MRP move. Uses per-kg delta so the
+    signal stays comparable across pack sizes. Returns (curr_row, prev_row)
+    or (None, None)."""
     candidates = [
-        (vid, curr) for (pid, vid), curr in today_rows.items() if pid == product_id
+        (key, curr) for key, curr in today_rows.items()
+        if curr.get("product_id") == product_id
     ]
     if not candidates:
-        return None, None, None
+        return None, None
+    # Precompute a product-name-only fallback for prev
+    prev_by_pn = {}
+    for (pn, _), row in prev_rows.items():
+        cand = prev_by_pn.get(pn)
+        if not cand or row.get("source_date", "") > cand.get("source_date", ""):
+            prev_by_pn[pn] = row
+
     scored = []
-    for vid, curr in candidates:
-        prev_row = prev_rows.get((product_id, vid))
-        old_mrp = prev_row["mrp"] if prev_row else 0
-        delta_kg = None
+    for key, curr in candidates:
+        prev_row = prev_rows.get(key) or prev_by_pn.get(key[0])
         if prev_row and prev_row.get("mrp_per_kg") and curr.get("mrp_per_kg"):
             delta_kg = curr["mrp_per_kg"] - prev_row["mrp_per_kg"]
-        elif old_mrp > 0:
-            delta_kg = curr["mrp"] - old_mrp
-        # Sort key: variants with a real delta ahead of "new"; larger abs first.
+        elif prev_row and prev_row.get("mrp") and curr.get("mrp"):
+            delta_kg = curr["mrp"] - prev_row["mrp"]
+        else:
+            delta_kg = None
         has = delta_kg is not None
-        scored.append(((0 if has else 1, -abs(delta_kg or 0)), vid, curr, prev_row))
+        scored.append(((0 if has else 1, -abs(delta_kg or 0)), curr, prev_row))
     scored.sort(key=lambda x: x[0])
-    _, vid, curr, prev_row = scored[0]
-    return vid, curr, prev_row
+    _, curr, prev_row = scored[0]
+    return curr, prev_row
 
 
 @router.post("/dpr/rate-changes/publish")
@@ -424,37 +462,57 @@ async def publish_rate_changes(
         # If the caller didn't pin a variant, pick the product's most
         # impactful variant on this date (matches admin table primary).
         vid = it.variant_id or ""
+        curr = None
+        prev_row = None
         if vid:
-            curr = today.get((it.product_id, vid))
-            prev_row = prev.get((it.product_id, vid))
-        else:
-            vid, curr, prev_row = _pick_primary_variant(today, prev, it.product_id)
+            # Find today row matching (product_id, variant_id)
+            for key, row in today.items():
+                if row.get("product_id") == it.product_id and row.get("variant_id") == vid:
+                    curr = row
+                    # Also lookup prev via name key
+                    prev_row = prev.get(key)
+                    if not prev_row:
+                        # Fall back to any prior variant of the same product
+                        for (pn, _), pr in prev.items():
+                            if pn == key[0]:
+                                if not prev_row or pr.get("source_date", "") > prev_row.get("source_date", ""):
+                                    prev_row = pr
+                    break
+        if not curr:
+            curr, prev_row = _pick_primary_variant(today, prev, it.product_id)
         if not curr:
             continue  # nothing to publish
+        vid = curr.get("variant_id") or ""
         old_mrp = prev_row["mrp"] if prev_row else 0
         new_mrp = curr["mrp"]
         old_pk = prev_row["mrp_per_kg"] if prev_row else None
         new_pk = curr["mrp_per_kg"]
-        if old_mrp > 0:
+        # Per-pack delta only when variant names match. Per-kg delta always.
+        exact_match = prev_row and _norm(prev_row.get("variant_name") or "") == _norm(curr.get("variant_name") or "")
+        if exact_match and old_mrp > 0:
             delta = round(new_mrp - old_mrp, 2)
             change_pct = round((delta / old_mrp) * 100, 2)
-            direction = "up" if delta > 0 else ("down" if delta < 0 else "same")
         else:
             delta = None
             change_pct = None
+        if old_pk and new_pk:
+            delta_pk = round(new_pk - old_pk, 2)
+            direction = "up" if delta_pk > 0 else ("down" if delta_pk < 0 else "same")
+        else:
             direction = "new"
         doc = {
             "date": payload.date,
             "product_id": it.product_id,
-            "variant_id": vid or "",
+            "variant_id": vid,
             "product_name": curr["product_name"],
             "category": curr["category"],
             "variant_name": curr["variant_name"],
             "weight_gm": curr["weight_gm"],
-            "old_mrp": old_mrp,
+            "old_mrp": old_mrp if exact_match else 0,
             "new_mrp": new_mrp,
             "old_mrp_per_kg": old_pk,
             "new_mrp_per_kg": new_pk,
+            "old_variant_name": (prev_row.get("variant_name") if prev_row and not exact_match else ""),
             "delta": delta,
             "change_pct": change_pct,
             "direction": direction,

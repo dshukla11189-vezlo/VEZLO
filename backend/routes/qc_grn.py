@@ -1746,25 +1746,115 @@ async def list_ninja_recon(
     to_date: str = None,
     current_user: dict = Depends(get_current_user)
 ):
-    """List per-date recon records + totals for a date range. Date filter
-    matches on grn_date (dispatch date)."""
+    """List per-date recon records + totals for a date range. Merges two
+    sources so historical (pre-recon-collection) Ninjacart payments still
+    appear in the Difference-of-Payments summary:
+
+      1. `qc_ninja_payment_recon`: canonical rows saved on CSV apply
+         (has processing_charge, the real diff).
+      2. `qc_grns` (Ninjacart only): fallback per-date aggregation for
+         any date not present in (1). Processing charge defaults to 0
+         because it wasn't captured historically.
+    """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
-    query: dict = {}
+
+    def _in_range(d: str) -> bool:
+        if not d:
+            return False
+        d10 = str(d)[:10]
+        if from_date and d10 < from_date:
+            return False
+        if to_date and d10 > to_date:
+            return False
+        return True
+
+    # --- (2) Aggregate from qc_grns Ninjacart items in the range ------------
+    grn_query: dict = {
+        "customer_name": {"$regex": "ninja", "$options": "i"},
+        "source": {"$ne": "manual_entry"},
+    }
+    grns = await db.qc_grns.find(grn_query, {"_id": 0, "items": 1}).to_list(5000)
+    by_date: dict = {}
+    for g in grns:
+        for it in g.get("items", []) or []:
+            d = str(it.get("dispatch_date") or "")[:10]
+            if not d or not _in_range(d):
+                continue
+            slot = by_date.setdefault(d, {
+                "grn_total": 0.0,
+                "amount_received": None,   # from marker item, if present
+                "grn_date_total": None,    # from marker item, if present
+                "payment_difference": None,
+                "payment_date": "",
+                "utrs": "",
+                "any_paid": False,
+                "sum_amount_received_items": 0.0,
+                "paid_item_grn_total": 0.0,
+            })
+            amt = float(it.get("amount") or 0)
+            slot["grn_total"] += amt
+            if it.get("payment_received"):
+                slot["any_paid"] = True
+                slot["paid_item_grn_total"] += amt
+            # Marker item (the first item of a paid date) carries totals.
+            if it.get("amount_received") is not None:
+                slot["amount_received"] = float(it.get("amount_received") or 0)
+                slot["payment_date"] = str(it.get("payment_date") or "")[:10]
+                slot["payment_difference"] = it.get("payment_difference")
+                slot["grn_date_total"] = it.get("grn_date_total")
+                if it.get("payment_reference"):
+                    slot["utrs"] = str(it.get("payment_reference"))
+
+    derived_rows = []
+    for d, s in by_date.items():
+        if not s["any_paid"]:
+            continue  # only show dates where at least one item was paid
+        csv_amount = s["amount_received"] if s["amount_received"] is not None else s["sum_amount_received_items"]
+        # Fallback: if no amount_received captured but items are paid,
+        # skip (we can't know how much bank credited).
+        if not csv_amount:
+            continue
+        grn_total = s["grn_date_total"] if s["grn_date_total"] is not None else s["grn_total"]
+        processing_charge = 0.0  # historical rows didn't capture this
+        diff = round((csv_amount - processing_charge) - float(grn_total), 2)
+        derived_rows.append({
+            "grn_date": d,
+            "payment_date": s["payment_date"] or "",
+            "csv_amount": round(float(csv_amount), 2),
+            "processing_charge": processing_charge,
+            "grn_total": round(float(grn_total), 2),
+            "diff": diff,
+            "utrs": s["utrs"] or "",
+            "row_count": 0,
+            "source": "grn_items",
+        })
+
+    # --- (1) Canonical recon rows override derived ---------------------------
+    recon_query: dict = {}
     if from_date or to_date:
         rng: dict = {}
         if from_date:
             rng["$gte"] = from_date
         if to_date:
             rng["$lte"] = to_date
-        query["grn_date"] = rng
-    rows = await db.qc_ninja_payment_recon.find(query, {"_id": 0}).sort("grn_date", -1).to_list(2000)
-    total_short = 0.0    # abs sum of negatives (Ninjacart paid less)
-    total_excess = 0.0   # sum of positives (Ninjacart paid more)
+        recon_query["grn_date"] = rng
+    canonical = await db.qc_ninja_payment_recon.find(recon_query, {"_id": 0}).to_list(2000)
+    canonical_dates = {r["grn_date"] for r in canonical}
+
+    merged = [r for r in derived_rows if r["grn_date"] not in canonical_dates]
+    for r in canonical:
+        merged.append({**r, "source": r.get("source", "csv_upload")})
+
+    # Sort by grn_date desc for display.
+    merged.sort(key=lambda r: r.get("grn_date", ""), reverse=True)
+
+    total_short = 0.0
+    total_excess = 0.0
     total_csv = 0.0
     total_pc = 0.0
     total_grn = 0.0
-    for r in rows:
+    for r in merged:
         d = float(r.get("diff") or 0)
         if d < 0:
             total_short += -d
@@ -1774,9 +1864,9 @@ async def list_ninja_recon(
         total_pc += float(r.get("processing_charge") or 0)
         total_grn += float(r.get("grn_total") or 0)
     return {
-        "rows": rows,
+        "rows": merged,
         "totals": {
-            "count": len(rows),
+            "count": len(merged),
             "csv_amount": round(total_csv, 2),
             "processing_charge": round(total_pc, 2),
             "grn_total": round(total_grn, 2),

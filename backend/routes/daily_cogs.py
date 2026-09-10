@@ -564,16 +564,55 @@ async def get_daily_cogs_map(db: AsyncIOMotorDatabase, from_date: str, to_date: 
     """
     Get a map of daily COGS for all products in the date range.
     Returns: {(product_name, date): daily_cogs_rate}
+
+    Combo / BOM products (is_combo=True with components[]) have no direct
+    procurement so their `daily_cogs` is 0. To keep downstream P&L accurate
+    we synthesize their per-kg cost per date from components' daily_cogs:
+       pp_per_kg(combo) = Σ(weight_gm_i × pp_per_kg_i) / total_weight_gm
+    Values are ONLY injected when the combo has no direct daily_cogs > 0
+    already (a future direct write always wins).
     """
     records = await db.daily_cogs.find({
         "date": {"$gte": from_date, "$lte": to_date}
     }, {"_id": 0, "product_name": 1, "date": 1, "daily_cogs": 1}).to_list(None)
-    
+
     cogs_map = {}
     for rec in records:
         key = (rec["product_name"], rec["date"])
         cogs_map[key] = rec["daily_cogs"]
-    
+
+    # ---- Combo BOM injection (only for dates present in the map) ----------
+    combo_products = await db.products.find(
+        {"is_combo": True, "components": {"$ne": []}},
+        {"_id": 0, "name": 1, "components": 1},
+    ).to_list(500)
+    if combo_products:
+        dates_in_range = set(d for (_, d) in cogs_map.keys())
+        for cp in combo_products:
+            cname = cp.get("name")
+            comps = cp.get("components") or []
+            if not cname or not comps:
+                continue
+            total_w = sum(float(c.get("weight_gm") or 0) for c in comps)
+            if total_w <= 0:
+                continue
+            for d in dates_in_range:
+                existing = cogs_map.get((cname, d), 0) or 0
+                if existing > 0:
+                    continue
+                weighted = 0.0
+                any_matched = False
+                for c in comps:
+                    w = float(c.get("weight_gm") or 0)
+                    if w <= 0:
+                        continue
+                    pp = cogs_map.get((c.get("product_name"), d), 0) or 0
+                    if pp > 0:
+                        weighted += w * pp
+                        any_matched = True
+                if any_matched:
+                    cogs_map[(cname, d)] = round(weighted / total_w, 4)
+
     return cogs_map
 
 

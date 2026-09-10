@@ -223,9 +223,12 @@ async def list_rate_changes(
     include_unchanged: bool = False,
     current_user: dict = Depends(get_current_user),
 ):
-    """List product/variant rate changes for `date` vs the last date on
-    which each variant had a recorded MRP. Set include_unchanged=true to
-    also include products with the same rate as before."""
+    """List product-level rate changes for `date` vs the last date on
+    which each variant had a recorded MRP. Rows are aggregated PER
+    PRODUCT (one row per product), and each row carries a `variants`
+    array with per-variant deltas so the UI can show pack-level pricing.
+    Set include_unchanged=true to also include products whose primary
+    variant kept the same rate."""
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     try:
@@ -245,7 +248,8 @@ async def list_rate_changes(
     ).to_list(2000)
     published_keys = {(p["product_id"], p.get("variant_id") or "") for p in pub_rows}
 
-    changes = []
+    # Group by product_id.
+    by_product: dict = {}
     for key, curr in today.items():
         pid, vid = key
         prev_row = prev.get(key)
@@ -264,10 +268,6 @@ async def list_rate_changes(
             change_pct = None
             direction = "new"
 
-        if not include_unchanged and direction == "same":
-            continue
-
-        # Per-kg delta for clearer signal
         if old_mrp_per_kg and new_mrp_per_kg:
             delta_per_kg = round(new_mrp_per_kg - old_mrp_per_kg, 2)
             change_pct_per_kg = round((delta_per_kg / old_mrp_per_kg) * 100, 2) if old_mrp_per_kg else 0
@@ -275,10 +275,7 @@ async def list_rate_changes(
             delta_per_kg = None
             change_pct_per_kg = None
 
-        changes.append({
-            "product_id": pid,
-            "product_name": curr["product_name"],
-            "category": curr["category"],
+        variant_row = {
             "variant_id": vid,
             "variant_name": curr["variant_name"],
             "weight_gm": curr["weight_gm"],
@@ -293,12 +290,66 @@ async def list_rate_changes(
             "change_pct_per_kg": change_pct_per_kg,
             "direction": direction,
             "published": (pid, vid) in published_keys,
+        }
+        slot = by_product.setdefault(pid, {
+            "product_id": pid,
+            "product_name": curr["product_name"],
+            "category": curr["category"],
+            "variants": [],
+        })
+        slot["variants"].append(variant_row)
+
+    # Compact each product into a single row: pick the most impactful
+    # variant as the "primary" (largest abs per-kg change; new variants
+    # come after up/down since they lack a delta). Roll up direction:
+    # if any variant changed, product.direction reflects the primary.
+    changes = []
+    for pid, slot in by_product.items():
+        variants = slot["variants"]
+        # Sort variants: bigger abs per-kg first; those with a value ahead
+        # of "new/none".
+        def _sortkey(v):
+            has = v.get("delta_per_kg") is not None
+            return (0 if has else 1, -abs(v.get("delta_per_kg") or 0), v.get("variant_name") or "")
+        variants.sort(key=_sortkey)
+        primary = variants[0]
+
+        # Skip products where every variant is "same" (unless include_unchanged)
+        changed_variants = [v for v in variants if v["direction"] != "same"]
+        if not include_unchanged and not changed_variants:
+            continue
+
+        # Product-level direction: prefer changed variant direction; if all
+        # variants are "new", direction is new.
+        primary_for_dir = changed_variants[0] if changed_variants else primary
+        product_direction = primary_for_dir["direction"]
+
+        # Product-level "published" = ANY variant already published
+        any_published = any(v["published"] for v in variants)
+
+        changes.append({
+            "product_id": pid,
+            "product_name": slot["product_name"],
+            "category": slot["category"],
+            "direction": product_direction,
+            "primary_variant_id": primary_for_dir.get("variant_id"),
+            "primary_variant_name": primary_for_dir.get("variant_name"),
+            "primary_old_mrp": primary_for_dir.get("old_mrp"),
+            "primary_new_mrp": primary_for_dir.get("new_mrp"),
+            "primary_old_mrp_per_kg": primary_for_dir.get("old_mrp_per_kg"),
+            "primary_new_mrp_per_kg": primary_for_dir.get("new_mrp_per_kg"),
+            "primary_delta": primary_for_dir.get("delta"),
+            "primary_change_pct": primary_for_dir.get("change_pct"),
+            "primary_delta_per_kg": primary_for_dir.get("delta_per_kg"),
+            "primary_change_pct_per_kg": primary_for_dir.get("change_pct_per_kg"),
+            "published": any_published,
+            "variants": variants,
         })
 
     # Sort: biggest absolute per-kg move first, then by product name
     changes.sort(
         key=lambda r: (
-            -abs(r.get("delta_per_kg") or r.get("delta") or 0),
+            -abs(r.get("primary_delta_per_kg") or r.get("primary_delta") or 0),
             r.get("product_name") or "",
         )
     )
@@ -308,12 +359,43 @@ async def list_rate_changes(
 # ---------- Admin: publish / unpublish ----------
 class RateChangeItem(BaseModel):
     product_id: str
+    # Optional. If omitted, the server picks the product's most-impactful
+    # variant on the given date (the same "primary variant" surfaced in
+    # the admin list). Keeps the frontend simple — admin ticks a product,
+    # server figures out which variant's MRP to snapshot.
     variant_id: Optional[str] = ""
 
 
 class RateChangePublish(BaseModel):
     date: str
     items: List[RateChangeItem]
+
+
+def _pick_primary_variant(today_rows: dict, prev_rows: dict, product_id: str) -> tuple:
+    """Given the two per-(pid, vid) MRP maps, pick the variant that
+    represents the biggest MRP move for the product. Falls back to the
+    variant that exists today if only one is available. Returns
+    (variant_id, curr_row, prev_row) or (None, None, None)."""
+    candidates = [
+        (vid, curr) for (pid, vid), curr in today_rows.items() if pid == product_id
+    ]
+    if not candidates:
+        return None, None, None
+    scored = []
+    for vid, curr in candidates:
+        prev_row = prev_rows.get((product_id, vid))
+        old_mrp = prev_row["mrp"] if prev_row else 0
+        delta_kg = None
+        if prev_row and prev_row.get("mrp_per_kg") and curr.get("mrp_per_kg"):
+            delta_kg = curr["mrp_per_kg"] - prev_row["mrp_per_kg"]
+        elif old_mrp > 0:
+            delta_kg = curr["mrp"] - old_mrp
+        # Sort key: variants with a real delta ahead of "new"; larger abs first.
+        has = delta_kg is not None
+        scored.append(((0 if has else 1, -abs(delta_kg or 0)), vid, curr, prev_row))
+    scored.sort(key=lambda x: x[0])
+    _, vid, curr, prev_row = scored[0]
+    return vid, curr, prev_row
 
 
 @router.post("/dpr/rate-changes/publish")
@@ -339,11 +421,16 @@ async def publish_rate_changes(
     now_iso = datetime.now(timezone.utc).isoformat()
     published = 0
     for it in payload.items:
-        key = (it.product_id, it.variant_id or "")
-        curr = today.get(key)
+        # If the caller didn't pin a variant, pick the product's most
+        # impactful variant on this date (matches admin table primary).
+        vid = it.variant_id or ""
+        if vid:
+            curr = today.get((it.product_id, vid))
+            prev_row = prev.get((it.product_id, vid))
+        else:
+            vid, curr, prev_row = _pick_primary_variant(today, prev, it.product_id)
         if not curr:
-            continue  # ignore silently — nothing to publish
-        prev_row = prev.get(key)
+            continue  # nothing to publish
         old_mrp = prev_row["mrp"] if prev_row else 0
         new_mrp = curr["mrp"]
         old_pk = prev_row["mrp_per_kg"] if prev_row else None
@@ -359,7 +446,7 @@ async def publish_rate_changes(
         doc = {
             "date": payload.date,
             "product_id": it.product_id,
-            "variant_id": it.variant_id or "",
+            "variant_id": vid or "",
             "product_name": curr["product_name"],
             "category": curr["category"],
             "variant_name": curr["variant_name"],
@@ -375,8 +462,10 @@ async def publish_rate_changes(
             "published_by_name": current_user.get("name") or current_user.get("email") or "",
             "published_at": now_iso,
         }
+        # ONE publication per (date, product) — even if variants change we
+        # always overwrite so the retailer sees the latest primary variant.
         await db.rate_change_publications.update_one(
-            {"date": payload.date, "product_id": it.product_id, "variant_id": it.variant_id or ""},
+            {"date": payload.date, "product_id": it.product_id},
             {"$set": doc, "$setOnInsert": {"id": str(uuid.uuid4())}},
             upsert=True,
         )
@@ -394,10 +483,11 @@ async def unpublish_rate_changes(
     from server import db
     removed = 0
     for it in payload.items:
+        # Product-level unpublish — remove any publication row for this
+        # (date, product) regardless of which variant was snapshotted.
         res = await db.rate_change_publications.delete_one({
             "date": payload.date,
             "product_id": it.product_id,
-            "variant_id": it.variant_id or "",
         })
         removed += res.deleted_count
     return {"removed": removed}

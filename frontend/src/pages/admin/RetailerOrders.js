@@ -5152,10 +5152,11 @@ export default function RetailerOrders() {
       const res = await api.get(`/api/dpr/rate-changes?date=${targetDate}`);
       const rows = res.data?.changes || [];
       setRateChanges(rows);
-      // Pre-select the ones already published so admin can uncheck to unpublish
+      // Pre-select the ones already published so admin can uncheck to unpublish.
+      // Product-level: one publication per product (the primary variant).
       const preselected = {};
       rows.forEach(r => {
-        if (r.published) preselected[`${r.product_id}_${r.variant_id || ''}`] = true;
+        if (r.published) preselected[r.product_id] = true;
       });
       setSelectedRateChanges(preselected);
     } catch (err) {
@@ -5167,11 +5168,12 @@ export default function RetailerOrders() {
     }
   }, []);
 
-  // Publish (or unpublish) selected rate changes to the retailer portal
+  // Publish (or unpublish) selected rate changes to the retailer portal.
+  // Product-level: server auto-picks each product's most-impactful variant.
   const publishRateChanges = useCallback(async () => {
     if (!dailyReqDate) return;
     const currentPublished = new Set(
-      rateChanges.filter(r => r.published).map(r => `${r.product_id}_${r.variant_id || ''}`)
+      rateChanges.filter(r => r.published).map(r => r.product_id)
     );
     const nowSelected = new Set(
       Object.keys(selectedRateChanges).filter(k => selectedRateChanges[k])
@@ -5179,11 +5181,10 @@ export default function RetailerOrders() {
     const toPublish = [];
     const toUnpublish = [];
     rateChanges.forEach(r => {
-      const key = `${r.product_id}_${r.variant_id || ''}`;
-      const before = currentPublished.has(key);
-      const after = nowSelected.has(key);
-      if (after && !before) toPublish.push({ product_id: r.product_id, variant_id: r.variant_id || '' });
-      if (!after && before) toUnpublish.push({ product_id: r.product_id, variant_id: r.variant_id || '' });
+      const before = currentPublished.has(r.product_id);
+      const after = nowSelected.has(r.product_id);
+      if (after && !before) toPublish.push({ product_id: r.product_id });
+      if (!after && before) toUnpublish.push({ product_id: r.product_id });
     });
     if (toPublish.length === 0 && toUnpublish.length === 0) {
       toast('No changes to save');
@@ -12157,9 +12158,9 @@ export default function RetailerOrders() {
                       if (rateChangesDirection !== 'all' && r.direction !== rateChangesDirection) return false;
                       if (!q) return true;
                       return (r.product_name || '').toLowerCase().includes(q)
-                        || (r.variant_name || '').toLowerCase().includes(q);
+                        || (r.primary_variant_name || '').toLowerCase().includes(q);
                     });
-                    const allKeys = filtered.map(r => `${r.product_id}_${r.variant_id || ''}`);
+                    const allKeys = filtered.map(r => r.product_id);
                     const allChecked = allKeys.length > 0 && allKeys.every(k => selectedRateChanges[k]);
                     return (
                       <div className="border rounded-lg overflow-hidden">
@@ -12180,9 +12181,9 @@ export default function RetailerOrders() {
                                   />
                                 </th>
                                 <th className="px-3 py-2">Product</th>
-                                <th className="px-3 py-2">Variant</th>
-                                <th className="px-3 py-2 text-right">Old ₹</th>
-                                <th className="px-3 py-2 text-right">New ₹</th>
+                                <th className="px-3 py-2">Variant (Primary)</th>
+                                <th className="px-3 py-2 text-right">Old ₹ Pack</th>
+                                <th className="px-3 py-2 text-right">New ₹ Pack</th>
                                 <th className="px-3 py-2 text-right">Old ₹/kg</th>
                                 <th className="px-3 py-2 text-right">New ₹/kg</th>
                                 <th className="px-3 py-2 text-right">Δ ₹/kg</th>
@@ -12192,7 +12193,7 @@ export default function RetailerOrders() {
                             </thead>
                             <tbody className="divide-y">
                               {filtered.map((r) => {
-                                const key = `${r.product_id}_${r.variant_id || ''}`;
+                                const key = r.product_id;
                                 const checked = !!selectedRateChanges[key];
                                 const isUp = r.direction === 'up';
                                 const isDown = r.direction === 'down';
@@ -12206,6 +12207,12 @@ export default function RetailerOrders() {
                                     : isNew
                                       ? 'bg-blue-50 text-blue-700 border-blue-200'
                                       : 'bg-gray-50 text-gray-600 border-gray-200';
+                                const variantExtra = r.variants && r.variants.length > 1
+                                  ? ` · +${r.variants.length - 1} more`
+                                  : '';
+                                const variantTooltip = (r.variants || [])
+                                  .map(v => `${v.variant_name}: ₹${v.old_mrp || '—'} → ₹${v.new_mrp}`)
+                                  .join('\n');
                                 return (
                                   <tr key={key} className={checked ? 'bg-emerald-50/40' : ''} data-testid={`rate-change-row-${r.product_id}`}>
                                     <td className="px-3 py-2">
@@ -12220,16 +12227,19 @@ export default function RetailerOrders() {
                                       {r.product_name}
                                       {r.category ? <span className="ml-1 text-[10px] text-gray-500">· {r.category}</span> : null}
                                     </td>
-                                    <td className="px-3 py-2 text-gray-600">{r.variant_name || '—'}</td>
-                                    <td className="px-3 py-2 text-right text-gray-500">{r.old_mrp > 0 ? `₹${r.old_mrp}` : '—'}</td>
-                                    <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.new_mrp}</td>
-                                    <td className="px-3 py-2 text-right text-gray-500">{r.old_mrp_per_kg ? `₹${r.old_mrp_per_kg}` : '—'}</td>
-                                    <td className="px-3 py-2 text-right font-semibold">{r.new_mrp_per_kg ? `₹${r.new_mrp_per_kg}` : '—'}</td>
+                                    <td className="px-3 py-2 text-gray-600" title={variantTooltip}>
+                                      {r.primary_variant_name || '—'}
+                                      {variantExtra && <span className="ml-1 text-[10px] text-gray-400">{variantExtra}</span>}
+                                    </td>
+                                    <td className="px-3 py-2 text-right text-gray-500">{r.primary_old_mrp > 0 ? `₹${r.primary_old_mrp}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right font-semibold text-gray-900">₹{r.primary_new_mrp}</td>
+                                    <td className="px-3 py-2 text-right text-gray-500">{r.primary_old_mrp_per_kg ? `₹${r.primary_old_mrp_per_kg}` : '—'}</td>
+                                    <td className="px-3 py-2 text-right font-semibold">{r.primary_new_mrp_per_kg ? `₹${r.primary_new_mrp_per_kg}` : '—'}</td>
                                     <td className={`px-3 py-2 text-right font-semibold ${arrowColor}`}>
-                                      {r.delta_per_kg !== null && r.delta_per_kg !== undefined ? `${arrow} ₹${Math.abs(r.delta_per_kg)}` : (isNew ? '★ new' : '—')}
+                                      {r.primary_delta_per_kg !== null && r.primary_delta_per_kg !== undefined ? `${arrow} ₹${Math.abs(r.primary_delta_per_kg)}` : (isNew ? '★ new' : '—')}
                                     </td>
                                     <td className={`px-3 py-2 text-right ${arrowColor}`}>
-                                      {r.change_pct_per_kg !== null && r.change_pct_per_kg !== undefined ? `${r.change_pct_per_kg > 0 ? '+' : ''}${r.change_pct_per_kg}%` : '—'}
+                                      {r.primary_change_pct_per_kg !== null && r.primary_change_pct_per_kg !== undefined ? `${r.primary_change_pct_per_kg > 0 ? '+' : ''}${r.primary_change_pct_per_kg}%` : '—'}
                                     </td>
                                     <td className="px-3 py-2">
                                       <span className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-medium ${badge}`}>
@@ -12248,7 +12258,7 @@ export default function RetailerOrders() {
                           </table>
                         </div>
                         <div className="text-[11px] text-gray-500 px-3 py-2 border-t bg-gray-50/60">
-                          Tick rows to publish them on the retailer portal under <b>Today's Rate Changes</b>. Untick to unpublish. Retailers only see rows published for today's IST date.
+                          One row per product. Hover the variant to see all impacted pack sizes. Tick rows to publish under <b>Today's Rate Changes</b> on the retailer portal (each retailer sees the primary variant of that product).
                         </div>
                       </div>
                     );

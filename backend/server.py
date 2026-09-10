@@ -1088,9 +1088,14 @@ async def startup_event():
             # QC Ninjacart Payment Reconciliation (unique per dispatch date)
             await db.qc_ninja_payment_recon.create_index("grn_date", unique=True)
 
-            # DPR Rate Change publications (unique per date + product + variant)
+            # DPR Rate Change publications (unique per date + product;
+            # variant is a snapshotted "primary variant" for that date)
+            try:
+                await db.rate_change_publications.drop_index("date_1_product_id_1_variant_id_1")
+            except Exception:
+                pass
             await db.rate_change_publications.create_index(
-                [("date", 1), ("product_id", 1), ("variant_id", 1)], unique=True
+                [("date", 1), ("product_id", 1)], unique=True
             )
             
             # Retailer daily sales (new collection)

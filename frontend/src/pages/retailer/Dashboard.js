@@ -5412,53 +5412,59 @@ export default function RetailerDashboard({
                 ) : (
                   <div className="space-y-2">
                     {todaysRateChanges.map((r) => {
-                      const isUp = r.direction === 'up';
-                      const isDown = r.direction === 'down';
-                      const isNew = r.direction === 'new';
-                      const arrow = isUp ? '↑' : isDown ? '↓' : isNew ? '★' : '−';
-                      const color = isUp
-                        ? 'text-red-600 bg-red-50 border-red-200'
-                        : isDown
-                          ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
-                          : isNew
-                            ? 'text-blue-600 bg-blue-50 border-blue-200'
-                            : 'text-gray-600 bg-gray-50 border-gray-200';
-                      return (
-                        <div
-                          key={r.id || `${r.product_id}_${r.variant_id}`}
-                          className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${color}`}
-                          data-testid={`rate-change-item-${r.product_id}`}
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-gray-900 text-sm truncate">{r.product_name}</p>
-                            <p className="text-[11px] text-gray-500 truncate">
-                              {r.variant_name}
-                              {r.category ? ` · ${r.category}` : ''}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-sm font-bold">
-                              <span className="mr-1">{arrow}</span>
-                              ₹{r.new_mrp_per_kg || r.new_mrp}
-                              <span className="text-[10px] font-normal ml-0.5">
-                                {r.new_mrp_per_kg ? '/kg' : ''}
-                              </span>
-                            </p>
-                            {r.old_mrp_per_kg && !isNew ? (
-                              <p className="text-[10px] text-gray-500 line-through">
-                                ₹{r.old_mrp_per_kg}/kg
-                              </p>
-                            ) : null}
-                            {r.change_pct_per_kg !== null && r.change_pct_per_kg !== undefined ? (
-                              <p className="text-[10px] font-medium">
-                                {r.change_pct_per_kg > 0 ? '+' : ''}
-                                {r.change_pct_per_kg}%
-                              </p>
-                            ) : null}
-                          </div>
-                        </div>
-                      );
-                    })}
+                          const isUp = r.direction === 'up';
+                          const isDown = r.direction === 'down';
+                          const isNew = r.direction === 'new';
+                          const arrow = isUp ? '↑' : isDown ? '↓' : isNew ? '★' : '−';
+                          const color = isUp
+                            ? 'text-red-600 bg-red-50 border-red-200'
+                            : isDown
+                              ? 'text-emerald-600 bg-emerald-50 border-emerald-200'
+                              : isNew
+                                ? 'text-blue-600 bg-blue-50 border-blue-200'
+                                : 'text-gray-600 bg-gray-50 border-gray-200';
+                          return (
+                            <div
+                              key={r.id || `${r.product_id}_${r.variant_id}`}
+                              className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${color}`}
+                              data-testid={`rate-change-item-${r.product_id}`}
+                            >
+                              <div className="min-w-0">
+                                <p className="font-semibold text-gray-900 text-sm truncate">{r.product_name}</p>
+                                <p className="text-[11px] text-gray-500 truncate">
+                                  {r.variant_name}
+                                  {r.category ? ` · ${r.category}` : ''}
+                                </p>
+                                {r.new_mrp_per_kg && r.old_mrp_per_kg && !isNew ? (
+                                  <p className="text-[10px] text-gray-400 mt-0.5">
+                                    Per kg: ₹{r.old_mrp_per_kg} → ₹{r.new_mrp_per_kg}
+                                  </p>
+                                ) : r.new_mrp_per_kg ? (
+                                  <p className="text-[10px] text-gray-400 mt-0.5">
+                                    ₹{r.new_mrp_per_kg}/kg
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="text-right shrink-0">
+                                <p className="text-sm font-bold flex items-center gap-1 justify-end">
+                                  <span>{arrow}</span>
+                                  <span>₹{r.new_mrp}</span>
+                                </p>
+                                {r.old_mrp && !isNew ? (
+                                  <p className="text-[11px] text-gray-500 line-through">
+                                    ₹{r.old_mrp}
+                                  </p>
+                                ) : null}
+                                {r.change_pct !== null && r.change_pct !== undefined ? (
+                                  <p className="text-[10px] font-medium">
+                                    {r.change_pct > 0 ? '+' : ''}
+                                    {r.change_pct}%
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
                   </div>
                 )}
               </div>

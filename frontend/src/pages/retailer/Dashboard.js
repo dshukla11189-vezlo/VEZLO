@@ -1593,6 +1593,19 @@ export default function RetailerDashboard({
     setActiveTab('placeorder');
   };
 
+  // Shared entry point for the "Create Order" buttons across the retailer /
+  // field-team dashboard. Resets any stale cart / edit / suggestion state so
+  // the auto-load-existing-indent useEffect re-fires on each click. If a
+  // pending indent already exists for tomorrow, that effect will pull it
+  // into edit mode instead of letting the user create a duplicate.
+  const handleCreateOrderClick = () => {
+    setEditingIndentId(null);
+    setCart({});
+    setSuggestedItems({});
+    setSuggestionsMeta(null);
+    setActiveTab('placeorder');
+  };
+
   // Update cart as indent (for edit mode)
   const updateCartAsIndent = async () => {
     const cartItems = Object.values(cart);
@@ -1836,6 +1849,11 @@ export default function RetailerDashboard({
       if (lookup.status === 'pending' && lookup.indent) {
         // Pre-fill the cart from the existing pending indent, then overlay
         // suggestion badges (Sug/Diff) without touching the cart.
+        // We ALSO flip the UI into edit mode (editingIndentId) so the
+        // header reads "Edit Order", the Submit button uses PUT, and the
+        // retailer / field team clearly sees this is an update of an
+        // already-existing order for that date (no duplicate created).
+        setEditingIndentId(lookup.indent.id);
         const prefilled = {};
         (lookup.indent.items || []).forEach(item => {
           const catItem = catalogue.find(c => c.product_id === item.product_id);
@@ -1871,9 +1889,10 @@ export default function RetailerDashboard({
         setCart(prefilled);
         // Overlay suggestions without touching cart quantities
         await fetchOrderSuggestions(targetDate, false);
-        toast(`Loaded existing indent for ${targetDate}. Edit and re-submit to update.`, {
-          duration: 4500,
-        });
+        toast.success(
+          `Existing order for ${targetDate} loaded for edit. Make changes and re-submit to update — no duplicate will be created.`,
+          { duration: 5000 }
+        );
         return;
       }
 
@@ -3693,7 +3712,7 @@ export default function RetailerDashboard({
                   </div>
                   <Button 
                     className="bg-[#14532D] hover:bg-[#166534] px-6"
-                    onClick={() => setActiveTab('placeorder')}
+                    onClick={handleCreateOrderClick}
                     data-testid="home-create-order-btn"
                   >
                     <Plus size={18} className="mr-2" />
@@ -5390,7 +5409,7 @@ export default function RetailerDashboard({
                   <Button 
                     size="lg"
                     className="bg-[#14532D] hover:bg-[#166534] px-6"
-                    onClick={() => setActiveTab('placeorder')}
+                    onClick={handleCreateOrderClick}
                     data-testid="create-order-btn"
                   >
                     <Plus size={18} className="mr-2" />

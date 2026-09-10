@@ -111,13 +111,19 @@ async def _mrp_rows_for_date(db, target_date: str, packaging_map: dict) -> dict:
 async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
                                   lookback_days: int = 60) -> dict:
     """Return the most recent MRP per (product, variant) STRICTLY before
-    `before_date`, walking up to `lookback_days` back."""
+    `before_date`, walking up to `lookback_days` back. Merges two sources
+    so historical rates flow through even when daily_mrp has no prior row:
+      1. `daily_mrp`  (admin-entered per date)
+      2. `retailer_dispatches.items[].mrp` (actual per-dispatch rate)
+    The most recent date wins per (product_id, variant_id)."""
     try:
         anchor = datetime.strptime(before_date, "%Y-%m-%d")
     except Exception:
         return {}
     from_date = (anchor - timedelta(days=max(1, lookback_days))).strftime("%Y-%m-%d")
-    pipeline = [
+
+    # --- (1) daily_mrp source ---------------------------------------------
+    mrp_pipeline = [
         {"$match": {
             "date": {"$gte": from_date, "$lt": before_date},
             "mrp": {"$gt": 0},
@@ -132,24 +138,79 @@ async def _find_last_mrp_before(db, before_date: str, packaging_map: dict,
             "source_date": {"$first": "$date"},
         }},
     ]
-    rows = await db.daily_mrp.aggregate(pipeline).to_list(5000)
+    mrp_rows = await db.daily_mrp.aggregate(mrp_pipeline).to_list(5000)
+    combined = {}
+    for r in mrp_rows:
+        key = (r["_id"]["product_id"], r["_id"]["variant_id"])
+        combined[key] = {
+            "product_id": key[0],
+            "variant_id": key[1],
+            "variant_name": r.get("variant_name") or "",
+            "product_name": r.get("product_name") or "",
+            "category": r.get("category") or "",
+            "mrp": float(r.get("mrp") or 0),
+            "source_date": r.get("source_date") or "",
+            "source": "daily_mrp",
+        }
+
+    # --- (2) retailer_dispatches source -----------------------------------
+    # Group by (product_id, variant_id) and pick the MOST RECENT dispatch
+    # date with mrp > 0. We aggregate in Python rather than a heavy Mongo
+    # pipeline because items live in an array with mixed shapes and
+    # dispatch_date can be datetime or string. Exclude Wholesale (matches
+    # COGS Snapshot's retail SP calc).
+    disp_rows = await db.retailer_dispatches.find(
+        {"dispatch_date": {"$exists": True}, "retailer_name": {"$ne": "Wholesale"}},
+        {"_id": 0, "dispatch_date": 1, "items": 1},
+    ).to_list(20000)
+    latest_from_disp: dict = {}  # {(pid, vid): {mrp, source_date, product_name, variant_name}}
+    for d in disp_rows:
+        ddate = str(d.get("dispatch_date") or "")[:10]
+        if not ddate or ddate >= before_date or ddate < from_date:
+            continue
+        for it in d.get("items") or []:
+            pid = it.get("product_id") or ""
+            vid = it.get("variant_id") or ""
+            if not pid:
+                continue
+            mrp = float(it.get("mrp") or 0)
+            if mrp <= 0:
+                continue
+            k = (pid, vid)
+            prev = latest_from_disp.get(k)
+            if not prev or ddate > prev["source_date"]:
+                latest_from_disp[k] = {
+                    "mrp": mrp,
+                    "source_date": ddate,
+                    "product_name": it.get("product_name") or "",
+                    "variant_name": it.get("variant_name") or it.get("packaging_name") or "",
+                    "category": it.get("category") or "",
+                }
+    # Merge: retailer_dispatches wins ONLY if it's more recent than daily_mrp.
+    for k, row in latest_from_disp.items():
+        existing = combined.get(k)
+        if not existing or row["source_date"] > existing.get("source_date", ""):
+            combined[k] = {
+                "product_id": k[0],
+                "variant_id": k[1],
+                "variant_name": row["variant_name"],
+                "product_name": row["product_name"],
+                "category": row.get("category") or (existing.get("category") if existing else ""),
+                "mrp": row["mrp"],
+                "source_date": row["source_date"],
+                "source": "retailer_dispatch",
+            }
+
+    # Finalize: compute mrp_per_kg for each row using packaging_map / variant name.
     out = {}
-    for r in rows:
-        pid = r["_id"]["product_id"]
-        vid = r["_id"]["variant_id"]
+    for k, r in combined.items():
         vname = r.get("variant_name") or ""
         weight_gm = _weight_gm_from_variant(vname, packaging_map)
         mrp = float(r.get("mrp") or 0)
         mrp_per_kg = round(mrp / (weight_gm / 1000), 2) if weight_gm > 0 else None
-        out[(pid, vid)] = {
-            "product_id": pid,
-            "variant_id": vid,
-            "variant_name": vname,
-            "product_name": r.get("product_name") or "",
-            "category": r.get("category") or "",
-            "mrp": mrp,
+        out[k] = {
+            **r,
             "mrp_per_kg": mrp_per_kg,
-            "source_date": r.get("source_date") or "",
             "weight_gm": weight_gm,
         }
     return out

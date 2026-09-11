@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **DPR Pending Stock Timezone Off-By-One Fix**
+  - Symptom: On the Purchase page ("Calculated from indents for YYYY-MM-DD"), the "Pending Stock" column showed the wrong closing quantity for products whose previous 2 days had different closing values (e.g. Avocado showed 1.6 kg from Sep 9 instead of 0.00 kg from Sep 10). Discrepancy only surfaced on products with a big day-over-day change.
+  - Root cause: `RetailerOrders.js` computed `prev = new Date(dailyReqDate + 'T00:00:00'); prev.setDate(prev.getDate()-1); prev.toISOString().split('T')[0]`. When the browser is in IST, parsing `2026-09-11T00:00:00` as local time yields `2026-09-10 18:30 UTC`; `toISOString()` then formats the UTC portion, producing `2026-09-09` — an accidental two-day shift.
+  - Fix: switched to pure calendar-string math using `Date.UTC` + `setUTCDate` so the offset is timezone-independent. Verified with unit test across IST, year, and month boundaries.
+
 - **2026-02**: **Payroll Period Bug Fix (Labor Costs)**
   - Fixed: A July salary paid on an August date was showing as "Paid" in August's payroll totals.
   - Backend (`/api/labour-costs/payroll` and `labour-payments/summary`): now matches payments strictly by explicit `period_from..period_to` when set. Falls back to `payment_date` only for legacy payments without period fields.

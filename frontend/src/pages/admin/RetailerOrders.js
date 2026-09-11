@@ -5705,9 +5705,13 @@ export default function RetailerOrders() {
     const loadPendingStock = async () => {
       if (activeTab !== 'dailyRequirement' || dailyReqSubTab !== 'purchase' || !dailyReqDate) return;
       try {
-        // dailyReqDate is tomorrow; pending stock = previous day's closing
-        const d = new Date(dailyReqDate + 'T00:00:00');
-        d.setDate(d.getDate() - 1);
+        // dailyReqDate is planning date; pending stock = previous calendar day's closing.
+        // Use pure string math so the offset is calendar-day-accurate regardless of
+        // browser timezone (Date + toISOString() previously shifted IST inputs back
+        // by an extra day, causing wrong prev-day closing to be pulled).
+        const [yy, mm, dd] = dailyReqDate.split('-').map(Number);
+        const d = new Date(Date.UTC(yy, mm - 1, dd));
+        d.setUTCDate(d.getUTCDate() - 1);
         const prev = d.toISOString().split('T')[0];
         const res = await api.get(`/api/stock-status/history?from_date=${prev}&to_date=${prev}`);
         if (cancelled) return;

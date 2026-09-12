@@ -635,6 +635,12 @@ async def create_indent_for_retailer(
                 "field_team_id": field_team_id,
                 "created_by_retailer": False,
                 "is_auto_generated": False,
+                # Unified "last modified by" marker shown on admin/staff order list.
+                "last_modified_at": datetime.now(timezone.utc).isoformat(),
+                "last_modified_by_id": current_user.get("user_id") or field_team_id,
+                "last_modified_by_role": "field_team",
+                "last_modified_by_role_label": "Field Team",
+                "last_modified_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
             }},
         )
         logger.info(f"Field team {field_team_id} UPDATED existing pending indent {existing['id']} for retailer {retailer_id}")

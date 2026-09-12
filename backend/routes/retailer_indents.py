@@ -90,6 +90,9 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
         "items": [item.model_dump() for item in input.items],
         "remarks": input.remarks
     }
+    # Stamp the "last modified by" marker so admin/staff can see who touched it
+    from dependencies import build_modified_marker
+    update_data.update(await build_modified_marker(current_user))
     
     await db.retailer_indents.update_one({"id": indent_id}, {"$set": update_data})
     return {"id": indent_id, "message": "Indent updated successfully"}

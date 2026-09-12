@@ -508,6 +508,9 @@ async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict
             ),
             "revision_history": rev_history,
         }
+        # Unified "last modified by" marker shown on the admin/staff order list.
+        from dependencies import build_modified_marker
+        update_set.update(await build_modified_marker(current_user))
 
         # OWNERSHIP TRANSFER on retailer re-submit.
         # If a retailer re-opens and re-submits an existing indent (typically an
@@ -645,6 +648,9 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
         "remarks": input.remarks,
         "status": new_status  # Update status based on dispatch completeness
     }
+    # Stamp the "last modified by" marker so admin/staff can see who touched it
+    from dependencies import build_modified_marker
+    update_data.update(await build_modified_marker(current_user))
     
     await db.retailer_indents.update_one({"id": indent_id}, {"$set": update_data})
     return {"id": indent_id, "message": "Indent updated successfully", "new_status": new_status}

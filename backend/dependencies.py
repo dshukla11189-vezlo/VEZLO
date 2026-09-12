@@ -275,6 +275,47 @@ def get_db():
     return db
 
 
+# Role code -> display label used in the "last modified by" marker
+_ROLE_LABELS = {
+    "admin": "Admin",
+    "staff": "Staff",
+    "field_team": "Field Team",
+    "retailer": "Retailer",
+}
+
+
+async def build_modified_marker(current_user: dict) -> dict:
+    """Return the standard `last_modified_*` fields for indent/order updates.
+
+    - `last_modified_at`: UTC ISO timestamp
+    - `last_modified_by_role`: raw role code (admin/staff/field_team/retailer)
+    - `last_modified_by_role_label`: human-readable label
+    - `last_modified_by_name`: user's company/display name (falls back to email)
+    - `last_modified_by_id`: user id
+    """
+    role = current_user.get("role", "")
+    user_id = current_user.get("user_id", "")
+    email = current_user.get("email", "")
+    display_name = email
+    try:
+        user_doc = await db.users.find_one(
+            {"id": user_id},
+            {"_id": 0, "company_name": 1, "name": 1}
+        )
+        if user_doc:
+            display_name = user_doc.get("company_name") or user_doc.get("name") or email
+    except Exception:
+        pass
+
+    return {
+        "last_modified_at": datetime.now(timezone.utc).isoformat(),
+        "last_modified_by_id": user_id,
+        "last_modified_by_role": role,
+        "last_modified_by_role_label": _ROLE_LABELS.get(role, role.title() if role else "Unknown"),
+        "last_modified_by_name": display_name,
+    }
+
+
 # Store recent errors for diagnostics (in-memory, last 100 errors)
 recent_errors = []
 MAX_ERROR_LOG = 100

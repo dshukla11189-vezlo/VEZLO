@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Last Modified Marker on Retailer Orders (Admin/Staff view)**
+  - Every indent row in `admin/retailer-orders` now shows a small marker under the retailer name: `Modified by {Role} ({Name}) • dd MMM yy, hh:mm am/pm` when the order was edited, or `Created • dd MMM yy, hh:mm` when untouched.
+  - Backend: added shared helper `build_modified_marker` in `dependencies.py` that returns `{last_modified_at, last_modified_by_id, last_modified_by_role, last_modified_by_role_label, last_modified_by_name}` and stamps it on every retailer-indent update path — admin/staff PUT (`retailer_indents.py`), retailer/upsert PUT+POST (`retailer_portal.py`), and field-team upsert (`field_team.py`).
+  - Verified end-to-end via curl: admin PUT stamps the marker with role "Admin" and name "Admin User".
+
 - **2026-02**: **DPR Pending Stock Timezone Off-By-One Fix**
   - Symptom: On the Purchase page ("Calculated from indents for YYYY-MM-DD"), the "Pending Stock" column showed the wrong closing quantity for products whose previous 2 days had different closing values (e.g. Avocado showed 1.6 kg from Sep 9 instead of 0.00 kg from Sep 10). Discrepancy only surfaced on products with a big day-over-day change.
   - Root cause: `RetailerOrders.js` computed `prev = new Date(dailyReqDate + 'T00:00:00'); prev.setDate(prev.getDate()-1); prev.toISOString().split('T')[0]`. When the browser is in IST, parsing `2026-09-11T00:00:00` as local time yields `2026-09-10 18:30 UTC`; `toISOString()` then formats the UTC portion, producing `2026-09-09` — an accidental two-day shift.

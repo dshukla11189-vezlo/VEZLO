@@ -12976,6 +12976,39 @@ export default function RetailerOrders() {
                                 )}
                               </>
                             )}
+                            {/* Last modified marker - shows who last touched the order and when.
+                                Falls back to created_at when the order was never modified. */}
+                            {(() => {
+                              const modAt = indent.last_modified_at;
+                              const modLabel = indent.last_modified_by_role_label
+                                || (indent.last_modified_by_role
+                                      ? ({admin:'Admin', staff:'Staff', field_team:'Field Team', retailer:'Retailer'}[indent.last_modified_by_role] || indent.last_modified_by_role)
+                                      : null);
+                              const modName = indent.last_modified_by_name;
+                              const createdAt = indent.created_at;
+                              const ts = modAt || createdAt;
+                              if (!ts) return null;
+                              let formatted = ts;
+                              try {
+                                formatted = new Date(ts).toLocaleString('en-IN', {
+                                  day: '2-digit', month: 'short', year: '2-digit',
+                                  hour: '2-digit', minute: '2-digit', hour12: true,
+                                  timeZone: 'Asia/Kolkata'
+                                });
+                              } catch (e) { /* keep raw ts */ }
+                              const prefix = modAt ? `Modified by ${modLabel || 'Unknown'}${modName ? ` (${modName})` : ''}` : 'Created';
+                              return (
+                                <div
+                                  className="mt-1 text-[10px] text-gray-500 font-normal"
+                                  data-testid={`indent-modified-marker-${indent.id}`}
+                                  title={`${prefix} • ${formatted}`}
+                                >
+                                  <span className="italic">{prefix}</span>
+                                  <span className="mx-1">•</span>
+                                  <span>{formatted}</span>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="p-3 text-center">{indent.items?.length || 0}</td>
                           <td className="p-3 text-center">

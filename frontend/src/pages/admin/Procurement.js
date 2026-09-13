@@ -420,8 +420,13 @@ export default function Procurement() {
   const loadData = async () => {
     try {
       const { fromDate, toDate } = appliedDateRange;
+      // Push farmer_name filter to the backend when set so users can find
+      // matches beyond the default page size (previously only the first
+      // 1000 procurements were searched client-side).
+      const farmerParam = (filters.farmerName || '').trim();
+      const procUrl = `/api/procurement?from_date=${fromDate}&to_date=${toDate}${farmerParam ? `&farmer_name=${encodeURIComponent(farmerParam)}` : ''}`;
       const [procRes, farmRes, prodRes, unitsRes] = await Promise.all([
-        api.get(`/api/procurement?from_date=${fromDate}&to_date=${toDate}`),
+        api.get(procUrl),
         api.get('/api/farmers'),
         api.get('/api/products?include_images=false'),
         api.get('/api/units')

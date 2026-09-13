@@ -18,6 +18,12 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Procurement 1000-Row Cap Fix (Farmer Search)**
+  - Symptom: On `admin/procurement`, filtering by a farmer name across a wide date range missed some purchases. The Procurement Preview showed "Showing X of 1000 purchases" — the frontend fetched at most 1000 procurements and filtered by farmer client-side, so any match beyond the first 1000 (e.g. Ganesh in June) was silently dropped.
+  - Fix (backend `procurement_new.py`): Added a `farmer_name` query param that filters at the DB level via case-insensitive regex on both `farmer_name` and `products.farmer_name`, and raised the default `limit` from 1000 to 5000 for safety.
+  - Fix (frontend `Procurement.js`): `loadData` now forwards the current `filters.farmerName` to the backend so the server does the heavy lifting; existing client-side filter kept as a safety net.
+  - Verified via curl in preview: `farmer_name=ganesh` returns 4 rows spanning April and August; unfiltered range returns 1,335 (previously capped at 1000).
+
 - **2026-02**: **Last Modified Marker on Retailer Orders (Admin/Staff view)**
   - Every indent row in `admin/retailer-orders` now shows a small marker under the retailer name: `Modified by {Role} ({Name}) • dd MMM yy, hh:mm am/pm` when the order was edited, or `Created • dd MMM yy, hh:mm` when untouched.
   - Backend: added shared helper `build_modified_marker` in `dependencies.py` that returns `{last_modified_at, last_modified_by_id, last_modified_by_role, last_modified_by_role_label, last_modified_by_name}` and stamps it on every retailer-indent update path — admin/staff PUT (`retailer_indents.py`), retailer/upsert PUT+POST (`retailer_portal.py`), and field-team upsert (`field_team.py`).

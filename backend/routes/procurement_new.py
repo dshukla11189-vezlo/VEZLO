@@ -32,7 +32,8 @@ async def get_procurements(
     from_date: str = None,
     to_date: str = None,
     filter_by: str = "date",  # 'date' (default) or 'payment_date'
-    limit: int = 1000,
+    farmer_name: str = None,
+    limit: int = 5000,
     current_user: dict = Depends(get_current_user)
 ):
     if current_user["role"] not in ["admin", "staff"]:
@@ -60,6 +61,17 @@ async def get_procurements(
             else:
                 date_filter["$lte"] = to_date + "T23:59:59" if 'T' not in to_date else to_date
         query[date_field] = date_filter
+    
+    # Optional farmer_name filter (case-insensitive substring).
+    # Matches top-level farmer_name OR any product row's farmer_name,
+    # so old records (which only had product-level) still surface.
+    if farmer_name:
+        import re
+        pattern = re.compile(re.escape(farmer_name.strip()), re.IGNORECASE)
+        query["$or"] = [
+            {"farmer_name": {"$regex": pattern}},
+            {"products.farmer_name": {"$regex": pattern}},
+        ]
     
     procurements = await db.procurements.find(query, {"_id": 0}).sort("date", -1).to_list(limit)
     

@@ -33,7 +33,7 @@ async def get_procurements(
     to_date: str = None,
     filter_by: str = "date",  # 'date' (default) or 'payment_date'
     farmer_name: str = None,
-    limit: int = 5000,
+    limit: int = 1000,
     current_user: dict = Depends(get_current_user)
 ):
     if current_user["role"] not in ["admin", "staff"]:
@@ -65,6 +65,9 @@ async def get_procurements(
     # Optional farmer_name filter (case-insensitive substring).
     # Matches top-level farmer_name OR any product row's farmer_name,
     # so old records (which only had product-level) still surface.
+    # Only when a farmer_name is provided do we widen the fetch cap -
+    # default listings stay bounded so the page loads fast.
+    effective_limit = limit
     if farmer_name:
         import re
         pattern = re.compile(re.escape(farmer_name.strip()), re.IGNORECASE)
@@ -72,8 +75,9 @@ async def get_procurements(
             {"farmer_name": {"$regex": pattern}},
             {"products.farmer_name": {"$regex": pattern}},
         ]
+        effective_limit = max(limit, 5000)
     
-    procurements = await db.procurements.find(query, {"_id": 0}).sort("date", -1).to_list(limit)
+    procurements = await db.procurements.find(query, {"_id": 0}).sort("date", -1).to_list(effective_limit)
     
     # Get all procurement IDs to fetch payments in bulk
     proc_ids = [p.get('id') for p in procurements if p.get('id')]

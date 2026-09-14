@@ -20,9 +20,9 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 ## Recent Changes (this session)
 - **2026-02**: **Procurement 1000-Row Cap Fix (Farmer Search)**
   - Symptom: On `admin/procurement`, filtering by a farmer name across a wide date range missed some purchases. The Procurement Preview showed "Showing X of 1000 purchases" — the frontend fetched at most 1000 procurements and filtered by farmer client-side, so any match beyond the first 1000 (e.g. Ganesh in June) was silently dropped.
-  - Fix (backend `procurement_new.py`): Added a `farmer_name` query param that filters at the DB level via case-insensitive regex on both `farmer_name` and `products.farmer_name`, and raised the default `limit` from 1000 to 5000 for safety.
+  - Fix (backend `procurement_new.py`): Added a `farmer_name` query param that filters at the DB level via case-insensitive regex on both `farmer_name` and `products.farmer_name`. Default limit stays at **1000** to keep page loads fast; the cap only widens to 5000 **when a farmer_name is passed** (targeted deep search).
   - Fix (frontend `Procurement.js`): `loadData` now forwards the current `filters.farmerName` to the backend so the server does the heavy lifting; existing client-side filter kept as a safety net.
-  - Verified via curl in preview: `farmer_name=ganesh` returns 4 rows spanning April and August; unfiltered range returns 1,335 (previously capped at 1000).
+  - Verified via curl in preview: default fetch returns 1000 rows in ~350 ms; `farmer_name=ganesh` returns 4 rows spanning April and August.
 
 - **2026-02**: **Last Modified Marker on Retailer Orders (Admin/Staff view)**
   - Every indent row in `admin/retailer-orders` now shows a small marker under the retailer name: `Modified by {Role} ({Name}) • dd MMM yy, hh:mm am/pm` when the order was edited, or `Created • dd MMM yy, hh:mm` when untouched.

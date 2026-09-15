@@ -8746,7 +8746,7 @@ export default function RetailerDashboard({
                   <div className="bg-white rounded-lg p-2 border border-amber-300">
                     <p className="text-xs text-amber-600 font-medium">Total Payable</p>
                     <p className="text-sm sm:text-base font-bold text-amber-700">
-                      {formatCurrency(selectedPaymentDate.invoices?.reduce((sum, inv) => sum + (inv.final_payable || 0), 0) || 0)}
+                      {formatCurrency(selectedPaymentDate.invoices?.reduce((sum, inv) => sum + (inv.final_payable ?? 0), 0) || 0)}
                     </p>
                   </div>
                   <div className="bg-white rounded-lg p-2 border border-green-300">
@@ -9020,7 +9020,7 @@ export default function RetailerDashboard({
                                   <td className="px-1.5 py-1.5 text-right text-orange-600">-₹{(inv.commission_amount || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-green-600">₹{(inv.net_payable || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-purple-600">{(inv.total_credit_adjusted || 0) > 0 ? `-₹${(inv.total_credit_adjusted || 0).toFixed(0)}` : '-'}</td>
-                                  <td className="px-1.5 py-1.5 text-right text-teal-600 font-medium">₹{(inv.final_payable || inv.net_payable || 0).toFixed(0)}</td>
+                                  <td className="px-1.5 py-1.5 text-right text-teal-600 font-medium">₹{(inv.final_payable ?? inv.net_payable ?? 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-indigo-600">₹{(inv.paid_amount || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right font-semibold text-blue-800">₹{(inv.net_due || 0).toFixed(0)}</td>
                                 </tr>
@@ -9106,7 +9106,7 @@ export default function RetailerDashboard({
                           -(inv.commission_amount || 0),
                           inv.net_payable || 0,
                           -(inv.total_credit_adjusted || 0),
-                          inv.final_payable || inv.net_payable || 0,
+                          inv.final_payable ?? inv.net_payable ?? 0,
                           inv.paid_amount || 0,
                           inv.net_due || 0
                         ]);

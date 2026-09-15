@@ -8755,7 +8755,7 @@ export default function RetailerOrders() {
               ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
                 <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #999;">
                   <div style="margin-bottom: 5px; color: #c62828; font-weight: bold;">(-) Credit Notes Adjusted: <strong>-₹${invoice.total_credit_adjusted.toFixed(2)}</strong></div>
-                  <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${(invoice.final_payable || netPayable).toFixed(2)}</div>
+                  <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${(invoice.final_payable ?? netPayable).toFixed(2)}</div>
                 </div>
               ` : ''}
             </div>
@@ -8901,7 +8901,7 @@ export default function RetailerOrders() {
         ` : ''}
         
         <div class="amount-words-section">
-          <strong>Total Amount in words:</strong> ${numberToWords(invoice.final_payable || invoice.net_payable)}
+          <strong>Total Amount in words:</strong> ${numberToWords(invoice.final_payable ?? invoice.net_payable)}
         </div>
         
         <div class="footer-section">
@@ -14655,7 +14655,7 @@ export default function RetailerOrders() {
                                             <div><span className="text-gray-500">Gross</span><br/><span>{formatCurrency(previousTotals.gross_value || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.gross_value || 0)}</strong></span></div>
                                             <div><span className="text-gray-500">Rejection</span><br/><span>{formatCurrency(previousTotals.rejection_amount || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.rejection_amount || 0)}</strong></span></div>
                                             <div><span className="text-gray-500">Net Payable</span><br/><span>{formatCurrency(previousTotals.net_payable || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.net_payable || 0)}</strong></span></div>
-                                            <div><span className="text-gray-500">Final Payable</span><br/><span>{formatCurrency(previousTotals.final_payable || 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.final_payable || 0)}</strong></span></div>
+                                            <div><span className="text-gray-500">Final Payable</span><br/><span>{formatCurrency(previousTotals.final_payable ?? 0)} <span className="text-gray-400">→</span> <strong>{formatCurrency(invoice.final_payable ?? 0)}</strong></span></div>
                                           </div>
                                         )}
                                       </>
@@ -14736,7 +14736,7 @@ export default function RetailerOrders() {
                                         </div>
                                         <div className="border-t pt-1">
                                           <span className="text-green-700 font-semibold">Final Payable:</span>
-                                          <p className="font-bold text-green-700 text-lg">{formatCurrency(invoice.final_payable || invoice.net_payable)}</p>
+                                          <p className="font-bold text-green-700 text-lg">{formatCurrency(invoice.final_payable ?? invoice.net_payable)}</p>
                                         </div>
                                       </>
                                     )}

@@ -705,20 +705,37 @@ async def delete_retailer_indent(indent_id: str, current_user: dict = Depends(ge
     if not existing:
         raise HTTPException(status_code=404, detail="Indent not found")
     
+    role = current_user.get("role")
+    user_id = current_user.get("user_id")
+    retailer_id = existing.get("retailer_id")
+    
     # Retailers can only delete their own indents
-    if current_user["role"] == "retailer" and existing["retailer_id"] != current_user["user_id"]:
+    if role == "retailer" and retailer_id != user_id:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    # Retailer-generated indents can only be deleted by admin (staff/field_team blocked)
+    # Delete permission rules for retailer-generated indents:
+    #   - admin                    : allowed (all indents)
+    #   - retailer (owner)         : allowed (checked above)
+    #   - field_team (assigned FT) : allowed (verified via retailer.assigned_to)
+    #   - staff, unassigned FT     : blocked
     is_retailer_generated = (
         existing.get("created_by_retailer") is True
         or existing.get("created_by_role") == "retailer"
     )
-    if is_retailer_generated and current_user["role"] in ("staff", "field_team"):
-        raise HTTPException(
-            status_code=403,
-            detail="Only admin can delete retailer-generated indents. Please contact your admin."
-        )
+    if is_retailer_generated and role not in ("admin", "retailer"):
+        allowed = False
+        if role == "field_team" and retailer_id:
+            # Verify this field team member is assigned to the indent's retailer
+            assigned = await db.users.find_one(
+                {"id": retailer_id, "role": "retailer", "assigned_to": user_id},
+                {"_id": 0, "id": 1}
+            )
+            allowed = bool(assigned)
+        if not allowed:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the retailer, their assigned field team member, or an admin can delete this indent."
+            )
     
     # Check if there are any dispatches for this indent
     dispatches = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(100)

@@ -18,6 +18,12 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Retailer Indent Delete: Assigned Field Team Access**
+  - Extended the delete permission for retailer-generated indents to include the *assigned* field team member (verified via `retailer.assigned_to`). Final matrix: **admin**, the **retailer owner**, and the **assigned FT member** may delete; other retailers, staff, and other FTs get a 403 with a clear message.
+  - Backend (`retailer_portal.py` DELETE `/api/retailer-indents/{id}`): looks up `db.users` for `{id: retailer_id, role: retailer, assigned_to: current_user.user_id}` to authorize field-team deletes.
+  - Verified via curl: FT (assigned) deleted successfully; FT (unassigned) got 403; staff got 403.
+  - **Follow-up (frontend)**: FT dashboard does not yet expose a per-indent delete UI. Backend permission is ready; a delete button on the FT indent drill-down can be wired when needed.
+
 - **2026-02**: **Procurement 1000-Row Cap Fix (Farmer Search)**
   - Symptom: On `admin/procurement`, filtering by a farmer name across a wide date range missed some purchases. The Procurement Preview showed "Showing X of 1000 purchases" — the frontend fetched at most 1000 procurements and filtered by farmer client-side, so any match beyond the first 1000 (e.g. Ganesh in June) was silently dropped.
   - Fix (backend `procurement_new.py`): Added a `farmer_name` query param that filters at the DB level via case-insensitive regex on both `farmer_name` and `products.farmer_name`. Default limit stays at **1000** to keep page loads fast; the cap only widens to 5000 **when a farmer_name is passed** (targeted deep search).

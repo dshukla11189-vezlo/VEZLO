@@ -1892,6 +1892,27 @@ async def sync_invoice_rejection_amount(retailer_id: str, date_str: str):
             commission_amount = net_mrp_value * (commission_pct / 100)
             net_payable = net_mrp_value - commission_amount
             
+            # Account for credit note adjustments (mirrors payment-delete and
+            # reconcile paths). Without this, final_payable would go stale and
+            # the Payment Summary would still show the pre-rejection value.
+            total_credit_adjusted = sum(
+                (adj.get("amount", 0) or 0)
+                for adj in (invoice.get("credit_note_adjustments") or [])
+            )
+            final_payable = net_payable - total_credit_adjusted
+            
+            # Refresh payment status against the recomputed final_payable so
+            # partially/fully-paid invoices are re-evaluated when rejections
+            # change the amount due.
+            paid_amount = float(invoice.get("paid_amount", 0) or 0)
+            remaining_amount = max(0, final_payable - paid_amount)
+            if final_payable <= 0.01 or paid_amount >= final_payable - 0.01:
+                new_status = "paid"
+            elif paid_amount > 0 or total_credit_adjusted > 0:
+                new_status = "partial"
+            else:
+                new_status = "pending"
+            
             # Update item-level rejections in the invoice
             updated_items = []
             for item in invoice.get("items", []):
@@ -1937,10 +1958,17 @@ async def sync_invoice_rejection_amount(retailer_id: str, date_str: str):
                     "total_mrp_value": round(net_mrp_value, 2),
                     "commission_amount": round(commission_amount, 2),
                     "net_payable": round(net_payable, 2),
+                    "final_payable": round(final_payable, 2),
+                    "remaining_amount": round(remaining_amount, 2),
+                    "status": new_status,
+                    "payment_status": new_status,
                     "items": updated_items
                 }}
             )
-            logger.info(f"Synced rejection amount ₹{total_rejection_value} and {len(updated_items)} item rejections to invoice {invoice.get('invoice_number')}")
+            logger.info(
+                f"Synced rejection amount ₹{total_rejection_value}, final_payable=₹{round(final_payable, 2)}, "
+                f"status={new_status}, and {len(updated_items)} item rejections to invoice {invoice.get('invoice_number')}"
+            )
     except Exception as e:
         logger.error(f"Failed to sync invoice rejection amount: {e}")
 

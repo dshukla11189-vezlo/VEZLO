@@ -3098,13 +3098,33 @@ async def create_credit_note_from_excess(
     if not retailer:
         raise HTTPException(status_code=404, detail="Retailer not found")
     
-    # Check if credit note already exists for this invoice's excess
+    # Duplicate check: same invoice + source + amount (rounded to 2 dp).
+    # This is stricter than the previous per-invoice-only check, so the same
+    # invoice can generate multiple excess credit notes if their amounts
+    # legitimately differ (e.g. after a partial reversal), while a second
+    # accidental submit of the *same* amount is blocked.
+    rounded_amount = round(float(excess_amount), 2)
     existing_cn = await db.retailer_credit_notes.find_one({
         "original_invoice_id": invoice_id,
-        "source": "excess_payment"
+        "source": "excess_payment",
+        "amount": rounded_amount,
     })
     if existing_cn:
-        raise HTTPException(status_code=400, detail=f"Credit note {existing_cn.get('credit_note_number')} already exists for this invoice's excess payment")
+        created_at = existing_cn.get("created_at")
+        if hasattr(created_at, "isoformat"):
+            created_at_str = created_at.isoformat()
+        else:
+            created_at_str = created_at
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "A credit note for this invoice's excess payment already exists with the same amount.",
+                "credit_note_number": existing_cn.get("credit_note_number"),
+                "amount": existing_cn.get("amount"),
+                "created_at": created_at_str,
+                "original_invoice_number": existing_cn.get("original_invoice_number"),
+            },
+        )
     
     # Generate credit note number
     retailer_name = retailer.get("company_name", retailer.get("name", ""))

@@ -507,6 +507,16 @@ export default function RetailerOrders() {
     message: ''
   });
   
+  // Duplicate excess-credit-note dialog state (409 from /from-excess endpoint)
+  const [excessCnDupDialog, setExcessCnDupDialog] = useState({
+    open: false,
+    credit_note_number: '',
+    amount: 0,
+    created_at: '',
+    original_invoice_number: '',
+    message: ''
+  });
+  
   // Invoice Print Language Selection state
   const [showPrintLanguageDialog, setShowPrintLanguageDialog] = useState(false);
   const [invoiceToPrint, setInvoiceToPrint] = useState(null);
@@ -8149,7 +8159,27 @@ export default function RetailerOrders() {
       loadCreditNotes(); // Refresh credit notes to show in expanded view
     } catch (error) {
       console.error('Error creating credit note:', error);
-      toast.error(error.response?.data?.detail || 'Failed to create credit note');
+      const detail = error.response?.data?.detail;
+      // Backend returns a structured 409 payload when an identical excess
+      // credit note already exists. Show it in a dedicated modal so the
+      // user can see the CN number, amount, and when it was created.
+      if (
+        error.response?.status === 409
+        && detail
+        && typeof detail === 'object'
+        && detail.credit_note_number
+      ) {
+        setExcessCnDupDialog({
+          open: true,
+          credit_note_number: detail.credit_note_number,
+          amount: detail.amount || 0,
+          created_at: detail.created_at || '',
+          original_invoice_number: detail.original_invoice_number || invoice.invoice_number || '',
+          message: detail.message || 'A matching credit note already exists.',
+        });
+      } else {
+        toast.error(typeof detail === 'string' ? detail : 'Failed to create credit note');
+      }
     }
   };
 
@@ -22410,6 +22440,73 @@ export default function RetailerOrders() {
             <AlertDialogAction 
               onClick={() => setRejectionErrorDialog({ open: false, title: '', message: '' })}
               className="bg-red-600 hover:bg-red-700 w-full sm:w-auto"
+            >
+              OK
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      
+      {/* Duplicate Excess Credit Note Dialog - shown when backend returns 409
+          because an identical excess credit note already exists. */}
+      <AlertDialog
+        open={excessCnDupDialog.open}
+        onOpenChange={(open) => setExcessCnDupDialog(prev => ({ ...prev, open }))}
+      >
+        <AlertDialogContent className="max-w-md" data-testid="excess-cn-duplicate-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-amber-600 flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              Credit Note Already Exists
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-left text-gray-700">
+              {excessCnDupDialog.message}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm space-y-1">
+            <div className="flex justify-between">
+              <span className="text-gray-600">Credit Note</span>
+              <span
+                className="font-semibold text-gray-900"
+                data-testid="excess-cn-duplicate-cn-number"
+              >
+                {excessCnDupDialog.credit_note_number}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-gray-600">Amount</span>
+              <span className="font-semibold text-gray-900">
+                ₹{Number(excessCnDupDialog.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+            {excessCnDupDialog.original_invoice_number && (
+              <div className="flex justify-between">
+                <span className="text-gray-600">Invoice</span>
+                <span className="font-medium text-gray-900">{excessCnDupDialog.original_invoice_number}</span>
+              </div>
+            )}
+            <div className="flex justify-between">
+              <span className="text-gray-600">Created</span>
+              <span className="font-medium text-gray-900">
+                {(() => {
+                  const ts = excessCnDupDialog.created_at;
+                  if (!ts) return '-';
+                  try {
+                    return new Date(ts).toLocaleString('en-IN', {
+                      day: '2-digit', month: 'short', year: 'numeric',
+                      hour: '2-digit', minute: '2-digit', hour12: true,
+                      timeZone: 'Asia/Kolkata'
+                    });
+                  } catch (e) { return ts; }
+                })()}
+              </span>
+            </div>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogAction
+              onClick={() => setExcessCnDupDialog(prev => ({ ...prev, open: false }))}
+              className="bg-amber-600 hover:bg-amber-700 w-full sm:w-auto"
+              data-testid="excess-cn-duplicate-ok-btn"
             >
               OK
             </AlertDialogAction>

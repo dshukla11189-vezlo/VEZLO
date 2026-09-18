@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Excess Credit Note Duplicate Handling**
+  - Backend `/api/retailer-credit-notes/from-excess` duplicate check now matches on `original_invoice_id + source='excess_payment' + amount (rounded 2 dp)` (was previously just invoice+source). Duplicates return **HTTP 409** with a structured detail: `credit_note_number, amount, created_at, original_invoice_number`. Different amounts on the same invoice are now allowed.
+  - Frontend `handleCreateExcessCreditNote`: on 409 with object detail, opens a new `AlertDialog` (`excess-cn-duplicate-dialog`) showing the existing CN number, amount, invoice, and creation time formatted in IST — instead of a plain toast.
+  - Verified via curl: first ₹123.45 → 200; second ₹123.45 → 409 with full detail; third ₹222.99 → 200 (allowed).
+
 - **2026-02**: **Retailer Indent Delete: Assigned Field Team Access**
   - Extended the delete permission for retailer-generated indents to include the *assigned* field team member (verified via `retailer.assigned_to`). Final matrix: **admin**, the **retailer owner**, and the **assigned FT member** may delete; other retailers, staff, and other FTs get a 403 with a clear message.
   - Backend (`retailer_portal.py` DELETE `/api/retailer-indents/{id}`): looks up `db.users` for `{id: retailer_id, role: retailer, assigned_to: current_user.user_id}` to authorize field-team deletes.

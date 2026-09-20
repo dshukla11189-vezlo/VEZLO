@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Stock Status: Search + Sort + S.No.**
+  - Admin Stock Status > Daily Stock Status table now has: (1) a search input in the header that filters by product name, (2) clickable sortable column headers for Product / Opening / Price / Purchase / Dispatch / Closing / Wastage / % / Status with ascending-descending toggle and ▲▼/↕ indicators, (3) a "#" serial number column as the first column. TOTAL row updated to colSpan={2} to accommodate.
+  - Closing sort uses computed `available = opening + purchase - dispatch` when the row is not yet closed so open rows still sort meaningfully.
+  - Files: `/app/frontend/src/pages/admin/StockStatus.js`.
+
 - **2026-02**: **DPR: Re-Add Deleted Items After Reload**
   - Admin Retailer Orders > Daily Requirement > Edited List: previously a deleted item was gone forever after Save + reload (the client-side `deletedItems` state got wiped). Purchase teams working across shifts couldn't restore an item once removed.
   - Fix: on every load of a saved DPR (and on toggling back into the Edited List tab), compute `deletedItems = Original (from indents) - Saved (edited list)` by `productId` diff. The existing "Deleted items (N): + Re-add item... / Re-add All" UI now stays populated across sessions so any item can be brought back with a single click, preserving the same shape as the other rows.

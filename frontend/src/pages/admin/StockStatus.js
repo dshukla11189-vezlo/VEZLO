@@ -50,6 +50,10 @@ export default function StockStatus() {
   const [filterDate, setFilterDate] = useState(new Date().toISOString().split('T')[0]);
   const [filterProduct, setFilterProduct] = useState('all');
   const [isHistoricalView, setIsHistoricalView] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  // Sort states - default sort is by closing (server-side) so keep sortField null initially
+  const [sortField, setSortField] = useState(null);
+  const [sortDir, setSortDir] = useState('asc');
   
   // Edit states
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -435,10 +439,48 @@ export default function StockStatus() {
   };
 
   // Filter stock status by product - Also filter out items with zero opening qty
-  const filteredStockStatus = (filterProduct === 'all' 
+  const baseFilteredStockStatus = (filterProduct === 'all' 
     ? stockStatus 
     : stockStatus.filter(s => s.product_id === filterProduct)
   ).filter(s => s.opening_qty > 0 || s.purchase_qty > 0 || s.dispatch_qty > 0);  // Only show items with activity
+
+  // Apply text search (product name) and column sort
+  const filteredStockStatus = (() => {
+    const q = searchQuery.trim().toLowerCase();
+    let rows = q
+      ? baseFilteredStockStatus.filter(s => (s.product_name || '').toLowerCase().includes(q))
+      : baseFilteredStockStatus;
+    if (sortField) {
+      const dir = sortDir === 'asc' ? 1 : -1;
+      const numFields = new Set(['opening_qty', 'avg_price', 'purchase_qty', 'dispatch_qty', 'closing_qty', 'wastage_qty', 'wastage_percent']);
+      rows = [...rows].sort((a, b) => {
+        let av, bv;
+        if (sortField === 'closing_qty') {
+          av = a.status === 'closed' ? (a.closing_qty || 0) : ((a.opening_qty || 0) + (a.purchase_qty || 0) - (a.dispatch_qty || 0));
+          bv = b.status === 'closed' ? (b.closing_qty || 0) : ((b.opening_qty || 0) + (b.purchase_qty || 0) - (b.dispatch_qty || 0));
+        } else if (numFields.has(sortField)) {
+          av = a[sortField] || 0;
+          bv = b[sortField] || 0;
+        } else {
+          av = (a[sortField] || '').toString().toLowerCase();
+          bv = (b[sortField] || '').toString().toLowerCase();
+        }
+        if (av < bv) return -1 * dir;
+        if (av > bv) return 1 * dir;
+        return 0;
+      });
+    }
+    return rows;
+  })();
+
+  const handleSort = (field) => {
+    if (sortField === field) {
+      setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortDir('asc');
+    }
+  };
 
   // Products that can be closed (have opening or purchase activity)
   const closableProducts = stockStatus.filter(s => 
@@ -620,9 +662,28 @@ export default function StockStatus() {
         {/* Stock Status Table */}
         <Card>
           <CardHeader className="py-3">
-            <CardTitle className="flex items-center justify-between text-base">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base">
               <span>Daily Stock Status</span>
-              <div className="flex gap-2 items-center">
+              <div className="flex flex-wrap gap-2 items-center">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search product..."
+                    data-testid="stock-status-search"
+                    className="h-8 pl-7 pr-2 text-xs border rounded-md focus:outline-none focus:ring-1 focus:ring-emerald-500 w-48"
+                  />
+                  <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1"
+                      title="Clear search"
+                    >×</button>
+                  )}
+                </div>
                 <Button size="sm" variant="outline" onClick={exportStockStatus} title="Export to Excel">
                   <FileSpreadsheet size={14} className="mr-1" /> Export
                 </Button>
@@ -645,30 +706,50 @@ export default function StockStatus() {
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 border-b">
                     <tr>
-                      <th className="p-2 text-left text-xs font-medium text-gray-500">PRODUCT</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">OPENING</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">PRICE</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">PURCHASE</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">DISPATCH</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">CLOSING</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">WASTAGE</th>
-                      <th className="p-2 text-right text-xs font-medium text-gray-500">%</th>
-                      <th className="p-2 text-center text-xs font-medium text-gray-500">STATUS</th>
+                      <th className="p-2 text-left text-xs font-medium text-gray-500 w-10">#</th>
+                      <th className="p-2 text-left text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('product_name')} data-testid="sort-product">
+                        PRODUCT {sortField === 'product_name' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('opening_qty')} data-testid="sort-opening">
+                        OPENING {sortField === 'opening_qty' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('avg_price')} data-testid="sort-price">
+                        PRICE {sortField === 'avg_price' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('purchase_qty')} data-testid="sort-purchase">
+                        PURCHASE {sortField === 'purchase_qty' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('dispatch_qty')} data-testid="sort-dispatch">
+                        DISPATCH {sortField === 'dispatch_qty' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('closing_qty')} data-testid="sort-closing">
+                        CLOSING {sortField === 'closing_qty' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('wastage_qty')} data-testid="sort-wastage">
+                        WASTAGE {sortField === 'wastage_qty' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-right text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('wastage_percent')} data-testid="sort-wastage-pct">
+                        % {sortField === 'wastage_percent' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
+                      <th className="p-2 text-center text-xs font-medium text-gray-500 cursor-pointer select-none hover:bg-gray-100" onClick={() => handleSort('status')} data-testid="sort-status">
+                        STATUS {sortField === 'status' ? (sortDir === 'asc' ? '▲' : '▼') : <span className="opacity-30">↕</span>}
+                      </th>
                       <th className="p-2 text-center text-xs font-medium text-gray-500">ACT</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredStockStatus.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="p-6 text-center text-gray-500 text-sm">
+                        <td colSpan={11} className="p-6 text-center text-gray-500 text-sm">
                           No stock data found for this date/product.
                         </td>
                       </tr>
                     ) : (
-                      filteredStockStatus.map((item) => {
+                      filteredStockStatus.map((item, idx) => {
                         const available = item.opening_qty + item.purchase_qty - item.dispatch_qty;
                         return (
                           <tr key={item.id} className={`border-b hover:bg-gray-50 ${item.status === 'closed' ? 'bg-green-50' : ''}`}>
+                            <td className="p-2 text-xs text-gray-500">{idx + 1}</td>
                             <td className="p-2 font-medium text-xs">{item.product_name}</td>
                             <td className="p-2 text-right text-xs">{item.opening_qty?.toFixed(2)}</td>
                             <td className="p-2 text-right text-xs">₹{item.avg_price?.toFixed(2)}</td>
@@ -746,7 +827,7 @@ export default function StockStatus() {
                   {filteredStockStatus.length > 0 && (
                     <tfoot>
                       <tr className="bg-gray-50 font-semibold">
-                        <td>TOTAL</td>
+                        <td colSpan={2} className="p-2">TOTAL</td>
                         <td className="text-right">{totalOpeningKg.toFixed(2)}</td>
                         <td className="text-right">-</td>
                         <td className="text-right text-green-600">+{totalPurchaseKg.toFixed(2)}</td>

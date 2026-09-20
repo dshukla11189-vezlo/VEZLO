@@ -2393,7 +2393,7 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-red-600">
                                     ₹{qcWastage.toLocaleString()}
                                     {qcPurchase > 0 && qcWastage > 0 && (
-                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(qcWastage / qcPurchase * 100)}`}>({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0)}`}>({((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                   <td className="p-2 text-right text-gray-400">—</td>
@@ -2449,7 +2449,7 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-red-500 text-sm">
                                           ₹{custWastage.toLocaleString()}
                                           {custPurchase > 0 && custWastage > 0 && (
-                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0)}`}>({((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0).toFixed(1)}%)</span>
                                           )}
                                         </td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
@@ -2551,7 +2551,7 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-red-600">
                                     ₹{retailWastage.toLocaleString()}
                                     {retailNetCogs > 0 && retailWastage > 0 && (
-                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(retailWastage / retailNetCogs * 100)}`}>({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((retailWastage + retailNetCogs) > 0 ? retailWastage / (retailWastage + retailNetCogs) * 100 : 0)}`}>({((retailWastage + retailNetCogs) > 0 ? retailWastage / (retailWastage + retailNetCogs) * 100 : 0).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                   <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
@@ -2639,7 +2639,7 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-red-500 text-sm">
                                               ₹{Math.round(custWastage).toLocaleString()}
                                               {custPurchase > 0 && custWastage > 0 && (
-                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0)}`}>({((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0).toFixed(1)}%)</span>
                                               )}
                                             </td>
                                             <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
@@ -2792,7 +2792,7 @@ export default function AdminDashboard() {
                                 <td className="p-2 text-right text-red-600">
                                   ₹{dayWastage.toLocaleString()}
                                   {dayPurchase > 0 && dayWastage > 0 && (
-                                    <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(dayWastage / dayPurchase * 100)}`}>({(dayWastage / dayPurchase * 100).toFixed(1)}%)</span>
+                                    <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((dayWastage + dayPurchase) > 0 ? dayWastage / (dayWastage + dayPurchase) * 100 : 0)}`}>({((dayWastage + dayPurchase) > 0 ? dayWastage / (dayWastage + dayPurchase) * 100 : 0).toFixed(1)}%)</span>
                                   )}
                                 </td>
                                 <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `-₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
@@ -2857,7 +2857,7 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-red-600">
                                     ₹{qcWastage.toLocaleString()}
                                     {qcPurchase > 0 && qcWastage > 0 && (
-                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(qcWastage / qcPurchase * 100)}`}>({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0)}`}>({((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                         <td className="p-2 text-right text-gray-400">-</td>
@@ -2916,7 +2916,7 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-red-500 text-sm">
                                           ₹{custWastage.toLocaleString()}
                                           {custPurchase > 0 && custWastage > 0 && (
-                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0)}`}>({((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0).toFixed(1)}%)</span>
                                           )}
                                         </td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
@@ -3016,7 +3016,7 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-red-600">
                                     ₹{retailWastage.toLocaleString()}
                                     {retailNetCogs > 0 && retailWastage > 0 && (
-                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(retailWastage / retailNetCogs * 100)}`}>({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((retailWastage + retailNetCogs) > 0 ? retailWastage / (retailWastage + retailNetCogs) * 100 : 0)}`}>({((retailWastage + retailNetCogs) > 0 ? retailWastage / (retailWastage + retailNetCogs) * 100 : 0).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                         <td className="p-2 text-right text-red-500">
@@ -3097,7 +3097,7 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-red-500 text-sm">
                                               ₹{Math.round(custWastage).toLocaleString()}
                                               {custPurchase > 0 && custWastage > 0 && (
-                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0)}`}>({((custWastage + custPurchase) > 0 ? custWastage / (custWastage + custPurchase) * 100 : 0).toFixed(1)}%)</span>
                                               )}
                                             </td>
                                               <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
@@ -3295,7 +3295,7 @@ export default function AdminDashboard() {
                             <td className="p-2 text-right text-red-700">
                               ₹{Math.round(totalWastage).toLocaleString()}
                               {totalPurchase > 0 && totalWastage > 0 && (
-                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(totalWastage / totalPurchase * 100)}`}>({(totalWastage / totalPurchase * 100).toFixed(1)}%)</span>
+                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((totalWastage + totalPurchase) > 0 ? totalWastage / (totalWastage + totalPurchase) * 100 : 0)}`}>({((totalWastage + totalPurchase) > 0 ? totalWastage / (totalWastage + totalPurchase) * 100 : 0).toFixed(1)}%)</span>
                               )}
                             </td>
                             <td className="p-2 text-right text-red-500">
@@ -5056,7 +5056,7 @@ export default function AdminDashboard() {
                       
                       const avgSP = totals.salesKg > 0 ? (totals.sales / totals.salesKg).toFixed(2) : 0;  // Avg SP per Kg
                       const avgPP = totals.purchaseQty > 0 ? (totals.purchase / totals.purchaseQty).toFixed(2) : 0;
-                      const wastagePct = totals.purchase > 0 ? ((totals.wastage / totals.purchase) * 100).toFixed(1) : 0;
+                      const wastagePct = (totals.wastage + totals.purchase) > 0 ? ((totals.wastage / (totals.wastage + totals.purchase)) * 100).toFixed(1) : 0;
                       const rejectionPct = totals.sales > 0 ? ((totals.rejection / totals.sales) * 100).toFixed(1) : 0;
                       const marginPct = totals.sales > 0 ? ((totals.grossProfit / totals.sales) * 100).toFixed(1) : 0;
                       

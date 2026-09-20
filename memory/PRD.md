@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **DPR: Re-Add Deleted Items After Reload**
+  - Admin Retailer Orders > Daily Requirement > Edited List: previously a deleted item was gone forever after Save + reload (the client-side `deletedItems` state got wiped). Purchase teams working across shifts couldn't restore an item once removed.
+  - Fix: on every load of a saved DPR (and on toggling back into the Edited List tab), compute `deletedItems = Original (from indents) - Saved (edited list)` by `productId` diff. The existing "Deleted items (N): + Re-add item... / Re-add All" UI now stays populated across sessions so any item can be brought back with a single click, preserving the same shape as the other rows.
+  - Files: `/app/frontend/src/pages/admin/RetailerOrders.js`.
+
 - **2026-02**: **Wastage % Formula Update: Wastage / (Wastage + Purchase)**
   - Admin Daily Dashboard > Daily P&L Breakdown: wastage % chip now uses `wastage / (wastage + purchase) * 100` instead of `wastage / purchase * 100`. Applied to all 8 display spots (QC L1 row, QC customer, Retail L1 row using net COGS, Retail customer, All-view day row, All-view QC sub-row, All-view Retail sub-row, All-view customer sub-row) plus the totals row in the retail-only P&L table.
   - Guarded against divide-by-zero: chip shows 0% when both wastage and purchase are zero.

@@ -5040,20 +5040,25 @@ export default function RetailerOrders() {
           // Default to saved view if saved data exists
           setDailyReqData(enrichedData);
           setDailyReqViewMode('saved');
+          // Compute deleted items = items present in Original (from indents) but missing from Saved
+          // Ensures items removed in previous sessions can still be re-added
+          const savedProductIds = new Set(enrichedData.map(it => it.productId));
+          const missing = requirementDataWithRemarks.filter(it => !savedProductIds.has(it.productId));
+          setDeletedItems(missing);
         } else {
           setSavedReqData([]);
           setDailyReqData(requirementDataWithRemarks);
           setDailyReqViewMode('original');
+          setDeletedItems([]);
         }
       } catch (e) {
         // No saved data, use original with previous remarks
         setSavedReqData([]);
         setDailyReqData(requirementDataWithRemarks);
         setDailyReqViewMode('original');
+        setDeletedItems([]);
       }
       
-      // Reset deleted items
-      setDeletedItems([]);
       setDailyReqSaved(true);
       
       // Show info about the calculation
@@ -11453,9 +11458,13 @@ export default function RetailerOrders() {
                       setDailyReqViewMode('saved');
                       if (savedReqData.length > 0) {
                         setDailyReqData([...savedReqData]);
+                        // Recompute deleted items = Original - Saved so they can still be re-added
+                        const savedIds = new Set(savedReqData.map(it => it.productId));
+                        setDeletedItems(originalReqData.filter(it => !savedIds.has(it.productId)));
                       } else {
                         // Copy from original to start editing
                         setDailyReqData([...originalReqData]);
+                        setDeletedItems([]);
                       }
                     }}
                     className={`h-8 text-xs ${dailyReqViewMode === 'saved' ? 'bg-green-600' : ''}`}

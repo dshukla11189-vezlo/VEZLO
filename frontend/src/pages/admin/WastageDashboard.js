@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
-import { AlertTriangle, TrendingDown, TrendingUp, DollarSign, Scale, Calendar, BarChart3, FileSpreadsheet, RefreshCw, ChevronDown, Printer } from 'lucide-react';
+import { AlertTriangle, TrendingDown, TrendingUp, DollarSign, Scale, Calendar, BarChart3, FileSpreadsheet, RefreshCw, ChevronDown, Printer, Search } from 'lucide-react';
 
 // Export utility function
 const exportToCSV = (data, filename, columns) => {
@@ -47,6 +47,7 @@ export default function WastageDashboard() {
   // Wastage table sort state (default: wastage_percent desc)
   const [wastageSortField, setWastageSortField] = useState('wastage_percent');
   const [wastageSortAsc, setWastageSortAsc] = useState(false);
+  const [wastageSearch, setWastageSearch] = useState('');
   
   // Persist selected period
   useEffect(() => {
@@ -142,10 +143,15 @@ export default function WastageDashboard() {
     localStorage.setItem('wastage_selectedDate', selectedWastageDate);
   }, [selectedWastageDate]);
   
-  // Sorted wastage products (mirrors Dashboard.js COGS sort pattern)
+  // Sorted + searched wastage products (mirrors Dashboard.js COGS sort pattern)
   const sortedWastageProducts = useMemo(() => {
     if (!selectedDateWastage?.products) return [];
-    const filtered = [...selectedDateWastage.products];
+    let filtered = [...selectedDateWastage.products];
+    // Apply search filter (by product name)
+    const q = wastageSearch.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(p => (getProductName(p) || '').toLowerCase().includes(q));
+    }
     filtered.sort((a, b) => {
       let aVal, bVal;
       if (wastageSortField === 'product_name') {
@@ -165,7 +171,7 @@ export default function WastageDashboard() {
       return wastageSortAsc ? aVal - bVal : bVal - aVal;
     });
     return filtered;
-  }, [selectedDateWastage, wastageSortField, wastageSortAsc, getProductName]);
+  }, [selectedDateWastage, wastageSortField, wastageSortAsc, getProductName, wastageSearch]);
 
   // Export date range state
   const [exportStartDate, setExportStartDate] = useState(() => {
@@ -937,9 +943,32 @@ export default function WastageDashboard() {
             </div>
           ) : selectedDateWastage && selectedDateWastage.products?.length > 0 ? (
             <div className="overflow-x-auto">
+              <div className="mb-3 flex items-center justify-between gap-2 flex-wrap">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={wastageSearch}
+                    onChange={(e) => setWastageSearch(e.target.value)}
+                    placeholder="Search product..."
+                    data-testid="wastage-search"
+                    className="h-8 pl-7 pr-6 text-xs border rounded-md focus:outline-none focus:ring-1 focus:ring-red-500 w-56"
+                  />
+                  <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+                  {wastageSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setWastageSearch('')}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs px-1"
+                      title="Clear search"
+                    >×</button>
+                  )}
+                </div>
+                <span className="text-xs text-gray-500">Showing {sortedWastageProducts.length} of {selectedDateWastage.products.length}</span>
+              </div>
               <table className="w-full text-sm">
                 <thead className="bg-red-50">
                   <tr>
+                    <th className="p-2 text-left font-medium text-red-700 w-10">#</th>
                     <th className="p-2 text-left font-medium text-red-700 cursor-pointer hover:bg-red-100"
                         onClick={() => {
                           if (wastageSortField === 'product_name') setWastageSortAsc(!wastageSortAsc);
@@ -1014,6 +1043,7 @@ export default function WastageDashboard() {
                     const isDozen = unit === 'Dozen';
                     return (
                       <tr key={idx} className={`border-b ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50'} ${isDozen ? 'bg-amber-50' : ''}`}>
+                        <td className="p-2 text-xs text-gray-500">{idx + 1}</td>
                         <td className="p-2 font-medium">{getProductName(product)}</td>
                         <td className="p-2 text-center">
                           <span className={`px-1.5 py-0.5 rounded text-xs font-medium ${isDozen ? 'bg-amber-100 text-amber-700' : 'bg-gray-100 text-gray-600'}`}>
@@ -1040,7 +1070,7 @@ export default function WastageDashboard() {
                 </tbody>
                 <tfoot className="bg-red-100 font-semibold">
                   <tr>
-                    <td className="p-2">Total ({selectedDateWastage.products.length} products)</td>
+                    <td className="p-2" colSpan={2}>Total ({selectedDateWastage.products.length} products)</td>
                     <td className="p-2 text-center">-</td>
                     <td className="p-2 text-right">-</td>
                     <td className="p-2 text-right">-</td>

@@ -18,6 +18,10 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Wastage Dashboard: Search + S.No.**
+  - Wastage Dashboard products detail table (per-date drill-down) now has: a product-name search input with clear button above the table, and a `#` serial number column as the first column. Existing sortable column headers (product, opening, purchase, dispatch, closing, closing value, wastage, wastage value, %) remain untouched. TOTAL footer row updated to colSpan={2} to accommodate the new column. Search filter is combined with the existing sort so results respect both.
+  - Files: `/app/frontend/src/pages/admin/WastageDashboard.js`.
+
 - **2026-02**: **Stock Status: Search + Sort + S.No.**
   - Admin Stock Status > Daily Stock Status table now has: (1) a search input in the header that filters by product name, (2) clickable sortable column headers for Product / Opening / Price / Purchase / Dispatch / Closing / Wastage / % / Status with ascending-descending toggle and ▲▼/↕ indicators, (3) a "#" serial number column as the first column. TOTAL row updated to colSpan={2} to accommodate.
   - Closing sort uses computed `available = opening + purchase - dispatch` when the row is not yet closed so open rows still sort meaningfully.

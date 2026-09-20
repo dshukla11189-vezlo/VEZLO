@@ -159,7 +159,23 @@ def compute_invoice_payment_buckets(
     commission_pct = invoice.get("commission_percentage", 0) or 0
     commission_amount = invoice.get("commission_amount", 0) or 0
     paid_amount = invoice.get("paid_amount", 0) or 0
-    total_credit_adjusted = invoice.get("total_credit_adjusted", 0) or 0
+    # Derive total_credit_adjusted from the credit_note_adjustments array at
+    # read time so a stale stored value can never drive final_payable /
+    # remaining_amount out of sync with the underlying CN records. This
+    # mirrors the reconcile endpoint (~lines 4474-4520) and payment-delete
+    # path (~lines 2636-2662). If the array is empty we fall back to the
+    # stored total for backwards-compat with legacy invoices that only
+    # have the aggregate.
+    _adjustments = invoice.get("credit_note_adjustments") or []
+    _derived_credit = sum(
+        (a.get("adjusted_amount", a.get("amount", 0)) or 0)
+        for a in _adjustments
+        if isinstance(a, dict)
+    )
+    if _derived_credit > 0:
+        total_credit_adjusted = _derived_credit
+    else:
+        total_credit_adjusted = invoice.get("total_credit_adjusted", 0) or 0
     
     # Calculate net_payable based on retailer model
     if is_full_upfront:
@@ -3197,6 +3213,7 @@ async def adjust_credit_note(
     
     total_adjusted = 0
     adjustment_records = []
+    new_invoice_adjustments = []  # Canonical format for retailer_invoices.credit_note_adjustments
     
     for adj in adjustments:
         cn_id = adj.get("credit_note_id")
@@ -3245,15 +3262,55 @@ async def adjust_credit_note(
             "credit_note_number": credit_note.get("credit_note_number"),
             "amount_adjusted": actual_adj
         })
+        # Canonical shape used by reconcile / read paths
+        new_invoice_adjustments.append({
+            "credit_note_id": cn_id,
+            "credit_note_number": credit_note.get("credit_note_number"),
+            "adjusted_amount": round(actual_adj, 2),
+            "date": adjustment_record["date"]
+        })
     
-    # Update invoice with credit adjustment info
+    # Update invoice with credit adjustment info.
+    # Mirrors reconcile endpoint (~lines 4474-4520) and payment-delete
+    # path (~lines 2636-2662): merge into canonical `credit_note_adjustments`,
+    # recompute total_credit_adjusted, final_payable, remaining_amount, and
+    # refresh payment_status so Payment Summary can never drift.
     if total_adjusted > 0:
+        existing_adjustments = invoice.get("credit_note_adjustments", []) or []
+        # Normalise existing entries to dict form (drop any legacy strings)
+        normalised_existing = [a for a in existing_adjustments if isinstance(a, dict)]
+        merged_adjustments = normalised_existing + new_invoice_adjustments
+        
+        recomputed_total_credit_adjusted = sum(
+            (a.get("adjusted_amount", a.get("amount", 0)) or 0)
+            for a in merged_adjustments
+            if isinstance(a, dict)
+        )
+        net_payable = float(invoice.get("net_payable", 0) or 0)
+        paid_amount = float(invoice.get("paid_amount", 0) or 0)
+        recomputed_final_payable = net_payable - recomputed_total_credit_adjusted
+        remaining_amount = max(0, recomputed_final_payable - paid_amount)
+        
+        if recomputed_final_payable <= 0.01 or paid_amount >= recomputed_final_payable - 0.01:
+            new_payment_status = "paid"
+        elif paid_amount > 0 or recomputed_total_credit_adjusted > 0:
+            new_payment_status = "partial"
+        else:
+            new_payment_status = "pending"
+        
         await db.retailer_invoices.update_one(
             {"id": invoice_id},
             {
                 "$set": {
+                    "credit_note_adjustments": merged_adjustments,
+                    "total_credit_adjusted": round(recomputed_total_credit_adjusted, 2),
+                    "final_payable": round(recomputed_final_payable, 2),
+                    "remaining_amount": round(remaining_amount, 2),
+                    "status": new_payment_status,
+                    "payment_status": new_payment_status,
+                    # Legacy fields kept for backwards-compat with existing UI
                     "credit_adjusted": True,
-                    "credit_adjustment_amount": total_adjusted,
+                    "credit_adjustment_amount": round(recomputed_total_credit_adjusted, 2),
                     "credit_adjustments": adjustment_records,
                     "updated_at": datetime.now(timezone.utc)
                 }
@@ -6632,6 +6689,7 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
     # Process credit note adjustments first
     total_credit_applied = 0
     credit_adjustment_records = []
+    new_invoice_adjustments = []  # Canonical shape for retailer_invoices.credit_note_adjustments
     
     for adj in credit_adjustments:
         cn_id = adj.get("credit_note_id")
@@ -6685,21 +6743,39 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
             "credit_note_number": adj.get("credit_note_number") or credit_note.get("credit_note_number"),
             "amount_adjusted": actual_adj
         })
+        # Canonical shape used by reconcile / read paths
+        new_invoice_adjustments.append({
+            "credit_note_id": cn_id,
+            "credit_note_number": adj.get("credit_note_number") or credit_note.get("credit_note_number"),
+            "adjusted_amount": round(actual_adj, 2),
+            "date": payment_date
+        })
     
-    # Calculate new paid amount (cash + credit adjustments)
+    # Calculate new paid amount (cash only - credit is tracked via total_credit_adjusted)
     current_paid = invoice.get("paid_amount", 0)
-    new_paid = current_paid + amount + total_credit_applied
-    net_payable = invoice.get("net_payable", 0)
-    total_credit_adjusted = invoice.get("total_credit_adjusted", 0) or 0
+    new_paid = current_paid + amount
+    net_payable = float(invoice.get("net_payable", 0) or 0)
     
-    # Final payable after credit adjustments
-    final_payable_after_credit = net_payable - total_credit_adjusted - total_credit_applied
+    # Merge canonical credit_note_adjustments and recompute totals.
+    # Mirrors reconcile endpoint (~lines 4474-4520) and payment-delete
+    # path (~lines 2636-2662) so Payment Summary can never drift.
+    existing_adjustments = invoice.get("credit_note_adjustments", []) or []
+    normalised_existing = [a for a in existing_adjustments if isinstance(a, dict)]
+    merged_adjustments = normalised_existing + new_invoice_adjustments
+    
+    recomputed_total_credit_adjusted = sum(
+        (a.get("adjusted_amount", a.get("amount", 0)) or 0)
+        for a in merged_adjustments
+        if isinstance(a, dict)
+    )
+    recomputed_final_payable = net_payable - recomputed_total_credit_adjusted
+    remaining_amount = max(0, recomputed_final_payable - new_paid)
     
     # Determine payment status (use tolerance for floating point comparison)
     # Check against credit-adjusted final_payable, not raw net_payable
-    if new_paid >= final_payable_after_credit - 0.01:  # Tolerance of 0.01 for floating point precision
+    if recomputed_final_payable <= 0.01 or new_paid >= recomputed_final_payable - 0.01:
         new_status = "paid"
-    elif new_paid > 0:
+    elif new_paid > 0 or recomputed_total_credit_adjusted > 0:
         new_status = "partial"
     else:
         new_status = "pending"
@@ -6728,17 +6804,24 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
     }
     await db.retailer_payments.insert_one(payment_doc)
     
-    # Update the invoice with new paid amount, status, and payment_date
+    # Update the invoice with new paid amount, status, payment_date, and
+    # canonical credit adjustment fields (credit_note_adjustments,
+    # total_credit_adjusted, final_payable, remaining_amount, payment_status)
     invoice_update = {
         "paid_amount": round(new_paid, 2),
+        "remaining_amount": round(remaining_amount, 2),
         "status": new_status,
-        "payment_date": payment_date  # Track when payment was received
+        "payment_status": new_status,
+        "payment_date": payment_date,  # Track when payment was received
+        "total_credit_adjusted": round(recomputed_total_credit_adjusted, 2),
+        "final_payable": round(recomputed_final_payable, 2),
+        "credit_note_adjustments": merged_adjustments,
     }
     
-    # If credit notes were applied, track them on the invoice too
+    # Legacy fields (kept for backwards compatibility with existing UI)
     if total_credit_applied > 0:
         invoice_update["credit_adjusted"] = True
-        invoice_update["credit_adjustment_amount"] = total_credit_applied
+        invoice_update["credit_adjustment_amount"] = round(recomputed_total_credit_adjusted, 2)
         invoice_update["credit_adjustments"] = credit_adjustment_records
     
     await db.retailer_invoices.update_one(
@@ -10252,14 +10335,34 @@ async def compute_retailer_payment_summary(retailer_id: str, start_date: str = N
     # Fetch invoices with full details
     invoices = await db.retailer_invoices.find(query, {"_id": 0}).sort("invoice_date", -1).to_list(500)
     
-    # Calculate totals - use final_payable if credit notes were adjusted
+    # Helper: derive total_credit_adjusted for a single invoice from the
+    # canonical credit_note_adjustments array. Falls back to the stored
+    # aggregate for legacy invoices that don't have the array populated.
+    # This mirrors the reconcile endpoint (~lines 4474-4520) and payment-delete
+    # path (~lines 2636-2662) so the summary card and payment subtab can
+    # never diverge.
+    def _derive_credit_adjusted(inv: dict) -> float:
+        adjustments = inv.get("credit_note_adjustments") or []
+        derived = sum(
+            (a.get("adjusted_amount", a.get("amount", 0)) or 0)
+            for a in adjustments
+            if isinstance(a, dict)
+        )
+        if derived > 0:
+            return derived
+        return inv.get("total_credit_adjusted", 0) or 0
+    
+    # Calculate totals - derive final_payable at read time so it can never
+    # drift from the underlying credit_note_adjustments.
     total_gross = sum(inv.get("gross_value", 0) or 0 for inv in invoices)
     total_reject = sum(inv.get("rejection_amount", 0) or 0 for inv in invoices)
     total_mrp = sum(inv.get("total_mrp_value", 0) or 0 for inv in invoices)
     total_commission = sum(inv.get("commission_amount", 0) or 0 for inv in invoices)
-    total_credit_adjusted = sum(inv.get("total_credit_adjusted", 0) or 0 for inv in invoices)
-    # Use final_payable (after credit notes) if available, otherwise net_payable
-    total_payable = sum((inv.get("final_payable") if inv.get("final_payable") is not None else inv.get("net_payable", 0)) or 0 for inv in invoices)
+    total_credit_adjusted = sum(_derive_credit_adjusted(inv) for inv in invoices)
+    total_payable = sum(
+        max(0, (inv.get("net_payable", 0) or 0) - _derive_credit_adjusted(inv))
+        for inv in invoices
+    )
     total_paid = sum(inv.get("paid_amount", 0) or 0 for inv in invoices)
     total_net_due = total_payable - total_paid
     
@@ -10270,9 +10373,11 @@ async def compute_retailer_payment_summary(retailer_id: str, start_date: str = N
         reject = inv.get("rejection_amount", 0) or 0
         mrp = inv.get("total_mrp_value", 0) or 0
         commission = inv.get("commission_amount", 0) or 0
-        credit_adjusted = inv.get("total_credit_adjusted", 0) or 0
-        # Use final_payable (after credit notes) if available, otherwise net_payable
-        payable = (inv.get("final_payable") if inv.get("final_payable") is not None else inv.get("net_payable", 0)) or 0
+        net_payable = inv.get("net_payable", 0) or 0
+        credit_adjusted = _derive_credit_adjusted(inv)
+        # Always derive final_payable from net_payable - credit_adjusted at
+        # read time - never trust the stored value alone.
+        payable = max(0, net_payable - credit_adjusted)
         paid = inv.get("paid_amount", 0) or 0
         net_due = payable - paid
         
@@ -10286,7 +10391,7 @@ async def compute_retailer_payment_summary(retailer_id: str, start_date: str = N
             "rejection_amount": round(reject, 2),
             "total_mrp_value": round(mrp, 2),
             "commission_amount": round(commission, 2),
-            "net_payable": round(inv.get("net_payable", 0) or 0, 2),
+            "net_payable": round(net_payable, 2),
             "total_credit_adjusted": round(credit_adjusted, 2),
             "final_payable": round(payable, 2),
             "paid_amount": round(paid, 2),

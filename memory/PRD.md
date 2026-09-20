@@ -18,6 +18,15 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Credit Note Adjust + Payment Record: Recompute final_payable / total_credit_adjusted (write + read)**
+  - `POST /retailer-credit-notes/adjust` (invoice `$set` block) now merges new CN entries into the canonical `credit_note_adjustments` array, recomputes `total_credit_adjusted = sum(adjusted_amount)`, `final_payable = net_payable - total_credit_adjusted`, `remaining_amount`, and refreshes `payment_status` — mirroring the reconcile endpoint and the payment-delete path.
+  - `POST /retailer-invoices/{id}/payment` (`record_invoice_payment`) does the same: appends canonical `credit_note_adjustments`, recomputes `total_credit_adjusted` / `final_payable` / `remaining_amount` / `payment_status` from the merged array. `paid_amount` is now cash-only (aligned with reconcile's assumption); credit is tracked separately via `total_credit_adjusted`.
+  - **Read-time derivation** (safety net against future drift):
+    - `compute_invoice_payment_buckets` (~line 162): derives `total_credit_adjusted` by summing `adjusted_amount` (fallback `amount`) across `credit_note_adjustments`; falls back to the stored aggregate only when the array is empty (legacy invoices).
+    - `compute_retailer_payment_summary` (~line 10253): same derivation applied per-invoice and to totals. `final_payable = max(0, net_payable - derived_credit_adjusted)` is always computed at read time — never trusts the stored `final_payable` value alone.
+  - New regression tests in `/app/backend/tests/test_credit_note_derive_final_payable.py` (5 cases: fresh array, empty array fallback, missing fields, legacy `amount` key alias, non-dict entries). All passing.
+  - Verified via curl on retailer `jameel@gmail.com`: 9 invoices with mixed CN adjustments → zero final_payable mismatches vs derived `net_payable - total_credit_adjusted`.
+
 - **2026-02**: **Retailer Payment Summary: Remove Reject Column (match Admin closer)**
   - Removed the `Reject` column from the retailer Payment Summary modal (header, row cells, TOTALS footer, and CSV export headers/rows). Rejection amount is already baked into MRP so the column was redundant on the retailer side.
   - Retailer columns now: `#, Date, Invoice #, Gross, MRP, Comm., Payable, CR Adj, Final, Paid, Net Due, Status`. Empty-state colSpan reduced from 13 → 12. TOTAL row unaffected (no rejection td anymore).

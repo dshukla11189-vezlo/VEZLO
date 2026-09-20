@@ -784,7 +784,7 @@ export default function AdminDashboard() {
       let rejectionByDate = {};
       if (customerType === 'Retail' && retailerId) {
         try {
-          const rejResponse = await api.get(`/api/retailer-rejections?from_date=${customerDetailDateFrom}&to_date=${customerDetailDateTo}`);
+          const rejResponse = await api.get(`/api/retailer-rejections?start_date=${customerDetailDateFrom}&end_date=${customerDetailDateTo}&retailer_id=${encodeURIComponent(retailerId)}`);
           const rejections = rejResponse.data || [];
           rejections.forEach(rej => {
             if (rej.retailer_id === retailerId) {

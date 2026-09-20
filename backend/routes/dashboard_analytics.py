@@ -1369,7 +1369,7 @@ async def get_pnl_report(
     # Fetch all procurements to calculate average purchase price per product
     all_procurements = await db.procurements.find({
         "date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     
     product_purchase_totals = {}  # {product: {amount: X, qty: Y}}
     for proc in all_procurements:
@@ -1402,9 +1402,11 @@ async def get_pnl_report(
             avg_price_by_product[product] = 0
     
     # ========== RETAILER SALES (from Retailer Dispatches - GROSS MRP) ==========
+    # Fetch all dispatches in range. Previously capped at 1000 which caused the
+    # Customer P&L drill-down to silently drop data past ~Aug 20 for wide ranges.
     retailer_dispatches = await db.retailer_dispatches.find({
         "dispatch_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     
     # Fetch all retailers to get company names
     all_retailers = await db.users.find({"role": "retailer"}, {"_id": 0}).to_list(500)
@@ -2221,7 +2223,7 @@ async def get_pnl_report(
     # ========== VARIABLE EXPENSES ==========
     variable_expenses = await db.variable_expenses.find({
         "date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     
     variable_by_category = {}
     total_variable = 0

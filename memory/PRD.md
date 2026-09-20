@@ -18,6 +18,12 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Customer P&L Missing Data After Aug 20**
+  - Symptom: In production, the Dashboard → Customer → Retail → View Details → Customer P&L modal cut off around Aug 20 for retailers like Tamanna Mart and Jai Bhawani when the date range spanned wide (e.g. May 1 to Sep 29). Rows past Aug 20 were silently dropped.
+  - Root cause: `/api/reports/pnl` in `dashboard_analytics.py` fetched retailer dispatches, procurements, and variable expenses with `.to_list(1000)`. With ~152 days × 33 retailers, retailer_dispatches easily exceeded 1000 records, and Mongo's natural order returned the oldest 1000, truncating everything after ~Aug 20.
+  - Fix (backend): switched all three queries at lines 1372, 1407, 2224 to `.to_list(None)` (unlimited within the tight date filter). Verified: response now includes 142 daily rows (was ~112), 31 days on/after Aug 20, latest date Sep 19.
+  - Fix (frontend `admin/Dashboard.js`): `loadCustomerDetail` was calling `/api/retailer-rejections` with `from_date`/`to_date` but the backend accepts `start_date`/`end_date`; also now passes `retailer_id` server-side instead of filtering client-side. Both align with the actual API signature and cap.
+
 - **2026-02**: **Excess Credit Note Duplicate Handling**
   - Backend `/api/retailer-credit-notes/from-excess` duplicate check now matches on `original_invoice_id + source='excess_payment' + amount (rounded 2 dp)` (was previously just invoice+source). Duplicates return **HTTP 409** with a structured detail: `credit_note_number, amount, created_at, original_invoice_number`. Different amounts on the same invoice are now allowed.
   - Frontend `handleCreateExcessCreditNote`: on 409 with object detail, opens a new `AlertDialog` (`excess-cn-duplicate-dialog`) showing the existing CN number, amount, invoice, and creation time formatted in IST — instead of a plain toast.

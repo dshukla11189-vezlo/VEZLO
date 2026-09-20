@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Admin Retailer Orders: Avg Net Sales & Rejection % Respect Rejection Loss Date Pickers + New Column**
+  - The two summary cards (Avg Net Sales, Rejection %) sitting under Rejection Loss on the Retailers tab now respect the Rejection Loss date pickers. If the pickers are left at their defaults (RETAIL_LAUNCH_DATE → today) the classic "15 oldest of last 21 delivered days" logic is preserved; if the user changes either picker, the cards recompute across ALL delivered days inside the selected range.
+  - Card labels, hint text, and both drilldown modal titles/copy update to reflect either "(15d)" or "(Selected Range)" so it's obvious what is being shown.
+  - Added new column **Avg Sales Per Retailer / Qty** to the Avg Net Sales modal (visible only in All Retailers mode) computed as `netSales / retailerCount` and `netQty / retailerCount` per row. data-testid `avg-net-sales-per-retailer-header` / `-DATE`.
+
 - **2026-02**: **Daily P&L: Purchase % Column + Color-Coded Wastage & Purchase %**
   - Purchase column now shows a small `(X.X%)` next to the absolute value, computed as `purchase / sales`. Applied to L1 date row (QC, Retail, All), L3 customer row (all modes), and TOTAL footer.
   - Added color-coding helpers (`wastagePctClass`, `purchasePctClass`) at the top of Dashboard.js:

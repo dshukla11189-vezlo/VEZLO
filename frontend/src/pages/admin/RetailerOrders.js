@@ -9927,37 +9927,56 @@ export default function RetailerOrders() {
     [retailers]
   );
 
-  // V2 — 15-day rolling Net Sales & Rejection % for admin panel
+  // V2 — Rolling Net Sales & Rejection % for admin panel.
+  // Default (date pickers untouched): show the 15 oldest of the last 21 delivered days,
+  // dropping the newest 6 whose rejection data is still trickling in.
+  // Custom date range: aggregate across ALL delivered days that fall inside the
+  // Rejection Loss date pickers so the number tracks whatever the user chose.
   const adminNetSalesAndRejection15d = useMemo(() => {
     // Retailer-scope
     const scopedDispatches = (allDispatchesForRejection || []).filter(d => !selectedRetailer || d.retailer_id === selectedRetailer);
     const scopedRejections = (rejections || []).filter(r => !selectedRetailer || r.retailer_id === selectedRetailer);
 
-    // W-21: Fetch 21 distinct delivered days (in scope), DESC
+    // Detect if the Rejection Loss date pickers have been customized.
+    // Initial state is RETAIL_LAUNCH_DATE -> today (getISTDate).
+    const isCustomRange = (rejectionLossDateFrom && rejectionLossDateFrom !== RETAIL_LAUNCH_DATE)
+      || (rejectionLossDateTo && rejectionLossDateTo !== getISTDate());
+
+    // Collect all distinct delivered days for the current retailer scope
     const dispatchDateSet = new Set();
     scopedDispatches.forEach(d => {
       const dd = (d.dispatch_date || '').split('T')[0];
       if (dd) dispatchDateSet.add(dd);
     });
-    const top21 = Array.from(dispatchDateSet).sort((a, b) => b.localeCompare(a)).slice(0, 21);
-    
-    // W-21: Use only the 15 OLDEST of those 21 (drop the 6 most recent)
-    const oldest15 = top21.slice(6, 21);
-    const oldest15Set = new Set(oldest15);
-    const deliveredDaysCount = oldest15.length;
-    const windowSize = top21.length;
 
-    // Per-day aggregation + per-day retailer set ONLY for dates in oldest15
+    let targetDates;
+    let windowSize;
+    if (isCustomRange) {
+      // All delivered days inside the picker range (inclusive)
+      targetDates = Array.from(dispatchDateSet)
+        .filter(dd => (!rejectionLossDateFrom || dd >= rejectionLossDateFrom) && (!rejectionLossDateTo || dd <= rejectionLossDateTo))
+        .sort((a, b) => b.localeCompare(a));
+      windowSize = targetDates.length;
+    } else {
+      // Default: last 21 delivered days, drop newest 6, use oldest 15
+      const top21 = Array.from(dispatchDateSet).sort((a, b) => b.localeCompare(a)).slice(0, 21);
+      targetDates = top21.slice(6, 21);
+      windowSize = top21.length;
+    }
+    const targetSet = new Set(targetDates);
+    const deliveredDaysCount = targetDates.length;
+
+    // Per-day aggregation + per-day retailer set ONLY for target dates
     const dayData = {};
     const retailersByDay = {};
-    oldest15.forEach(dd => {
+    targetDates.forEach(dd => {
       dayData[dd] = { grossValue: 0, grossQty: 0, rejValue: 0, rejQty: 0, products: {} };
       retailersByDay[dd] = new Set();
     });
 
     scopedDispatches.forEach(d => {
       const dd = (d.dispatch_date || '').split('T')[0];
-      if (!oldest15Set.has(dd)) return;
+      if (!targetSet.has(dd)) return;
       if (d.retailer_id) retailersByDay[dd].add(d.retailer_id);
       const mrp = (d.total_mrp_value && d.total_mrp_value > 0)
         ? d.total_mrp_value
@@ -9975,7 +9994,7 @@ export default function RetailerOrders() {
 
     scopedRejections.forEach(r => {
       const rd = (r.rejection_date || '').split('T')[0];
-      if (!oldest15Set.has(rd)) return;
+      if (!targetSet.has(rd)) return;
       if (!dayData[rd]) return;
       dayData[rd].rejValue += (r.rejection_value || 0);
       dayData[rd].rejQty += (r.quantity || 0);
@@ -9985,26 +10004,26 @@ export default function RetailerOrders() {
       dayData[rd].products[pid].rejQty += (r.quantity || 0);
     });
 
-    // Avg Net Sales — W4-revised per-day-per-retailer averaging for All Retailers mode:
+    // Avg Net Sales — per-day-per-retailer averaging when in All Retailers mode:
     //   Specific retailer: retailerCountThatDay is always 1, so per-day figure = dayNet.
     //   All Retailers: retailerCountThatDay = number of distinct retailers who received a dispatch that day.
-    //   For each of the 15 oldest delivered days: per_day_per_retailer_avg = dayNet / retailerCountThatDay.
+    //   For each target day: per_day_per_retailer_avg = dayNet / retailerCountThatDay.
     //   avgNetSales = sum(per_day_per_retailer_avg) / deliveredDaysCount.
     let sumPerDayPerRetailerAvg = 0;
-    oldest15.forEach(dd => {
+    targetDates.forEach(dd => {
       const dayNet = dayData[dd].grossValue - dayData[dd].rejValue;
       const retailerCountThatDay = selectedRetailer ? 1 : (retailersByDay[dd].size || 1);
       sumPerDayPerRetailerAvg += (dayNet / retailerCountThatDay);
     });
     const avgNetSales = deliveredDaysCount > 0 ? sumPerDayPerRetailerAvg / deliveredDaysCount : 0;
 
-    // Rejection % from ALL 15 oldest days (no separate 8-day slice anymore)
+    // Rejection % from ALL target days
     let rejQty = 0, supQty = 0;
-    oldest15.forEach(dd => { supQty += dayData[dd].grossQty; rejQty += dayData[dd].rejQty; });
+    targetDates.forEach(dd => { supQty += dayData[dd].grossQty; rejQty += dayData[dd].rejQty; });
     const rejectionPct = supQty > 0 ? (rejQty / supQty) * 100 : null;
 
-    // Modal arrays — sorted newest-first from oldest15 (15 rows each)
-    const netSalesRows = oldest15.sort((a, b) => b.localeCompare(a)).map(dd => {
+    // Modal arrays — sorted newest-first
+    const netSalesRows = [...targetDates].sort((a, b) => b.localeCompare(a)).map(dd => {
       const day = dayData[dd];
       return {
         date: dd,
@@ -10016,14 +10035,21 @@ export default function RetailerOrders() {
         products: day.products,
       };
     });
-    const rejectionPctRows = oldest15.sort((a, b) => b.localeCompare(a)).map(dd => {
+    const rejectionPctRows = [...targetDates].sort((a, b) => b.localeCompare(a)).map(dd => {
       const day = dayData[dd];
       const pct = day.grossQty > 0 ? (day.rejQty / day.grossQty) * 100 : null;
       return { date: dd, rejectionPct: pct };
     });
 
-    return { avgNetSales, deliveredDaysCount, windowSize, rejectionPct, netSalesRows, rejectionPctRows, isAllRetailers: !selectedRetailer };
-  }, [allDispatchesForRejection, rejections, selectedRetailer, activeRetailers]);
+    return {
+      avgNetSales, deliveredDaysCount, windowSize, rejectionPct,
+      netSalesRows, rejectionPctRows,
+      isAllRetailers: !selectedRetailer,
+      isCustomRange,
+      rangeFrom: rejectionLossDateFrom,
+      rangeTo: rejectionLossDateTo,
+    };
+  }, [allDispatchesForRejection, rejections, selectedRetailer, activeRetailers, rejectionLossDateFrom, rejectionLossDateTo]);
 
   // Per-invoice date-aware effective net payable — mirrors the per-row pattern in the Invoice list at 11750-11758
   // and the Payment Summary flow at getSelectedInvoicesData ~line 2187.
@@ -10508,11 +10534,15 @@ export default function RetailerOrders() {
         {/* V2 — Avg Net Sales & Rejection % (15d rolling) — sits between Rejection Loss (red) and Earnings (green) */}
         <div className="grid grid-cols-2 gap-3 mb-4">
           <div className="bg-gradient-to-br from-blue-50 to-white rounded-lg border border-blue-200 p-3">
-            <p className="text-xs text-blue-600 font-semibold uppercase tracking-wide mb-1">Avg Net Sales (15d)</p>
+            <p className="text-xs text-blue-600 font-semibold uppercase tracking-wide mb-1">
+              Avg Net Sales {adminNetSalesAndRejection15d.isCustomRange ? '(Selected Range)' : '(15d)'}
+            </p>
             <p className="text-xl font-bold text-blue-800">{formatCurrency(adminNetSalesAndRejection15d.avgNetSales)}</p>
             <p className="text-[10px] text-gray-500 mt-1">
               {adminNetSalesAndRejection15d.isAllRetailers ? 'avg per retailer, ' : ''}
-              15 oldest of last {adminNetSalesAndRejection15d.windowSize || 21} days
+              {adminNetSalesAndRejection15d.isCustomRange
+                ? `${adminNetSalesAndRejection15d.deliveredDaysCount} delivered day${adminNetSalesAndRejection15d.deliveredDaysCount === 1 ? '' : 's'} in selected range`
+                : `15 oldest of last ${adminNetSalesAndRejection15d.windowSize || 21} days`}
             </p>
             <button
               onClick={() => setAdminNetSalesModalOpen(true)}
@@ -10522,13 +10552,17 @@ export default function RetailerOrders() {
             </button>
           </div>
           <div className="bg-gradient-to-br from-orange-50 to-white rounded-lg border border-orange-200 p-3">
-            <p className="text-xs text-orange-600 font-semibold uppercase tracking-wide mb-1">Rejection % (15d)</p>
+            <p className="text-xs text-orange-600 font-semibold uppercase tracking-wide mb-1">
+              Rejection % {adminNetSalesAndRejection15d.isCustomRange ? '(Selected Range)' : '(15d)'}
+            </p>
             <p className="text-xl font-bold text-orange-800">
               {adminNetSalesAndRejection15d.rejectionPct !== null ? `${adminNetSalesAndRejection15d.rejectionPct.toFixed(1)}%` : '—'}
             </p>
             <p className="text-[10px] text-gray-500 mt-1">
               {adminNetSalesAndRejection15d.deliveredDaysCount > 0
-                ? `based on 15 oldest of last ${adminNetSalesAndRejection15d.windowSize || 21} delivered days`
+                ? (adminNetSalesAndRejection15d.isCustomRange
+                    ? `based on ${adminNetSalesAndRejection15d.deliveredDaysCount} delivered day${adminNetSalesAndRejection15d.deliveredDaysCount === 1 ? '' : 's'} in selected range`
+                    : `based on 15 oldest of last ${adminNetSalesAndRejection15d.windowSize || 21} delivered days`)
                 : 'no data'}
             </p>
             <button
@@ -18865,7 +18899,9 @@ export default function RetailerOrders() {
                   <h3 className="text-lg font-semibold text-blue-700">
                     {adminNetSalesDrilldownDate
                       ? `Products on ${adminNetSalesDrilldownDate}`
-                      : `Avg Net Sales — 15 Oldest of Last ${adminNetSalesAndRejection15d.windowSize || 21} Delivered Days${adminNetSalesAndRejection15d.isAllRetailers ? ' (All Retailers)' : ''}`}
+                      : (adminNetSalesAndRejection15d.isCustomRange
+                          ? `Avg Net Sales — ${adminNetSalesAndRejection15d.deliveredDaysCount} Delivered Day${adminNetSalesAndRejection15d.deliveredDaysCount === 1 ? '' : 's'} in Selected Range${adminNetSalesAndRejection15d.isAllRetailers ? ' (All Retailers)' : ''}`
+                          : `Avg Net Sales — 15 Oldest of Last ${adminNetSalesAndRejection15d.windowSize || 21} Delivered Days${adminNetSalesAndRejection15d.isAllRetailers ? ' (All Retailers)' : ''}`)}
                   </h3>
                 </div>
                 <button onClick={() => { setAdminNetSalesModalOpen(false); setAdminNetSalesDrilldownDate(null); }} className="text-gray-500 hover:text-gray-700 text-xl font-bold">×</button>
@@ -18882,6 +18918,11 @@ export default function RetailerOrders() {
                       <th className="p-2 text-right">Gross Value / Qty</th>
                       <th className="p-2 text-right">Rejection Value / Qty</th>
                       <th className="p-2 text-right">Net Sales / Qty</th>
+                      {adminNetSalesAndRejection15d.isAllRetailers && (
+                        <th className="p-2 text-right" data-testid="avg-net-sales-per-retailer-header">
+                          Avg Sales Per Retailer / Qty
+                        </th>
+                      )}
                     </tr></thead>
                     <tbody>
                       {adminNetSalesAndRejection15d.netSalesRows.map((row, idx) => (
@@ -18894,9 +18935,19 @@ export default function RetailerOrders() {
                           <td className="p-2 text-right">{formatCurrency(row.grossValue)} / {row.grossQty}</td>
                           <td className="p-2 text-right text-red-600">{formatCurrency(row.rejValue)} / {row.rejQty}</td>
                           <td className="p-2 text-right font-bold text-blue-700">{formatCurrency(row.netSales)} / {row.netQty}</td>
+                          {adminNetSalesAndRejection15d.isAllRetailers && (
+                            <td
+                              className="p-2 text-right font-semibold text-indigo-700"
+                              data-testid={`avg-net-sales-per-retailer-${row.date}`}
+                            >
+                              {row.retailerCount > 0
+                                ? `${formatCurrency(row.netSales / row.retailerCount)} / ${(row.netQty / row.retailerCount).toFixed(1)}`
+                                : '-'}
+                            </td>
+                          )}
                         </tr>
                       ))}
-                      {adminNetSalesAndRejection15d.netSalesRows.length === 0 && (<tr><td colSpan={adminNetSalesAndRejection15d.isAllRetailers ? 6 : 5} className="p-4 text-center text-gray-400">No delivered days found.</td></tr>)}
+                      {adminNetSalesAndRejection15d.netSalesRows.length === 0 && (<tr><td colSpan={adminNetSalesAndRejection15d.isAllRetailers ? 7 : 5} className="p-4 text-center text-gray-400">No delivered days found.</td></tr>)}
                     </tbody>
                   </table>
                 ) : (
@@ -18942,13 +18993,17 @@ export default function RetailerOrders() {
             <div className="bg-white rounded-xl w-full max-w-md max-h-[90vh] overflow-hidden flex flex-col">
               <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-orange-50">
                 <h3 className="text-lg font-semibold text-orange-700">
-                  Rejection % — 15 Oldest of Last {adminNetSalesAndRejection15d.windowSize || 21} Delivered Days
+                  {adminNetSalesAndRejection15d.isCustomRange
+                    ? `Rejection % — ${adminNetSalesAndRejection15d.deliveredDaysCount} Delivered Day${adminNetSalesAndRejection15d.deliveredDaysCount === 1 ? '' : 's'} in Selected Range`
+                    : `Rejection % — 15 Oldest of Last ${adminNetSalesAndRejection15d.windowSize || 21} Delivered Days`}
                 </h3>
                 <button onClick={() => setAdminRejPctModalOpen(false)} className="text-gray-500 hover:text-gray-700 text-xl font-bold">×</button>
               </div>
               <div className="p-4 overflow-y-auto flex-1">
                 <p className="text-xs text-gray-500 mb-3">
-                  The 6 most recent delivered days are excluded because rejection reporting for them is still incoming.
+                  {adminNetSalesAndRejection15d.isCustomRange
+                    ? `Showing rejection % for each delivered day within ${adminNetSalesAndRejection15d.rangeFrom} to ${adminNetSalesAndRejection15d.rangeTo}.`
+                    : 'The 6 most recent delivered days are excluded because rejection reporting for them is still incoming.'}
                 </p>
                 <table className="w-full text-sm">
                   <thead className="bg-orange-50 sticky top-0"><tr>

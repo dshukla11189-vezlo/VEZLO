@@ -915,16 +915,18 @@ export default function RetailerDashboard({
   };
 
   // Load Payment Summary Data
-  // Always requests unpaid-only invoices to mirror the admin Payment Summary
-  // popup (which excludes fully paid line items). The optional start/end
-  // date narrows further within pending invoices.
+  // Default (no dates picked): only unpaid invoices - mirrors the admin
+  //   Payment Summary popup.
+  // With date range: return ALL invoices in that range along with their
+  //   paid/pending status so the user can review a full statement.
   const loadPaymentSummary = async (startDate, endDate) => {
     const retailerId = fieldTeamMode ? selectedRetailerId : dashboardData?.retailer?.id;
     if (!retailerId) return;
     setPaymentSummaryLoading(true);
     try {
+      const hasDateRange = Boolean(startDate || endDate);
       const params = new URLSearchParams();
-      params.append('unpaid_only', 'true');
+      params.append('unpaid_only', hasDateRange ? 'false' : 'true');
       if (startDate) params.append('start_date', startDate);
       if (endDate) params.append('end_date', endDate);
       let url;
@@ -8979,7 +8981,9 @@ export default function RetailerDashboard({
                     Apply
                   </Button>
                   <span className="text-[10px] text-gray-500 ml-auto italic">
-                    Showing pending invoices only
+                    {(paymentSummaryStartDate || paymentSummaryEndDate)
+                      ? 'Showing all invoices in selected range with paid/pending status'
+                      : 'Showing pending invoices only'}
                   </span>
                 </div>
 
@@ -8999,7 +9003,6 @@ export default function RetailerDashboard({
                               <th className="px-1.5 py-1.5 text-left text-gray-600 font-semibold">Date</th>
                               <th className="px-1.5 py-1.5 text-left text-gray-600 font-semibold">Invoice #</th>
                               <th className="px-1.5 py-1.5 text-right text-gray-600 font-semibold">Gross</th>
-                              <th className="px-1.5 py-1.5 text-right text-red-600 font-semibold">Reject</th>
                               <th className="px-1.5 py-1.5 text-right text-blue-600 font-semibold">MRP</th>
                               <th className="px-1.5 py-1.5 text-right text-orange-600 font-semibold">Comm.</th>
                               <th className="px-1.5 py-1.5 text-right text-green-600 font-semibold">Payable</th>
@@ -9007,11 +9010,19 @@ export default function RetailerDashboard({
                               <th className="px-1.5 py-1.5 text-right text-teal-600 font-semibold">Final</th>
                               <th className="px-1.5 py-1.5 text-right text-indigo-600 font-semibold">Paid</th>
                               <th className="px-1.5 py-1.5 text-right text-blue-800 font-bold">Net Due</th>
+                              <th className="px-1.5 py-1.5 text-center text-gray-600 font-semibold">Status</th>
                             </tr>
                           </thead>
                           <tbody>
                             {(paymentSummaryData.invoices || []).length > 0 ? (
-                              paymentSummaryData.invoices.map((inv, idx) => (
+                              paymentSummaryData.invoices.map((inv, idx) => {
+                                const ps = (inv.payment_status || 'pending').toLowerCase();
+                                const chip = ps === 'paid'
+                                  ? { text: 'Paid', cls: 'bg-green-100 text-green-700 border-green-300' }
+                                  : ps === 'partial'
+                                    ? { text: 'Partial', cls: 'bg-amber-100 text-amber-700 border-amber-300' }
+                                    : { text: 'Pending', cls: 'bg-red-100 text-red-700 border-red-300' };
+                                return (
                                 <tr key={inv.id || idx} className="border-t hover:bg-gray-50">
                                   <td className="px-1.5 py-1.5 text-center text-gray-500">{inv.serial_num || idx + 1}</td>
                                   <td className="px-1.5 py-1.5 text-left text-gray-700 whitespace-nowrap">
@@ -9019,7 +9030,6 @@ export default function RetailerDashboard({
                                   </td>
                                   <td className="px-1.5 py-1.5 text-left font-medium text-gray-800 whitespace-nowrap">{inv.invoice_number}</td>
                                   <td className="px-1.5 py-1.5 text-right text-gray-700">₹{(inv.gross_value || 0).toFixed(0)}</td>
-                                  <td className="px-1.5 py-1.5 text-right text-red-600">-₹{(inv.rejection_amount || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-blue-600">₹{(inv.total_mrp_value || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-orange-600">-₹{(inv.commission_amount || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-green-600">₹{(inv.net_payable || 0).toFixed(0)}</td>
@@ -9027,11 +9037,16 @@ export default function RetailerDashboard({
                                   <td className="px-1.5 py-1.5 text-right text-teal-600 font-medium">₹{(inv.final_payable ?? inv.net_payable ?? 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right text-indigo-600">₹{(inv.paid_amount || 0).toFixed(0)}</td>
                                   <td className="px-1.5 py-1.5 text-right font-semibold text-blue-800">₹{(inv.net_due || 0).toFixed(0)}</td>
+                                  <td className="px-1.5 py-1.5 text-center">
+                                    <span className={`inline-block px-1.5 py-0.5 rounded-full border text-[9px] font-semibold ${chip.cls}`} data-testid={`payment-summary-status-${inv.invoice_number || idx}`}>
+                                      {chip.text}
+                                    </span>
+                                  </td>
                                 </tr>
-                              ))
+                              );})
                             ) : (
                               <tr>
-                                <td colSpan="10" className="p-4 text-center text-gray-500">No invoices found</td>
+                                <td colSpan="12" className="p-4 text-center text-gray-500">No invoices found</td>
                               </tr>
                             )}
                           </tbody>
@@ -9041,9 +9056,6 @@ export default function RetailerDashboard({
                                 <td colSpan={3} className="px-1.5 py-1.5 text-right text-green-800">TOTAL:</td>
                                 <td className="px-1.5 py-1.5 text-right text-gray-800">
                                   ₹{(paymentSummaryData.totals.gross_value || 0).toFixed(0)}
-                                </td>
-                                <td className="px-1.5 py-1.5 text-right text-red-700">
-                                  -₹{(paymentSummaryData.totals.rejection_amount || 0).toFixed(0)}
                                 </td>
                                 <td className="px-1.5 py-1.5 text-right text-blue-700">
                                   ₹{(paymentSummaryData.totals.total_mrp_value || 0).toFixed(0)}
@@ -9066,6 +9078,7 @@ export default function RetailerDashboard({
                                 <td className="px-1.5 py-1.5 text-right text-blue-800 font-bold">
                                   ₹{(paymentSummaryData.totals.net_due || 0).toLocaleString('en-IN')}
                                 </td>
+                                <td></td>
                               </tr>
                             </tfoot>
                           )}
@@ -9099,34 +9112,34 @@ export default function RetailerDashboard({
                           toast.error('No data to export');
                           return;
                         }
-                        const headers = ['#', 'Date', 'Invoice #', 'Gross', 'Reject', 'MRP', 'Comm.', 'Payable', 'CR Adj', 'Final', 'Paid', 'Net Due'];
+                        const headers = ['#', 'Date', 'Invoice #', 'Gross', 'MRP', 'Comm.', 'Payable', 'CR Adj', 'Final', 'Paid', 'Net Due', 'Status'];
                         const rows = paymentSummaryData.invoices.map(inv => [
                           inv.serial_num || '',
                           new Date(inv.dispatch_date || inv.invoice_date).toLocaleDateString('en-IN'),
                           inv.invoice_number,
                           inv.gross_value || 0,
-                          -(inv.rejection_amount || 0),
                           inv.total_mrp_value || 0,
                           -(inv.commission_amount || 0),
                           inv.net_payable || 0,
                           -(inv.total_credit_adjusted || 0),
                           inv.final_payable ?? inv.net_payable ?? 0,
                           inv.paid_amount || 0,
-                          inv.net_due || 0
+                          inv.net_due || 0,
+                          (inv.payment_status || 'pending').charAt(0).toUpperCase() + (inv.payment_status || 'pending').slice(1)
                         ]);
                         // Add totals row
                         if (paymentSummaryData.totals) {
                           rows.push([
                             '', '', 'TOTAL',
                             paymentSummaryData.totals.gross_value || 0,
-                            -(paymentSummaryData.totals.rejection_amount || 0),
                             paymentSummaryData.totals.total_mrp_value || 0,
                             -(paymentSummaryData.totals.commission_amount || 0),
                             paymentSummaryData.totals.net_payable || 0,
                             -(paymentSummaryData.totals.total_credit_adjusted || 0),
                             (paymentSummaryData.totals.net_payable || 0) - (paymentSummaryData.totals.total_credit_adjusted || 0),
                             paymentSummaryData.totals.paid_amount || 0,
-                            paymentSummaryData.totals.net_due || 0
+                            paymentSummaryData.totals.net_due || 0,
+                            ''
                           ]);
                         }
                         const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');

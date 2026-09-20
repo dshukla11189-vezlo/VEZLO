@@ -18,6 +18,17 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Retailer Payment Summary: Remove Reject Column (match Admin closer)**
+  - Removed the `Reject` column from the retailer Payment Summary modal (header, row cells, TOTALS footer, and CSV export headers/rows). Rejection amount is already baked into MRP so the column was redundant on the retailer side.
+  - Retailer columns now: `#, Date, Invoice #, Gross, MRP, Comm., Payable, CR Adj, Final, Paid, Net Due, Status`. Empty-state colSpan reduced from 13 → 12. TOTAL row unaffected (no rejection td anymore).
+  - Behavior unchanged: default = pending invoices only; date range picker → shows all invoices with paid/partial/pending status chip.
+
+- **2026-02**: **Retailer Payment Summary: Date-Aware Toggle + Status Column**
+  - Default open (no dates picked): only pending invoices — mirrors admin.
+  - When the user applies a date range: fetch ALL invoices in that window with paid/pending/partial status.
+  - Added a new **Status** chip column at the end of the table: green for Paid, amber for Partial, red for Pending. TOTAL row's colSpan updated so alignment holds. data-testid `payment-summary-status-{invoice_number}`.
+  - Hint text next to the date pickers now reads "Showing pending invoices only" by default and "Showing all invoices in selected range with paid/pending status" when dates are set.
+
 - **2026-02**: **Retailer Portal Payment Summary → Pending-Only (Match Admin)**
   - Retailer portal Home → Summary button now shows only invoices whose status is not `paid`, matching the admin Payment Summary popup exactly. Fully paid invoices are hidden.
   - No default 30-day range on open — pulls all pending invoices for the retailer regardless of date. Date pickers still available inside the modal to narrow further.

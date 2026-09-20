@@ -1021,6 +1021,7 @@ async def get_retailer_payment_summary_for_field_team(
     retailer_id: str,
     start_date: str = None,
     end_date: str = None,
+    unpaid_only: bool = False,
     current_user: dict = Depends(get_current_user)
 ):
     """
@@ -1031,7 +1032,7 @@ async def get_retailer_payment_summary_for_field_team(
     retailer = await verify_field_team_retailer_access(current_user, retailer_id)
     
     # Use the shared computation function - same as retailer portal
-    result = await compute_retailer_payment_summary(retailer_id, start_date, end_date)
+    result = await compute_retailer_payment_summary(retailer_id, start_date, end_date, unpaid_only=unpaid_only)
     
     # Add retailer info to the response for Field Team context
     result["retailer_name"] = retailer.get("company_name") or retailer.get("name")

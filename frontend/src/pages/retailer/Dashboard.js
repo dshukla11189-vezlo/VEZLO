@@ -915,22 +915,24 @@ export default function RetailerDashboard({
   };
 
   // Load Payment Summary Data
+  // Always requests unpaid-only invoices to mirror the admin Payment Summary
+  // popup (which excludes fully paid line items). The optional start/end
+  // date narrows further within pending invoices.
   const loadPaymentSummary = async (startDate, endDate) => {
     const retailerId = fieldTeamMode ? selectedRetailerId : dashboardData?.retailer?.id;
     if (!retailerId) return;
     setPaymentSummaryLoading(true);
     try {
-      let url = fieldTeamMode && selectedRetailerId
-        ? `/api/field-team/retailer/${selectedRetailerId}/payment-summary`
-        : `/api/retailer-payment-summary?retailer_id=${retailerId}`;
-      if (!fieldTeamMode) {
-        if (startDate) url += `&start_date=${startDate}`;
-        if (endDate) url += `&end_date=${endDate}`;
+      const params = new URLSearchParams();
+      params.append('unpaid_only', 'true');
+      if (startDate) params.append('start_date', startDate);
+      if (endDate) params.append('end_date', endDate);
+      let url;
+      if (fieldTeamMode && selectedRetailerId) {
+        url = `/api/field-team/retailer/${selectedRetailerId}/payment-summary?${params.toString()}`;
       } else {
-        const params = new URLSearchParams();
-        if (startDate) params.append('start_date', startDate);
-        if (endDate) params.append('end_date', endDate);
-        if (params.toString()) url += `?${params.toString()}`;
+        params.append('retailer_id', retailerId);
+        url = `/api/retailer-payment-summary?${params.toString()}`;
       }
       const response = await api.get(url);
       setPaymentSummaryData(response.data);
@@ -965,16 +967,15 @@ export default function RetailerDashboard({
     }
   }, [fieldTeamMode, selectedRetailerId, dashboardData?.retailer?.id, rejectionDateFrom, rejectionDateTo]);
 
-  // Open Payment Summary Modal
+  // Open Payment Summary Modal.
+  // Mirrors the admin Payment Summary popup: load ALL pending invoices for
+  // this retailer without a default date filter. The date pickers stay
+  // available in-modal for the user to narrow further if needed.
   const openPaymentSummaryModal = () => {
-    // Set default date range to last 30 days
-    const today = new Date();
-    const thirtyDaysAgo = new Date();
-    thirtyDaysAgo.setDate(today.getDate() - 30);
-    setPaymentSummaryStartDate(thirtyDaysAgo.toISOString().split('T')[0]);
-    setPaymentSummaryEndDate(today.toISOString().split('T')[0]);
+    setPaymentSummaryStartDate('');
+    setPaymentSummaryEndDate('');
     setShowPaymentSummaryModal(true);
-    loadPaymentSummary(thirtyDaysAgo.toISOString().split('T')[0], today.toISOString().split('T')[0]);
+    loadPaymentSummary('', '');
   };
 
   // Load Payment Ledger Data
@@ -8977,6 +8978,9 @@ export default function RetailerDashboard({
                   >
                     Apply
                   </Button>
+                  <span className="text-[10px] text-gray-500 ml-auto italic">
+                    Showing pending invoices only
+                  </span>
                 </div>
 
                 {paymentSummaryLoading ? (

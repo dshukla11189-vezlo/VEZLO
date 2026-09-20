@@ -18,6 +18,13 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Retailer Portal Payment Summary → Pending-Only (Match Admin)**
+  - Retailer portal Home → Summary button now shows only invoices whose status is not `paid`, matching the admin Payment Summary popup exactly. Fully paid invoices are hidden.
+  - No default 30-day range on open — pulls all pending invoices for the retailer regardless of date. Date pickers still available inside the modal to narrow further.
+  - Added inline hint `Showing pending invoices only` next to the date pickers.
+  - Backend: added optional `unpaid_only` param to `GET /api/retailer-payment-summary` and `GET /api/field-team/retailer/{id}/payment-summary` (defaults to `false` for backward-compat). Retailer/Field-Team frontends always pass `true`.
+  - Verified via curl (retailer jameel): 34 invoices without filter → 6 pending with `unpaid_only=true`.
+
 - **2026-02**: **Admin Retailer Orders: Avg Net Sales & Rejection % Respect Rejection Loss Date Pickers + New Column**
   - The two summary cards (Avg Net Sales, Rejection %) sitting under Rejection Loss on the Retailers tab now respect the Rejection Loss date pickers. If the pickers are left at their defaults (RETAIL_LAUNCH_DATE → today) the classic "15 oldest of last 21 delivered days" logic is preserved; if the user changes either picker, the cards recompute across ALL delivered days inside the selected range.
   - Card labels, hint text, and both drilldown modal titles/copy update to reflect either "(15d)" or "(Selected Range)" so it's obvious what is being shown.

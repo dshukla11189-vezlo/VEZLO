@@ -10202,6 +10202,7 @@ async def get_retailer_payment_summary(
     retailer_id: str = None,
     start_date: str = None,
     end_date: str = None,
+    unpaid_only: bool = False,
     current_user: dict = Depends(get_current_user)
 ):
     """
@@ -10215,13 +10216,18 @@ async def get_retailer_payment_summary(
     elif not retailer_id:
         raise HTTPException(status_code=400, detail="retailer_id is required for admin")
     
-    return await compute_retailer_payment_summary(retailer_id, start_date, end_date)
+    return await compute_retailer_payment_summary(retailer_id, start_date, end_date, unpaid_only=unpaid_only)
 
 
-async def compute_retailer_payment_summary(retailer_id: str, start_date: str = None, end_date: str = None):
+async def compute_retailer_payment_summary(retailer_id: str, start_date: str = None, end_date: str = None, unpaid_only: bool = False):
     """
     Shared function to compute payment summary for a retailer.
     Used by both retailer portal and field team endpoints.
+    
+    Args:
+        unpaid_only: when True, restrict to invoices whose status is not 'paid'.
+                     Mirrors the admin Payment Summary modal so the retailer
+                     portal shows only pending line items.
     
     Returns:
     - total_invoices: count of invoices
@@ -10230,6 +10236,9 @@ async def compute_retailer_payment_summary(retailer_id: str, start_date: str = N
     """
     # Build query
     query = {"retailer_id": retailer_id}
+    
+    if unpaid_only:
+        query["status"] = {"$ne": "paid"}
     
     # Date filtering
     if start_date or end_date:

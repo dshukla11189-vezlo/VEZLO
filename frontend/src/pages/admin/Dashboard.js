@@ -42,6 +42,22 @@ const calculateDaysBetween = (fromDate, toDate) => {
   return diffDays;
 };
 
+// Color-code inline percentages on P&L breakdown table.
+// Uses Tailwind classes so no config change is needed.
+const wastagePctClass = (pct) => {
+  // <=5% dark green, <=10% light green, <=20% orange, >20% red
+  if (pct <= 5) return 'text-green-700';
+  if (pct <= 10) return 'text-green-500';
+  if (pct <= 20) return 'text-orange-500';
+  return 'text-red-600';
+};
+const purchasePctClass = (pct) => {
+  // <=40% dark green, <=60% orange, >60% red
+  if (pct <= 40) return 'text-green-700';
+  if (pct <= 60) return 'text-orange-500';
+  return 'text-red-600';
+};
+
 export default function AdminDashboard() {
   const { t } = useTranslation();
   const [pnlData, setPnlData] = useState(null);
@@ -2365,12 +2381,17 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-blue-700 font-medium">₹{qcSales.toLocaleString()}</td>
                                   <td className="p-2 text-right text-blue-600">{qcQty.toLocaleString()}</td>
                                   <td className="p-2 text-right text-gray-400">-</td>
-                                  <td className="p-2 text-right text-orange-600">₹{qcPurchase.toLocaleString()}</td>
+                                  <td className="p-2 text-right text-orange-600">
+                                    ₹{qcPurchase.toLocaleString()}
+                                    {qcSales > 0 && qcPurchase > 0 && (
+                                      <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(qcPurchase / qcSales * 100)}`}>({(qcPurchase / qcSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                   <td className="p-2 text-right text-gray-400">-</td>
                                   <td className="p-2 text-right text-red-600">
                                     ₹{qcWastage.toLocaleString()}
                                     {qcPurchase > 0 && qcWastage > 0 && (
-                                      <span className="ml-1 text-[9px] text-gray-500">({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(qcWastage / qcPurchase * 100)}`}>({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                   <td className="p-2 text-right text-gray-400">—</td>
@@ -2416,12 +2437,17 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-blue-600 text-sm">₹{custSales.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-600 text-sm">{custQty.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                        <td className="p-2 text-right text-orange-500 text-sm">₹{custPurchase.toLocaleString()}</td>
+                                        <td className="p-2 text-right text-orange-500 text-sm">
+                                          ₹{custPurchase.toLocaleString()}
+                                          {custSales > 0 && custPurchase > 0 && (
+                                            <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(custPurchase / custSales * 100)}`}>({(custPurchase / custSales * 100).toFixed(1)}%)</span>
+                                          )}
+                                        </td>
                                         <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                         <td className="p-2 text-right text-red-500 text-sm">
                                           ₹{custWastage.toLocaleString()}
                                           {custPurchase > 0 && custWastage > 0 && (
-                                            <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
                                           )}
                                         </td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
@@ -2511,12 +2537,17 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-emerald-700 font-medium">₹{Math.round(retailNetSales).toLocaleString()}</td>
                                   <td className="p-2 text-right text-emerald-600">{retailQty.toLocaleString()}</td>
                                   <td className="p-2 text-right text-gray-400">-</td>
-                                  <td className="p-2 text-right text-orange-600">₹{Math.round(retailNetCogs).toLocaleString()}</td>
+                                  <td className="p-2 text-right text-orange-600">
+                                    ₹{Math.round(retailNetCogs).toLocaleString()}
+                                    {retailNetSales > 0 && retailNetCogs > 0 && (
+                                      <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(retailNetCogs / retailNetSales * 100)}`}>({(retailNetCogs / retailNetSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                   <td className="p-2 text-right text-gray-400">-</td>
                                   <td className="p-2 text-right text-red-600">
                                     ₹{retailWastage.toLocaleString()}
                                     {retailNetCogs > 0 && retailWastage > 0 && (
-                                      <span className="ml-1 text-[9px] text-gray-500">({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(retailWastage / retailNetCogs * 100)}`}>({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                   <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
@@ -2594,12 +2625,17 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-emerald-600 text-sm">₹{Math.round(custSales).toLocaleString()}</td>
                                             <td className="p-2 text-right text-gray-600 text-sm">{custQty.toLocaleString()}</td>
                                             <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                            <td className="p-2 text-right text-orange-500 text-sm">₹{Math.round(custPurchase).toLocaleString()}</td>
+                                            <td className="p-2 text-right text-orange-500 text-sm">
+                                              ₹{Math.round(custPurchase).toLocaleString()}
+                                              {custSales > 0 && custPurchase > 0 && (
+                                                <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(custPurchase / custSales * 100)}`}>({(custPurchase / custSales * 100).toFixed(1)}%)</span>
+                                              )}
+                                            </td>
                                             <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                             <td className="p-2 text-right text-red-500 text-sm">
                                               ₹{Math.round(custWastage).toLocaleString()}
                                               {custPurchase > 0 && custWastage > 0 && (
-                                                <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
                                               )}
                                             </td>
                                             <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
@@ -2742,12 +2778,17 @@ export default function AdminDashboard() {
                                 <td className="p-2 text-right text-green-600 font-medium">₹{day.sales.toLocaleString()}</td>
                                 <td className="p-2 text-right text-gray-600">{day.sales_qty?.toLocaleString() || 0}</td>
                                 <td className="p-2 text-right text-gray-400">-</td>
-                                <td className="p-2 text-right text-orange-600">₹{dayPurchase.toLocaleString()}</td>
+                                <td className="p-2 text-right text-orange-600">
+                                  ₹{dayPurchase.toLocaleString()}
+                                  {dayNetSales > 0 && dayPurchase > 0 && (
+                                    <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(dayPurchase / dayNetSales * 100)}`}>({(dayPurchase / dayNetSales * 100).toFixed(1)}%)</span>
+                                  )}
+                                </td>
                                 <td className="p-2 text-right text-gray-400">-</td>
                                 <td className="p-2 text-right text-red-600">
                                   ₹{dayWastage.toLocaleString()}
                                   {dayPurchase > 0 && dayWastage > 0 && (
-                                    <span className="ml-1 text-[9px] text-gray-500">({(dayWastage / dayPurchase * 100).toFixed(1)}%)</span>
+                                    <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(dayWastage / dayPurchase * 100)}`}>({(dayWastage / dayPurchase * 100).toFixed(1)}%)</span>
                                   )}
                                 </td>
                                 <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `-₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
@@ -2800,12 +2841,17 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-blue-700 font-medium">₹{qcSales.toLocaleString()}</td>
                                         <td className="p-2 text-right text-blue-600">{qcQty.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
-                                        <td className="p-2 text-right text-orange-600">₹{qcPurchase.toLocaleString()}</td>
+                                        <td className="p-2 text-right text-orange-600">
+                                    ₹{qcPurchase.toLocaleString()}
+                                    {qcSales > 0 && qcPurchase > 0 && (
+                                      <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(qcPurchase / qcSales * 100)}`}>({(qcPurchase / qcSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-red-600">
                                     ₹{qcWastage.toLocaleString()}
                                     {qcPurchase > 0 && qcWastage > 0 && (
-                                      <span className="ml-1 text-[9px] text-gray-500">({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(qcWastage / qcPurchase * 100)}`}>({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                         <td className="p-2 text-right text-gray-400">-</td>
@@ -2854,12 +2900,17 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-blue-600 text-sm">₹{custSales.toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-600 text-sm">{custQty.toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                              <td className="p-2 text-right text-orange-500 text-sm">₹{custPurchase.toLocaleString()}</td>
+                                              <td className="p-2 text-right text-orange-500 text-sm">
+                                          ₹{custPurchase.toLocaleString()}
+                                          {custSales > 0 && custPurchase > 0 && (
+                                            <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(custPurchase / custSales * 100)}`}>({(custPurchase / custSales * 100).toFixed(1)}%)</span>
+                                          )}
+                                        </td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className="p-2 text-right text-red-500 text-sm">
                                           ₹{custWastage.toLocaleString()}
                                           {custPurchase > 0 && custWastage > 0 && (
-                                            <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                            <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
                                           )}
                                         </td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
@@ -2947,12 +2998,17 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-emerald-700 font-medium">₹{Math.round(retailNetSales).toLocaleString()}</td>
                                         <td className="p-2 text-right text-emerald-600">{retailQty.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
-                                        <td className="p-2 text-right text-orange-600">₹{Math.round(retailNetCogs).toLocaleString()}</td>
+                                        <td className="p-2 text-right text-orange-600">
+                                    ₹{Math.round(retailNetCogs).toLocaleString()}
+                                    {retailNetSales > 0 && retailNetCogs > 0 && (
+                                      <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(retailNetCogs / retailNetSales * 100)}`}>({(retailNetCogs / retailNetSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-red-600">
                                     ₹{retailWastage.toLocaleString()}
                                     {retailNetCogs > 0 && retailWastage > 0 && (
-                                      <span className="ml-1 text-[9px] text-gray-500">({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                      <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(retailWastage / retailNetCogs * 100)}`}>({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
                                     )}
                                   </td>
                                         <td className="p-2 text-right text-red-500">
@@ -3023,12 +3079,17 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-emerald-600 text-sm">₹{Math.round(custSales).toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-600 text-sm">{custQty.toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                              <td className="p-2 text-right text-orange-500 text-sm">₹{Math.round(custPurchase).toLocaleString()}</td>
+                                              <td className="p-2 text-right text-orange-500 text-sm">
+                                              ₹{Math.round(custPurchase).toLocaleString()}
+                                              {custSales > 0 && custPurchase > 0 && (
+                                                <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(custPurchase / custSales * 100)}`}>({(custPurchase / custSales * 100).toFixed(1)}%)</span>
+                                              )}
+                                            </td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className="p-2 text-right text-red-500 text-sm">
                                               ₹{Math.round(custWastage).toLocaleString()}
                                               {custPurchase > 0 && custWastage > 0 && (
-                                                <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(custWastage / custPurchase * 100)}`}>({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
                                               )}
                                             </td>
                                               <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
@@ -3216,12 +3277,17 @@ export default function AdminDashboard() {
                             <td className="p-2 text-right text-green-700">₹{Math.round(totalSales).toLocaleString()}</td>
                             <td className="p-2 text-right text-gray-700">{Math.round(totalQty).toLocaleString()}</td>
                             <td className="p-2 text-right text-gray-400">-</td>
-                            <td className="p-2 text-right text-orange-700">₹{Math.round(totalPurchase).toLocaleString()}</td>
+                            <td className="p-2 text-right text-orange-700">
+                              ₹{Math.round(totalPurchase).toLocaleString()}
+                              {totalSales > 0 && totalPurchase > 0 && (
+                                <span className={`ml-1 text-[9px] font-medium ${purchasePctClass(totalPurchase / totalSales * 100)}`}>({(totalPurchase / totalSales * 100).toFixed(1)}%)</span>
+                              )}
+                            </td>
                             <td className="p-2 text-right text-gray-400">-</td>
                             <td className="p-2 text-right text-red-700">
                               ₹{Math.round(totalWastage).toLocaleString()}
                               {totalPurchase > 0 && totalWastage > 0 && (
-                                <span className="ml-1 text-[9px] text-gray-500">({(totalWastage / totalPurchase * 100).toFixed(1)}%)</span>
+                                <span className={`ml-1 text-[9px] font-medium ${wastagePctClass(totalWastage / totalPurchase * 100)}`}>({(totalWastage / totalPurchase * 100).toFixed(1)}%)</span>
                               )}
                             </td>
                             <td className="p-2 text-right text-red-500">

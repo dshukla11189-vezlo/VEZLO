@@ -18,6 +18,13 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Daily P&L: Purchase % Column + Color-Coded Wastage & Purchase %**
+  - Purchase column now shows a small `(X.X%)` next to the absolute value, computed as `purchase / sales`. Applied to L1 date row (QC, Retail, All), L3 customer row (all modes), and TOTAL footer.
+  - Added color-coding helpers (`wastagePctClass`, `purchasePctClass`) at the top of Dashboard.js:
+    - Wastage: `<=5%` dark green, `<=10%` light green, `10-20%` orange, `>20%` red.
+    - Purchase: `<=40%` dark green, `40-60%` orange, `>60%` red.
+  - Wastage and Purchase percentages are now colored per those thresholds so bad ratios pop instantly. Commission % stays neutral gray (unspecified by user).
+
 - **2026-02**: **Daily P&L: Inline % on Wastage & Commission Columns**
   - Wastage cells now show a small `(X.X%)` next to the absolute value, computed as `wastage / purchase` on every level (L1 date, L3 customer, TOTAL footer) across all three subtabs. Uses `retail_net_cogs` for the retail L1 denominator.
   - Commission cells (retail only) get `(X.X%)` next to the value, computed as `commission / sales` (sales already net of rejection since that's how the P&L is aggregated). Applies to L1 date row, L3 customer row, and TOTAL footer.

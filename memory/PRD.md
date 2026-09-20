@@ -18,6 +18,18 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **H Mart Invoice HMX-INV-06SEP2026-001: Data Correction**
+  - The invoice header had stale rejection totals (rejection_amount=110, total_mrp_value=1610 = gross - 110) while its items[] all showed rejected_qty=0 — a data drift from an earlier `sync_invoice_rejection_amount` call.
+  - Recomputed header from items[] (canonical source for H Mart's model where MRP=gross, rejections tracked separately as CNs):
+    - `rejection_amount`: 110.0 → 0.0 (matches items)
+    - `total_mrp_value`: 1610.0 → 1720.0
+    - `commission_amount`: 241.5 → 258.0 (15% of 1720)
+    - `net_payable`: 1368.5 → 1462.0
+    - `final_payable` derived: 1462.0 - 488.75 (CN sum) = 973.25
+    - `remaining_amount`: 113.25, `payment_status`: partial
+  - Payment Summary for H Mart now totals Net Due = **₹3062.75** (was ₹2969.25) — matches user's expected ₹3062.
+  - Root-cause note (not fixed globally): `sync_invoice_rejection_amount` (line 1907) does `net_mrp_value = gross_value - total_rejection_value`. This is correct for the 248 invoices across the system that follow the "deduct rejection from MRP" model, but wrong for H Mart's "MRP = gross, rejection via CN" model. Left as-is to avoid breaking 248 other invoices; a per-retailer `deduct_rejection_from_mrp` flag would be the right architectural fix.
+
 - **2026-02**: **fix-sync-issues Also Repairs Stale Rolled-Up Totals**
   - `POST /retailer-credit-notes/fix-sync-issues` no longer skips invoices where the `credit_note_adjustments` entries are already present but the rolled-up `total_credit_adjusted` / `final_payable` / `payment_status` are stale. Those are now repaired using `total_credit_adjusted = sum(adjusted_amount)`, `final_payable = net_payable - total_credit_adjusted`, `remaining_amount = max(0, final_payable - paid_amount)`, and a refreshed `payment_status`.
   - Response summary now splits `invoices_fixed` into `invoices_fixed_missing_cn_entries` (original case) and `invoices_fixed_stale_totals_only` (new case). Each `fixed_details` entry carries `fix_type: "missing_cn_entries" | "stale_totals_only"`.

@@ -18,6 +18,10 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Retail Daily P&L Row Alignment**
+  - Admin Dashboard > Daily P&L Breakdown: the "Date / Vertical / Customer" column previously wrapped inconsistently — rows with a "(Net of ₹X rejection)" chip took 2-3 lines while rows without stayed 1 line, making the table hard to read.
+  - Restructured the L1 date row (retail-only and QC-only tabs) and the Retail / QC vertical rows (All tab) into a stacked 2-line layout: line 1 shows icon + date/name, line 2 shows `(N customers)` with the optional `Net of ₹X rejection` chip inline. Added `whitespace-nowrap` on the cell and `align-middle` so number columns center vertically. All rows are now uniform height.
+
 - **2026-02**: **H Mart Invoice HMX-INV-06SEP2026-001: Data Correction**
   - The invoice header had stale rejection totals (rejection_amount=110, total_mrp_value=1610 = gross - 110) while its items[] all showed rejected_qty=0 — a data drift from an earlier `sync_invoice_rejection_amount` call.
   - Recomputed header from items[] (canonical source for H Mart's model where MRP=gross, rejections tracked separately as CNs):

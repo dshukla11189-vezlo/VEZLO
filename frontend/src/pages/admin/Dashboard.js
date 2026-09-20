@@ -2371,12 +2371,14 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-center">
                                     {expandedDates[day.date] ? <ChevronDown size={14} className="text-blue-500" /> : <ChevronRight size={14} className="text-blue-500" />}
                                   </td>
-                                  <td className="p-2 font-semibold text-blue-800">
-                                    <span className="inline-flex items-center gap-2">
-                                      <Zap size={12} className="text-blue-600" />
-                                      {formatDate(day.date)}
-                                      <span className="text-[10px] text-blue-500">({Object.keys(qcByCustomer).length} customers)</span>
-                                    </span>
+                                  <td className="p-2 font-semibold text-blue-800 align-middle whitespace-nowrap">
+                                    <div className="flex items-center gap-2">
+                                      <Zap size={12} className="text-blue-600 shrink-0" />
+                                      <span>{formatDate(day.date)}</span>
+                                    </div>
+                                    <div className="pl-5 leading-tight">
+                                      <span className="text-[10px] font-normal text-blue-500">({Object.keys(qcByCustomer).length} customers)</span>
+                                    </div>
                                   </td>
                                   <td className="p-2 text-right text-blue-700 font-medium">₹{qcSales.toLocaleString()}</td>
                                   <td className="p-2 text-right text-blue-600">{qcQty.toLocaleString()}</td>
@@ -2524,15 +2526,17 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-center">
                                     {expandedDates[day.date] ? <ChevronDown size={14} className="text-emerald-500" /> : <ChevronRight size={14} className="text-emerald-500" />}
                                   </td>
-                                  <td className="p-2 font-semibold text-emerald-800">
-                                    <span className="inline-flex items-center gap-2">
-                                      <ShoppingCart size={12} className="text-emerald-600" />
-                                      {formatDate(day.date)}
-                                      <span className="text-[10px] text-emerald-500">({Object.keys(retailByCustomer).length} customers)</span>
+                                  <td className="p-2 font-semibold text-emerald-800 align-middle whitespace-nowrap">
+                                    <div className="flex items-center gap-2">
+                                      <ShoppingCart size={12} className="text-emerald-600 shrink-0" />
+                                      <span>{formatDate(day.date)}</span>
+                                    </div>
+                                    <div className="pl-5 flex items-center gap-2 leading-tight">
+                                      <span className="text-[10px] font-normal text-emerald-500">({Object.keys(retailByCustomer).length} customers)</span>
                                       {retailRejectionMRP > 0 && (
-                                        <span className="text-[9px] text-red-500">(Net of ₹{retailRejectionMRP.toLocaleString()} rejection)</span>
+                                        <span className="text-[9px] font-normal text-red-500">Net of ₹{retailRejectionMRP.toLocaleString()} rejection</span>
                                       )}
-                                    </span>
+                                    </div>
                                   </td>
                                   <td className="p-2 text-right text-emerald-700 font-medium">₹{Math.round(retailNetSales).toLocaleString()}</td>
                                   <td className="p-2 text-right text-emerald-600">{retailQty.toLocaleString()}</td>
@@ -2831,12 +2835,14 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-center pl-6">
                                           {expandedVerticals[`${day.date}_QC`] ? <ChevronDown size={12} className="text-blue-500" /> : <ChevronRight size={12} className="text-blue-500" />}
                                         </td>
-                                        <td className="p-2 pl-6">
-                                          <span className="inline-flex items-center gap-2">
-                                            <Zap size={12} className="text-blue-600" />
+                                        <td className="p-2 pl-6 align-middle whitespace-nowrap">
+                                          <div className="flex items-center gap-2">
+                                            <Zap size={12} className="text-blue-600 shrink-0" />
                                             <span className="font-medium text-blue-800">Quick Commerce (QC)</span>
+                                          </div>
+                                          <div className="pl-5 leading-tight">
                                             <span className="text-[10px] text-blue-500">({Object.keys(qcByCustomer).length} customers)</span>
-                                          </span>
+                                          </div>
                                         </td>
                                         <td className="p-2 text-right text-blue-700 font-medium">₹{qcSales.toLocaleString()}</td>
                                         <td className="p-2 text-right text-blue-600">{qcQty.toLocaleString()}</td>
@@ -2983,17 +2989,19 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-center pl-6">
                                           {expandedVerticals[`${day.date}_Retail`] ? <ChevronDown size={12} className="text-emerald-500" /> : <ChevronRight size={12} className="text-emerald-500" />}
                                         </td>
-                                        <td className="p-2 pl-6">
-                                          <span className="inline-flex items-center gap-2">
-                                            <ShoppingCart size={12} className="text-emerald-600" />
+                                        <td className="p-2 pl-6 align-middle whitespace-nowrap">
+                                          <div className="flex items-center gap-2">
+                                            <ShoppingCart size={12} className="text-emerald-600 shrink-0" />
                                             <span className="font-medium text-emerald-800">Retail</span>
+                                          </div>
+                                          <div className="pl-5 flex items-center gap-2 leading-tight">
                                             <span className="text-[10px] text-emerald-500">({Object.keys(retailByCustomer).length} customers)</span>
                                             {retailRejectionMRP > 0 && (
                                               <span className="text-[9px] text-red-500" title={`Gross: ₹${retailGrossSales.toLocaleString()}, Rejection: ₹${retailRejectionMRP.toLocaleString()}`}>
-                                                (Net of ₹{retailRejectionMRP.toLocaleString()} rejection)
+                                                Net of ₹{retailRejectionMRP.toLocaleString()} rejection
                                               </span>
                                             )}
-                                          </span>
+                                          </div>
                                         </td>
                                         <td className="p-2 text-right text-emerald-700 font-medium">₹{Math.round(retailNetSales).toLocaleString()}</td>
                                         <td className="p-2 text-right text-emerald-600">{retailQty.toLocaleString()}</td>

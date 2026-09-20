@@ -2367,7 +2367,12 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-gray-400">-</td>
                                   <td className="p-2 text-right text-orange-600">₹{qcPurchase.toLocaleString()}</td>
                                   <td className="p-2 text-right text-gray-400">-</td>
-                                  <td className="p-2 text-right text-red-600">₹{qcWastage.toLocaleString()}</td>
+                                  <td className="p-2 text-right text-red-600">
+                                    ₹{qcWastage.toLocaleString()}
+                                    {qcPurchase > 0 && qcWastage > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                   <td className="p-2 text-right text-gray-400">—</td>
                                   <td className="p-2 text-right text-gray-400">—</td>
                                   <td className={`p-2 text-right font-semibold ${qcGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
@@ -2413,7 +2418,12 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                         <td className="p-2 text-right text-orange-500 text-sm">₹{custPurchase.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                        <td className="p-2 text-right text-red-500 text-sm">₹{custWastage.toLocaleString()}</td>
+                                        <td className="p-2 text-right text-red-500 text-sm">
+                                          ₹{custWastage.toLocaleString()}
+                                          {custPurchase > 0 && custWastage > 0 && (
+                                            <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                          )}
+                                        </td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                         <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
@@ -2503,9 +2513,23 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right text-gray-400">-</td>
                                   <td className="p-2 text-right text-orange-600">₹{Math.round(retailNetCogs).toLocaleString()}</td>
                                   <td className="p-2 text-right text-gray-400">-</td>
-                                  <td className="p-2 text-right text-red-600">₹{retailWastage.toLocaleString()}</td>
+                                  <td className="p-2 text-right text-red-600">
+                                    ₹{retailWastage.toLocaleString()}
+                                    {retailNetCogs > 0 && retailWastage > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                   <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
-                                  <td className="p-2 text-right text-amber-600">{retailCommission > 0 ? `-₹${retailCommission.toLocaleString()}` : '-'}</td>
+                                  <td className="p-2 text-right text-amber-600">
+                                    {retailCommission > 0 ? (
+                                      <>
+                                        -₹{retailCommission.toLocaleString()}
+                                        {retailNetSales > 0 && (
+                                          <span className="ml-1 text-[9px] text-gray-500">({(retailCommission / retailNetSales * 100).toFixed(1)}%)</span>
+                                        )}
+                                      </>
+                                    ) : '-'}
+                                  </td>
                                   <td className={`p-2 text-right font-semibold ${retailGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                     {retailGross >= 0 ? '' : '-'}₹{Math.abs(retailGross).toLocaleString()}
                                   </td>
@@ -2572,9 +2596,23 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                             <td className="p-2 text-right text-orange-500 text-sm">₹{Math.round(custPurchase).toLocaleString()}</td>
                                             <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                            <td className="p-2 text-right text-red-500 text-sm">₹{Math.round(custWastage).toLocaleString()}</td>
+                                            <td className="p-2 text-right text-red-500 text-sm">
+                                              ₹{Math.round(custWastage).toLocaleString()}
+                                              {custPurchase > 0 && custWastage > 0 && (
+                                                <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                              )}
+                                            </td>
                                             <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
-                                            <td className="p-2 text-right text-amber-500 text-sm">{custCommission > 0 ? `-₹${Math.round(custCommission).toLocaleString()}` : '-'}</td>
+                                            <td className="p-2 text-right text-amber-500 text-sm">
+                                              {custCommission > 0 ? (
+                                                <>
+                                                  -₹{Math.round(custCommission).toLocaleString()}
+                                                  {custSales > 0 && (
+                                                    <span className="ml-1 text-[9px] text-gray-400">({(custCommission / custSales * 100).toFixed(1)}%)</span>
+                                                  )}
+                                                </>
+                                              ) : '-'}
+                                            </td>
                                             <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                               {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
                                             </td>
@@ -2706,9 +2744,23 @@ export default function AdminDashboard() {
                                 <td className="p-2 text-right text-gray-400">-</td>
                                 <td className="p-2 text-right text-orange-600">₹{dayPurchase.toLocaleString()}</td>
                                 <td className="p-2 text-right text-gray-400">-</td>
-                                <td className="p-2 text-right text-red-600">₹{dayWastage.toLocaleString()}</td>
+                                <td className="p-2 text-right text-red-600">
+                                  ₹{dayWastage.toLocaleString()}
+                                  {dayPurchase > 0 && dayWastage > 0 && (
+                                    <span className="ml-1 text-[9px] text-gray-500">({(dayWastage / dayPurchase * 100).toFixed(1)}%)</span>
+                                  )}
+                                </td>
                                 <td className="p-2 text-right text-red-500">{retailRejectionCOGS > 0 ? `-₹${retailRejectionCOGS.toLocaleString()}` : '-'}</td>
-                                <td className="p-2 text-right text-amber-600">{dayCommission > 0 ? `-₹${dayCommission.toLocaleString()}` : '-'}</td>
+                                <td className="p-2 text-right text-amber-600">
+                                  {dayCommission > 0 ? (
+                                    <>
+                                      -₹{dayCommission.toLocaleString()}
+                                      {dayNetSales > 0 && (
+                                        <span className="ml-1 text-[9px] text-gray-500">({(dayCommission / dayNetSales * 100).toFixed(1)}%)</span>
+                                      )}
+                                    </>
+                                  ) : '-'}
+                                </td>
                                 <td className={`p-2 text-right font-semibold ${dayGrossWithDeductions >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                   {dayGrossWithDeductions >= 0 ? '' : '-'}₹{Math.abs(dayGrossWithDeductions).toLocaleString()}
                                 </td>
@@ -2750,7 +2802,12 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-orange-600">₹{qcPurchase.toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
-                                        <td className="p-2 text-right text-red-600">₹{qcWastage.toLocaleString()}</td>
+                                        <td className="p-2 text-right text-red-600">
+                                    ₹{qcWastage.toLocaleString()}
+                                    {qcPurchase > 0 && qcWastage > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(qcWastage / qcPurchase * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className={`p-2 text-right font-semibold ${qcGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
@@ -2799,7 +2856,12 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className="p-2 text-right text-orange-500 text-sm">₹{custPurchase.toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                              <td className="p-2 text-right text-red-500 text-sm">₹{custWastage.toLocaleString()}</td>
+                                              <td className="p-2 text-right text-red-500 text-sm">
+                                          ₹{custWastage.toLocaleString()}
+                                          {custPurchase > 0 && custWastage > 0 && (
+                                            <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                          )}
+                                        </td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
@@ -2887,11 +2949,25 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-orange-600">₹{Math.round(retailNetCogs).toLocaleString()}</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
-                                        <td className="p-2 text-right text-red-600">₹{retailWastage.toLocaleString()}</td>
+                                        <td className="p-2 text-right text-red-600">
+                                    ₹{retailWastage.toLocaleString()}
+                                    {retailNetCogs > 0 && retailWastage > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(retailWastage / retailNetCogs * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </td>
                                         <td className="p-2 text-right text-red-500">
                                           {retailRejectionCOGS > 0 ? `₹${retailRejectionCOGS.toLocaleString()}` : '-'}
                                         </td>
-                                        <td className="p-2 text-right text-amber-600">{retailCommission > 0 ? `-₹${retailCommission.toLocaleString()}` : '-'}</td>
+                                        <td className="p-2 text-right text-amber-600">
+                                    {retailCommission > 0 ? (
+                                      <>
+                                        -₹{retailCommission.toLocaleString()}
+                                        {retailNetSales > 0 && (
+                                          <span className="ml-1 text-[9px] text-gray-500">({(retailCommission / retailNetSales * 100).toFixed(1)}%)</span>
+                                        )}
+                                      </>
+                                    ) : '-'}
+                                  </td>
                                         <td className={`p-2 text-right font-semibold ${retailGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                           {retailGross >= 0 ? '' : '-'}₹{Math.abs(retailGross).toLocaleString()}
                                         </td>
@@ -2949,9 +3025,23 @@ export default function AdminDashboard() {
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
                                               <td className="p-2 text-right text-orange-500 text-sm">₹{Math.round(custPurchase).toLocaleString()}</td>
                                               <td className="p-2 text-right text-gray-400 text-sm">-</td>
-                                              <td className="p-2 text-right text-red-500 text-sm">₹{Math.round(custWastage).toLocaleString()}</td>
+                                              <td className="p-2 text-right text-red-500 text-sm">
+                                              ₹{Math.round(custWastage).toLocaleString()}
+                                              {custPurchase > 0 && custWastage > 0 && (
+                                                <span className="ml-1 text-[9px] text-gray-400">({(custWastage / custPurchase * 100).toFixed(1)}%)</span>
+                                              )}
+                                            </td>
                                               <td className="p-2 text-right text-red-500 text-sm">{custRejection > 0 ? `-₹${custRejection.toLocaleString()}` : '-'}</td>
-                                              <td className="p-2 text-right text-amber-500 text-sm">{custCommission > 0 ? `-₹${Math.round(custCommission).toLocaleString()}` : '-'}</td>
+                                              <td className="p-2 text-right text-amber-500 text-sm">
+                                              {custCommission > 0 ? (
+                                                <>
+                                                  -₹{Math.round(custCommission).toLocaleString()}
+                                                  {custSales > 0 && (
+                                                    <span className="ml-1 text-[9px] text-gray-400">({(custCommission / custSales * 100).toFixed(1)}%)</span>
+                                                  )}
+                                                </>
+                                              ) : '-'}
+                                            </td>
                                               <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                                 {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
                                               </td>
@@ -3128,12 +3218,26 @@ export default function AdminDashboard() {
                             <td className="p-2 text-right text-gray-400">-</td>
                             <td className="p-2 text-right text-orange-700">₹{Math.round(totalPurchase).toLocaleString()}</td>
                             <td className="p-2 text-right text-gray-400">-</td>
-                            <td className="p-2 text-right text-red-700">₹{Math.round(totalWastage).toLocaleString()}</td>
+                            <td className="p-2 text-right text-red-700">
+                              ₹{Math.round(totalWastage).toLocaleString()}
+                              {totalPurchase > 0 && totalWastage > 0 && (
+                                <span className="ml-1 text-[9px] text-gray-500">({(totalWastage / totalPurchase * 100).toFixed(1)}%)</span>
+                              )}
+                            </td>
                             <td className="p-2 text-right text-red-500">
                               {pnlOverviewViewMode === 'qc' ? '—' : (totalRejection > 0 ? `-₹${Math.round(totalRejection).toLocaleString()}` : '-')}
                             </td>
                             <td className="p-2 text-right text-amber-600">
-                              {pnlOverviewViewMode === 'qc' ? '—' : (totalCommission > 0 ? `-₹${Math.round(totalCommission).toLocaleString()}` : '-')}
+                              {pnlOverviewViewMode === 'qc' ? '—' : (
+                                totalCommission > 0 ? (
+                                  <>
+                                    -₹{Math.round(totalCommission).toLocaleString()}
+                                    {totalSales > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(totalCommission / totalSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </>
+                                ) : '-'
+                              )}
                             </td>
                             <td className={`p-2 text-right ${totalGross >= 0 ? 'text-green-800' : 'text-red-800'}`}>
                               ₹{Math.round(totalGross).toLocaleString()}

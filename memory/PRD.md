@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Daily P&L: Inline % on Wastage & Commission Columns**
+  - Wastage cells now show a small `(X.X%)` next to the absolute value, computed as `wastage / purchase` on every level (L1 date, L3 customer, TOTAL footer) across all three subtabs. Uses `retail_net_cogs` for the retail L1 denominator.
+  - Commission cells (retail only) get `(X.X%)` next to the value, computed as `commission / sales` (sales already net of rejection since that's how the P&L is aggregated). Applies to L1 date row, L3 customer row, and TOTAL footer.
+  - Percentages only render when both wastage/commission > 0 AND the denominator > 0, so blank/dash rows stay clean.
+
 - **2026-02**: **Daily P&L Table Color Polish (Retail subtab)**
   - P&L/Retailer column now uses green when positive (was indigo) and red when negative — matches the semantic used elsewhere.
   - ₹/Unit column got the same conditional coloring applied across L1 date rows (All / QC / Retail modes), L3 customer rows, and the TOTAL footer. Positive = green, negative = red. L4 item rows already had it.

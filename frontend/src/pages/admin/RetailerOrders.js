@@ -11538,7 +11538,8 @@ export default function RetailerOrders() {
                       const idx = parseInt(e.target.value);
                       if (!isNaN(idx)) {
                         const item = deletedItems[idx];
-                        setDailyReqData(prev => [...prev, item]);
+                        // Prepend so the re-added item shows at the top of its category group
+                        setDailyReqData(prev => [item, ...prev]);
                         setDeletedItems(prev => prev.filter((_, i) => i !== idx));
                         setDailyReqSaved(false);
                       }
@@ -11555,7 +11556,8 @@ export default function RetailerOrders() {
                     variant="ghost"
                     size="sm"
                     onClick={() => {
-                      setDailyReqData(prev => [...prev, ...deletedItems]);
+                      // Prepend so re-added items show at the top of their category groups
+                      setDailyReqData(prev => [...deletedItems, ...prev]);
                       setDeletedItems([]);
                       setDailyReqSaved(false);
                     }}

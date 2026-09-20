@@ -21,6 +21,7 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 - **2026-02**: **DPR: Re-Add Deleted Items After Reload**
   - Admin Retailer Orders > Daily Requirement > Edited List: previously a deleted item was gone forever after Save + reload (the client-side `deletedItems` state got wiped). Purchase teams working across shifts couldn't restore an item once removed.
   - Fix: on every load of a saved DPR (and on toggling back into the Edited List tab), compute `deletedItems = Original (from indents) - Saved (edited list)` by `productId` diff. The existing "Deleted items (N): + Re-add item... / Re-add All" UI now stays populated across sessions so any item can be brought back with a single click, preserving the same shape as the other rows.
+  - Re-added items are prepended to `dailyReqData` so they appear at the **top of their category group** (Veg re-add goes to top of Veg; Fruit re-add goes to top of Fruit) since `groupedPurchaseData` preserves insertion order per category.
   - Files: `/app/frontend/src/pages/admin/RetailerOrders.js`.
 
 - **2026-02**: **Wastage % Formula Update: Wastage / (Wastage + Purchase)**

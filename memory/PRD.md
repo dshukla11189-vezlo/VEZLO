@@ -18,6 +18,10 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Daily P&L Table Color Polish (Retail subtab)**
+  - P&L/Retailer column now uses green when positive (was indigo) and red when negative — matches the semantic used elsewhere.
+  - ₹/Unit column got the same conditional coloring applied across L1 date rows (All / QC / Retail modes), L3 customer rows, and the TOTAL footer. Positive = green, negative = red. L4 item rows already had it.
+
 - **2026-02**: **Daily P&L Breakdown - New "P&L/Retailer" Column (Retail subtab)**
   - Added a new right-most column **P&L/RETAILER** on the Daily P&L Breakdown table, visible only when the Retail subtab is active.
   - Value on each date row = `Gross P/L ÷ number of distinct retail customers with orders that day` (falls back to `-` when no retailer received an order).

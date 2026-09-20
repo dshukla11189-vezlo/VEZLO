@@ -2378,8 +2378,8 @@ export default function AdminDashboard() {
                                       {qcMargin.toFixed(1)}%
                                     </span>
                                   </td>
-                                  <td className="p-2 text-right font-medium text-blue-700">
-                                    {qcQty > 0 ? `₹${qcProfitPerUnit.toFixed(1)}` : '-'}
+                                  <td className={`p-2 text-right font-medium ${qcProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                    {qcQty > 0 ? `${qcProfitPerUnit >= 0 ? '' : '-'}₹${Math.abs(qcProfitPerUnit).toFixed(1)}` : '-'}
                                   </td>
                                 </tr>
                                 {/* L3 QC customers when date is expanded */}
@@ -2424,8 +2424,8 @@ export default function AdminDashboard() {
                                             {custMargin.toFixed(1)}%
                                           </span>
                                         </td>
-                                        <td className="p-2 text-right text-sm font-medium text-blue-700">
-                                          ₹{custProfitPerUnit.toFixed(1)}
+                                        <td className={`p-2 text-right text-sm font-medium ${custProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                          {custProfitPerUnit >= 0 ? '' : '-'}₹{Math.abs(custProfitPerUnit).toFixed(1)}
                                         </td>
                                       </tr>
                                       {/* Level 4: Product/Item Details */}
@@ -2514,8 +2514,8 @@ export default function AdminDashboard() {
                                       {retailMargin.toFixed(1)}%
                                     </span>
                                   </td>
-                                  <td className="p-2 text-right font-medium text-emerald-700">
-                                    {retailQty > 0 ? `₹${retailProfitPerUnit.toFixed(1)}` : '-'}
+                                  <td className={`p-2 text-right font-medium ${retailProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                    {retailQty > 0 ? `${retailProfitPerUnit >= 0 ? '' : '-'}₹${Math.abs(retailProfitPerUnit).toFixed(1)}` : '-'}
                                   </td>
                                   {/* P&L per Retailer = Gross P/L divided by count of retail customers who received orders this day */}
                                   {(() => {
@@ -2523,7 +2523,7 @@ export default function AdminDashboard() {
                                     const plPerRetailer = retailerCount > 0 ? (retailGross / retailerCount) : 0;
                                     return (
                                       <td
-                                        className={`p-2 text-right font-semibold ${plPerRetailer >= 0 ? 'text-indigo-700' : 'text-red-700'}`}
+                                        className={`p-2 text-right font-semibold ${plPerRetailer >= 0 ? 'text-green-700' : 'text-red-700'}`}
                                         data-testid={`dpl-retail-pl-per-retailer-${day.date}`}
                                         title={retailerCount > 0 ? `${retailGross >= 0 ? '' : '-'}₹${Math.abs(retailGross).toLocaleString()} ÷ ${retailerCount} retailer${retailerCount === 1 ? '' : 's'}` : 'No retailers received orders today'}
                                       >
@@ -2583,12 +2583,12 @@ export default function AdminDashboard() {
                                                 {custMargin.toFixed(1)}%
                                               </span>
                                             </td>
-                                            <td className="p-2 text-right text-sm font-medium text-emerald-700">
-                                              ₹{custProfitPerUnit.toFixed(1)}
+                                            <td className={`p-2 text-right text-sm font-medium ${custProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                              {custProfitPerUnit >= 0 ? '' : '-'}₹{Math.abs(custProfitPerUnit).toFixed(1)}
                                             </td>
                                             {/* Retail-only P&L/Retailer column: per-retailer row means this = its own gross */}
                                             <td
-                                              className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-indigo-600' : 'text-red-600'}`}
+                                              className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}
                                               title="This row is already a single retailer, so P&L/Retailer equals its Gross P/L."
                                             >
                                               {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
@@ -2719,8 +2719,8 @@ export default function AdminDashboard() {
                                     'bg-red-100 text-red-700'
                                   }`}>{dayMarginWithDeductions.toFixed(1)}%</span>
                                 </td>
-                                <td className="p-2 text-right font-medium text-gray-700">
-                                  {day.sales_qty > 0 ? `₹${(dayGrossWithDeductions / day.sales_qty).toFixed(1)}` : '-'}
+                                <td className={`p-2 text-right font-medium ${dayGrossWithDeductions >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                  {day.sales_qty > 0 ? `${dayGrossWithDeductions >= 0 ? '' : '-'}₹${Math.abs(dayGrossWithDeductions / day.sales_qty).toFixed(1)}` : '-'}
                                 </td>
                               </tr>
                               
@@ -2810,8 +2810,8 @@ export default function AdminDashboard() {
                                                   {custMargin.toFixed(1)}%
                                                 </span>
                                               </td>
-                                              <td className="p-2 text-right text-sm font-medium text-blue-700">
-                                                ₹{custProfitPerUnit.toFixed(1)}
+                                              <td className={`p-2 text-right text-sm font-medium ${custProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                                {custProfitPerUnit >= 0 ? '' : '-'}₹{Math.abs(custProfitPerUnit).toFixed(1)}
                                               </td>
                                             </tr>
                                             
@@ -2960,8 +2960,8 @@ export default function AdminDashboard() {
                                                   {custMargin.toFixed(1)}%
                                                 </span>
                                               </td>
-                                              <td className="p-2 text-right text-sm font-medium text-emerald-700">
-                                                ₹{custProfitPerUnit.toFixed(1)}
+                                              <td className={`p-2 text-right text-sm font-medium ${custProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                                {custProfitPerUnit >= 0 ? '' : '-'}₹{Math.abs(custProfitPerUnit).toFixed(1)}
                                               </td>
                                             </tr>
                                             
@@ -3145,8 +3145,8 @@ export default function AdminDashboard() {
                                 'bg-red-100 text-red-700'
                               }`}>{totalMargin.toFixed(1)}%</span>
                             </td>
-                            <td className="p-2 text-right text-green-800">
-                              {totalQty > 0 ? `₹${(totalGross / totalQty).toFixed(1)}` : '-'}
+                            <td className={`p-2 text-right ${totalQty > 0 && (totalGross / totalQty) >= 0 ? 'text-green-800' : 'text-red-800'}`}>
+                              {totalQty > 0 ? `${(totalGross / totalQty) >= 0 ? '' : '-'}₹${Math.abs(totalGross / totalQty).toFixed(1)}` : '-'}
                             </td>
                             {pnlOverviewViewMode === 'retail' && (() => {
                               // Total P&L/Retailer = totalGross / total retailer-days (sum of daily unique-retailer counts).
@@ -3162,7 +3162,7 @@ export default function AdminDashboard() {
                               const avgPerRetailer = totalRetailerDays > 0 ? (totalGross / totalRetailerDays) : 0;
                               return (
                                 <td
-                                  className={`p-2 text-right ${avgPerRetailer >= 0 ? 'text-indigo-800' : 'text-red-800'}`}
+                                  className={`p-2 text-right ${avgPerRetailer >= 0 ? 'text-green-800' : 'text-red-800'}`}
                                   title={`Total Gross P/L ÷ ${totalRetailerDays} retailer-days`}
                                 >
                                   {totalRetailerDays > 0

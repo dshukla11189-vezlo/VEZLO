@@ -18,6 +18,11 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **fix-sync-issues Also Repairs Stale Rolled-Up Totals**
+  - `POST /retailer-credit-notes/fix-sync-issues` no longer skips invoices where the `credit_note_adjustments` entries are already present but the rolled-up `total_credit_adjusted` / `final_payable` / `payment_status` are stale. Those are now repaired using `total_credit_adjusted = sum(adjusted_amount)`, `final_payable = net_payable - total_credit_adjusted`, `remaining_amount = max(0, final_payable - paid_amount)`, and a refreshed `payment_status`.
+  - Response summary now splits `invoices_fixed` into `invoices_fixed_missing_cn_entries` (original case) and `invoices_fixed_stale_totals_only` (new case). Each `fixed_details` entry carries `fix_type: "missing_cn_entries" | "stale_totals_only"`.
+  - Live dry-run on preview DB: 608 CN-attached invoices → 13 missing entries + 563 stale-totals fixes + 32 already correct + 0 not found.
+
 - **2026-02**: **Credit Note Adjust + Payment Record: Recompute final_payable / total_credit_adjusted (write + read)**
   - `POST /retailer-credit-notes/adjust` (invoice `$set` block) now merges new CN entries into the canonical `credit_note_adjustments` array, recomputes `total_credit_adjusted = sum(adjusted_amount)`, `final_payable = net_payable - total_credit_adjusted`, `remaining_amount`, and refreshes `payment_status` — mirroring the reconcile endpoint and the payment-delete path.
   - `POST /retailer-invoices/{id}/payment` (`record_invoice_payment`) does the same: appends canonical `credit_note_adjustments`, recomputes `total_credit_adjusted` / `final_payable` / `remaining_amount` / `payment_status` from the merged array. `paid_amount` is now cash-only (aligned with reconcile's assumption); credit is tracked separately via `total_credit_adjusted`.

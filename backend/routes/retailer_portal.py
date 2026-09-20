@@ -4478,6 +4478,7 @@ async def fix_cn_invoice_sync_issues(
     fixed_details = []
     skipped_not_found = 0
     skipped_already_correct = 0
+    stale_totals_fixed = 0  # Sub-count: invoices where CN entries were present but totals were stale
     
     for map_key, data in invoice_cn_map.items():
         invoice_id = data["invoice_id"]
@@ -4513,11 +4514,7 @@ async def fix_cn_invoice_sync_issues(
             if cn_adj["credit_note_id"] not in existing_cn_ids:
                 missing_adjustments.append(cn_adj)
         
-        if not missing_adjustments:
-            skipped_already_correct += 1
-            continue
-        
-        # Merge existing + missing adjustments
+        # Merge existing + missing adjustments (missing_adjustments may be [])
         # First, normalize existing_adjustments to dict format if they're strings
         normalized_existing = []
         for adj in existing_adjustments:
@@ -4527,7 +4524,7 @@ async def fix_cn_invoice_sync_issues(
         
         merged_adjustments = normalized_existing + missing_adjustments
         
-        # Calculate new total
+        # Calculate new total from the canonical adjustments array
         new_total_credit_adjusted = sum(
             (adj.get("adjusted_amount", adj.get("amount", 0)) or 0) if isinstance(adj, dict) else 0
             for adj in merged_adjustments
@@ -4537,15 +4534,33 @@ async def fix_cn_invoice_sync_issues(
         net_payable = invoice.get("net_payable", 0) or 0
         paid_amount = invoice.get("paid_amount", 0) or 0
         new_final_payable = net_payable - new_total_credit_adjusted
+        remaining_amount = max(0, new_final_payable - paid_amount)
         
         # Determine new payment status
         old_status = invoice.get("payment_status", "pending")
-        if new_final_payable <= 0.01:
+        if new_final_payable <= 0.01 or paid_amount >= new_final_payable - 0.01:
             new_payment_status = "paid"
         elif paid_amount > 0 or new_total_credit_adjusted > 0:
             new_payment_status = "partial"
         else:
             new_payment_status = "pending"
+        
+        # Detect stale rolled-up totals even when CN entries are all present.
+        # This is the "total mismatch" case that the endpoint used to skip.
+        stored_total = invoice.get("total_credit_adjusted", 0) or 0
+        stored_final = invoice.get("final_payable")
+        if stored_final is None:
+            stored_final = net_payable
+        totals_stale = (
+            abs(stored_total - new_total_credit_adjusted) > 0.01
+            or abs((stored_final or 0) - new_final_payable) > 0.01
+            or old_status != new_payment_status
+        )
+        
+        # Nothing missing AND nothing stale → truly already correct
+        if not missing_adjustments and not totals_stale:
+            skipped_already_correct += 1
+            continue
         
         fix_detail = {
             "invoice_id": invoice.get("id"),  # Use the actual found invoice's id
@@ -4559,8 +4574,12 @@ async def fix_cn_invoice_sync_issues(
             "old_final_payable": invoice.get("final_payable", net_payable),
             "new_final_payable": round(new_final_payable, 2),
             "old_payment_status": old_status,
-            "new_payment_status": new_payment_status
+            "new_payment_status": new_payment_status,
+            "fix_type": "missing_cn_entries" if missing_adjustments else "stale_totals_only",
         }
+        
+        if not missing_adjustments:
+            stale_totals_fixed += 1
         
         if not dry_run:
             # Update the invoice using its actual id from the found document
@@ -4571,6 +4590,8 @@ async def fix_cn_invoice_sync_issues(
                     "credit_note_adjustments": merged_adjustments,
                     "total_credit_adjusted": round(new_total_credit_adjusted, 2),
                     "final_payable": round(new_final_payable, 2),
+                    "remaining_amount": round(remaining_amount, 2),
+                    "status": new_payment_status,
                     "payment_status": new_payment_status,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                     "cn_sync_fixed_at": datetime.now(timezone.utc).isoformat()
@@ -4588,6 +4609,8 @@ async def fix_cn_invoice_sync_issues(
         "dry_run": dry_run,
         "summary": {
             "invoices_fixed": fixed_count,
+            "invoices_fixed_missing_cn_entries": fixed_count - stale_totals_fixed,
+            "invoices_fixed_stale_totals_only": stale_totals_fixed,
             "invoices_not_found": skipped_not_found,
             "invoices_already_correct": skipped_already_correct,
             "total_invoices_checked": len(invoice_cn_map)

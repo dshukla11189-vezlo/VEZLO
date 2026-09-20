@@ -18,6 +18,13 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Daily P&L Breakdown - New "P&L/Retailer" Column (Retail subtab)**
+  - Added a new right-most column **P&L/RETAILER** on the Daily P&L Breakdown table, visible only when the Retail subtab is active.
+  - Value on each date row = `Gross P/L ÷ number of distinct retail customers with orders that day` (falls back to `-` when no retailer received an order).
+  - Rows: L1 date row shows the computed per-retailer P&L (indigo/red); L3 per-retailer row shows its own Gross P/L (since it's already one retailer); L4 item detail rows show `-`; totals footer shows `totalGross ÷ sum of daily retailer counts` (weighted avg).
+  - Unsold-wastage rows' trailing colSpan widened by 1 on retail mode so alignment stays perfect.
+  - Frontend compiles clean; visible via data-testid `dpl-retail-pl-per-retailer-header` and per-date cells.
+
 - **2026-02**: **Dashboard Analytics 1000-Cap Sweep**
   - Followed up on the customer P&L cut-off fix with a full audit of `.to_list(1000)` calls in `dashboard_analytics.py`.
   - Fixed the following date-bounded / unbounded-collection queries by switching to `.to_list(None)`:

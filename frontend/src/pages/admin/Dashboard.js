@@ -2266,12 +2266,21 @@ export default function AdminDashboard() {
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">GROSS P/L</th>
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">GM %</th>
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">₹/UNIT</th>
+                        {pnlOverviewViewMode === 'retail' && (
+                          <th
+                            className="p-2 text-right font-medium text-indigo-600 bg-gray-50"
+                            title="Gross P/L divided by number of retailers who received orders that day"
+                            data-testid="dpl-retail-pl-per-retailer-header"
+                          >
+                            P&L/RETAILER
+                          </th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
                       {dailyPnl.length === 0 ? (
                         <tr>
-                          <td colSpan={14} className="p-4 text-center text-gray-400">No data</td>
+                          <td colSpan={pnlOverviewViewMode === 'retail' ? 15 : 14} className="p-4 text-center text-gray-400">No data</td>
                         </tr>
                       ) : (
                         dailyPnl.map((day, dayIdx) => {
@@ -2508,6 +2517,22 @@ export default function AdminDashboard() {
                                   <td className="p-2 text-right font-medium text-emerald-700">
                                     {retailQty > 0 ? `₹${retailProfitPerUnit.toFixed(1)}` : '-'}
                                   </td>
+                                  {/* P&L per Retailer = Gross P/L divided by count of retail customers who received orders this day */}
+                                  {(() => {
+                                    const retailerCount = Object.keys(retailByCustomer).length;
+                                    const plPerRetailer = retailerCount > 0 ? (retailGross / retailerCount) : 0;
+                                    return (
+                                      <td
+                                        className={`p-2 text-right font-semibold ${plPerRetailer >= 0 ? 'text-indigo-700' : 'text-red-700'}`}
+                                        data-testid={`dpl-retail-pl-per-retailer-${day.date}`}
+                                        title={retailerCount > 0 ? `${retailGross >= 0 ? '' : '-'}₹${Math.abs(retailGross).toLocaleString()} ÷ ${retailerCount} retailer${retailerCount === 1 ? '' : 's'}` : 'No retailers received orders today'}
+                                      >
+                                        {retailerCount > 0
+                                          ? `${plPerRetailer >= 0 ? '' : '-'}₹${Math.abs(Math.round(plPerRetailer)).toLocaleString()}`
+                                          : '-'}
+                                      </td>
+                                    );
+                                  })()}
                                 </tr>
                                 {/* L3 Retail customers when date is expanded */}
                                 {expandedDates[day.date] && (
@@ -2560,6 +2585,13 @@ export default function AdminDashboard() {
                                             </td>
                                             <td className="p-2 text-right text-sm font-medium text-emerald-700">
                                               ₹{custProfitPerUnit.toFixed(1)}
+                                            </td>
+                                            {/* Retail-only P&L/Retailer column: per-retailer row means this = its own gross */}
+                                            <td
+                                              className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-indigo-600' : 'text-red-600'}`}
+                                              title="This row is already a single retailer, so P&L/Retailer equals its Gross P/L."
+                                            >
+                                              {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
                                             </td>
                                           </tr>
                                           {/* Level 4: Product/Item Details with net-of-rejection annotations */}
@@ -2614,6 +2646,8 @@ export default function AdminDashboard() {
                                                 <td className={`p-2 text-right text-sm font-bold ${itemProfitPerUnit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                                   ₹{itemProfitPerUnit.toFixed(1)}
                                                 </td>
+                                                {/* Retail P&L/Retailer column - not applicable at item level */}
+                                                <td className="p-2 text-right text-xs text-gray-300">-</td>
                                               </tr>
                                             );
                                           })}
@@ -2630,7 +2664,7 @@ export default function AdminDashboard() {
                                           <td className="p-2 text-right text-amber-700 font-medium text-xs">
                                             ₹{day.unsold_wastage_total?.toLocaleString()}
                                           </td>
-                                          <td colSpan={5}></td>
+                                          <td colSpan={pnlOverviewViewMode === 'retail' ? 6 : 5}></td>
                                         </tr>
                                         {day.unsold_wastage.map((item, widx) => (
                                           <tr key={`uw-${widx}`} className="bg-amber-50/50 border-t border-amber-100">
@@ -2643,7 +2677,7 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-xs text-amber-700 font-medium">
                                               ₹{item.value?.toLocaleString()}
                                             </td>
-                                            <td colSpan={5}></td>
+                                            <td colSpan={pnlOverviewViewMode === 'retail' ? 6 : 5}></td>
                                           </tr>
                                         ))}
                                       </>
@@ -3114,6 +3148,29 @@ export default function AdminDashboard() {
                             <td className="p-2 text-right text-green-800">
                               {totalQty > 0 ? `₹${(totalGross / totalQty).toFixed(1)}` : '-'}
                             </td>
+                            {pnlOverviewViewMode === 'retail' && (() => {
+                              // Total P&L/Retailer = totalGross / total retailer-days (sum of daily unique-retailer counts).
+                              // This is the average per-retailer P&L across the range.
+                              const totalRetailerDays = dailyPnl.reduce((s, d) => {
+                                const retailCustomers = new Set(
+                                  (d.line_items || [])
+                                    .filter(i => i.customer_type !== 'QC')
+                                    .map(i => i.customer)
+                                );
+                                return s + retailCustomers.size;
+                              }, 0);
+                              const avgPerRetailer = totalRetailerDays > 0 ? (totalGross / totalRetailerDays) : 0;
+                              return (
+                                <td
+                                  className={`p-2 text-right ${avgPerRetailer >= 0 ? 'text-indigo-800' : 'text-red-800'}`}
+                                  title={`Total Gross P/L ÷ ${totalRetailerDays} retailer-days`}
+                                >
+                                  {totalRetailerDays > 0
+                                    ? `${avgPerRetailer >= 0 ? '' : '-'}₹${Math.abs(Math.round(avgPerRetailer)).toLocaleString()}`
+                                    : '-'}
+                                </td>
+                              );
+                            })()}
                           </tr>
                         </tfoot>
                       );

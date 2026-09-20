@@ -601,10 +601,10 @@ async def derive_fresh_wastage_for_date(
         # Standalone mode: fetch from DB
         qc_dispatches = await db_ref.qc_dispatches.find({
             "dispatch_date": {"$regex": f"^{date}"}
-        }, {"_id": 0}).to_list(1000)
+        }, {"_id": 0}).to_list(None)
         retailer_dispatches = await db_ref.retailer_dispatches.find({
             "dispatch_date": {"$regex": f"^{date}"}
-        }, {"_id": 0}).to_list(1000)
+        }, {"_id": 0}).to_list(None)
     
     for dispatch in qc_dispatches + retailer_dispatches:
         is_qc = dispatch in qc_dispatches  # Track dispatch source (QC vs Retail)
@@ -883,11 +883,11 @@ async def get_dashboard_stats(current_user: dict = Depends(get_current_user)):
     today_retailer = await db.retailer_orders.count_documents({"order_date": {"$gte": today.isoformat()}})
     
     # Pending payments
-    invoices = await db.invoices.find({}, {"_id": 0}).to_list(1000)
+    invoices = await db.invoices.find({}, {"_id": 0}).to_list(None)
     pending_payments = sum(inv.get("pending_amount", 0) for inv in invoices)
     
     # Today's wastage
-    wastages = await db.wastage.find({"date": {"$gte": today.isoformat()}}, {"_id": 0}).to_list(1000)
+    wastages = await db.wastage.find({"date": {"$gte": today.isoformat()}}, {"_id": 0}).to_list(None)
     today_wastage = sum(sum(item.get("quantity", 0) for item in w.get("products", [])) for w in wastages)
     
     return {
@@ -3203,7 +3203,7 @@ async def export_pnl_excel(
     # Fetch procurements in date range for purchase detail sheet
     date_procurements = await db.procurements.find({
         "date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     
     # Create Excel workbook
     output = BytesIO()
@@ -3509,20 +3509,20 @@ async def get_today_stock_status(current_user: dict = Depends(get_current_user))
         yesterday_status = await db.daily_stock_status.find(
             {"date": yesterday, "status": "closed"},
             {"_id": 0}
-        ).to_list(1000)
+        ).to_list(None)
         yesterday_map = {s["product_id"]: s for s in yesterday_status}
         
         # Get today's existing status
         today_status = await db.daily_stock_status.find(
             {"date": today},
             {"_id": 0}
-        ).to_list(1000)
+        ).to_list(None)
         today_map = {s["product_id"]: s for s in today_status}
         
         # Get today's procurements (purchases from farmers)
         procurements = await db.procurements.find({
             "date": {"$regex": f"^{today}"}
-        }, {"_id": 0}).to_list(1000)
+        }, {"_id": 0}).to_list(None)
         
         # Calculate purchases by product
         purchases_by_product = {}
@@ -3594,7 +3594,7 @@ async def get_today_stock_status(current_user: dict = Depends(get_current_user))
         historical_prices = await db.daily_stock_status.find(
             {"avg_price": {"$gt": 0}, "date": {"$gte": seven_days_ago}},
             {"_id": 0, "product_id": 1, "date": 1, "avg_price": 1}
-        ).sort("date", -1).to_list(1000)
+        ).sort("date", -1).to_list(None)
         
         product_historical_price = {}
         for h in historical_prices:
@@ -3774,14 +3774,14 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
     yesterday_status = await db.daily_stock_status.find(
         {"date": yesterday, "status": "closed"},
         {"_id": 0}
-    ).to_list(1000)
+    ).to_list(None)
     yesterday_map = {s["product_id"]: s for s in yesterday_status}
     
     # Get existing status for target date
     existing_status = await db.daily_stock_status.find(
         {"date": target_date},
         {"_id": 0}
-    ).to_list(1000)
+    ).to_list(None)
     existing_map = {s["product_id"]: s for s in existing_status}
     
     # Get procurements for target date (filter at DB level)
@@ -3821,10 +3821,10 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
     # Get dispatches for target date and calculate dispatch_qty INCLUDING combo ingredient decomposition
     qc_dispatches = await db.qc_dispatches.find({
         "dispatch_date": {"$regex": f"^{target_date}"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     retailer_dispatches = await db.retailer_dispatches.find({
         "dispatch_date": {"$regex": f"^{target_date}"}
-    }, {"_id": 0}).to_list(1000)
+    }, {"_id": 0}).to_list(None)
     
     # Calculate dispatches with combo ingredient decomposition
     dispatches_by_product = {}
@@ -5235,20 +5235,20 @@ async def get_stock_status_history(
         previous_status = await db.daily_stock_status.find(
             {"date": previous_day, "status": "closed"},
             {"_id": 0}
-        ).to_list(1000)
+        ).to_list(None)
         previous_map = {s["product_id"]: s for s in previous_status}
         
         # Get target date's status
         target_status = await db.daily_stock_status.find(
             {"date": target_date},
             {"_id": 0}
-        ).to_list(1000)
+        ).to_list(None)
         target_map = {s["product_id"]: s for s in target_status}
         
         # Get procurements for target date (purchases from farmers)
         procurements = await db.procurements.find({
             "date": {"$regex": f"^{target_date}"}
-        }, {"_id": 0}).to_list(1000)
+        }, {"_id": 0}).to_list(None)
         
         # Calculate purchases by product
         purchases_by_product = {}
@@ -5409,7 +5409,7 @@ async def get_stock_status_history(
     if product_id:
         query["product_id"] = product_id
     
-    history = await db.daily_stock_status.find(query, {"_id": 0}).sort("date", -1).to_list(1000)
+    history = await db.daily_stock_status.find(query, {"_id": 0}).sort("date", -1).to_list(None)
     return history
 
 
@@ -5456,7 +5456,7 @@ async def bulk_update_procurement_rate(
         else:
             proc_query["date"] = {"$lte": to_date + "T23:59:59Z"}
     
-    procurements = await db.procurements.find(proc_query, {"_id": 0}).to_list(1000)
+    procurements = await db.procurements.find(proc_query, {"_id": 0}).to_list(None)
     
     updated_procurements = 0
     updated_stock_status = 0
@@ -5861,14 +5861,14 @@ async def get_closable_products_for_date(
     yesterday_status = await db.daily_stock_status.find(
         {"date": yesterday, "status": "closed"},
         {"_id": 0}
-    ).to_list(1000)
+    ).to_list(None)
     yesterday_map = {s["product_id"]: s for s in yesterday_status}
     
     # Get existing status for target date (from daily_stock_status table)
     existing_status = await db.daily_stock_status.find(
         {"date": target_date},
         {"_id": 0}
-    ).to_list(1000)
+    ).to_list(None)
     existing_map = {s["product_id"]: s for s in existing_status}
     
     # Get procurements for target date (filter at DB level)

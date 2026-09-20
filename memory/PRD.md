@@ -18,6 +18,17 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Dashboard Analytics 1000-Cap Sweep**
+  - Followed up on the customer P&L cut-off fix with a full audit of `.to_list(1000)` calls in `dashboard_analytics.py`.
+  - Fixed the following date-bounded / unbounded-collection queries by switching to `.to_list(None)`:
+    - Line 604/607: per-day qc_dispatches + retailer_dispatches inside the daily stock-status helper.
+    - Line 890 (invoices): pending-payments pull was capped despite scanning the entire invoices collection.
+    - Line 3206: procurements in the P&L Excel export path.
+    - Line 3597: 7-day historical price scan (300 products x 7 days = 2100, was truncating at 1000).
+    - Lines 3512/3519/3525, 3777/3784, 3822/3827, 5238/5245/5251, 5864/5871: per-day daily_stock_status and procurement queries used by stock-status helpers.
+    - Line 5412 (`daily_stock_status.history`) and Line 5459 (procurements history endpoint).
+  - Remaining `.to_list(1000)` calls target the `products` catalog or a one-off admin migration and are safe.
+
 - **2026-02**: **Customer P&L Missing Data After Aug 20**
   - Symptom: In production, the Dashboard → Customer → Retail → View Details → Customer P&L modal cut off around Aug 20 for retailers like Tamanna Mart and Jai Bhawani when the date range spanned wide (e.g. May 1 to Sep 29). Rows past Aug 20 were silently dropped.
   - Root cause: `/api/reports/pnl` in `dashboard_analytics.py` fetched retailer dispatches, procurements, and variable expenses with `.to_list(1000)`. With ~152 days × 33 retailers, retailer_dispatches easily exceeded 1000 records, and Mongo's natural order returned the oldest 1000, truncating everything after ~Aug 20.

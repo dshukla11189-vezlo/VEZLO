@@ -2879,6 +2879,18 @@ export default function FieldTeamDashboard() {
                       const qty = (indent.items || []).reduce((s, i) => s + (i.quantity || i.indent_qty || 0), 0);
                       const source = resolveSource(indent);
 
+                      // Extract this indent's latest activity (modification if any, else creation)
+                      const modAt = indent.last_modified_at;
+                      const createdAt = indent.created_at;
+                      const activityTs = modAt || createdAt;
+                      const activityInfo = {
+                        ts: activityTs,
+                        was_modified: !!modAt,
+                        modifier_role: indent.last_modified_by_role,
+                        modifier_role_label: indent.last_modified_by_role_label,
+                        modifier_name: indent.last_modified_by_name,
+                      };
+
                       if (retailerMap.has(rid)) {
                         const cur = retailerMap.get(rid);
                         cur.qty += qty;
@@ -2886,8 +2898,19 @@ export default function FieldTeamDashboard() {
                         if (SOURCE_PRIORITY[source.kind] > SOURCE_PRIORITY[cur.source.kind]) {
                           cur.source = source;
                         }
+                        // Keep the MOST RECENT activity across a retailer's indents so field team
+                        // sees who last touched any of this retailer's orders.
+                        if (activityInfo.ts && (!cur.activity.ts || new Date(activityInfo.ts) > new Date(cur.activity.ts))) {
+                          cur.activity = activityInfo;
+                        }
                       } else {
-                        retailerMap.set(rid, { retailer_id: rid, retailer_name: retailerName, qty: qty, source });
+                        retailerMap.set(rid, {
+                          retailer_id: rid,
+                          retailer_name: retailerName,
+                          qty: qty,
+                          source,
+                          activity: activityInfo,
+                        });
                       }
                     });
 
@@ -2925,6 +2948,37 @@ export default function FieldTeamDashboard() {
                                 >
                                   {r.source.label}
                                 </span>
+                                {/* Modification marker - mirrors admin panel: shows who
+                                    last touched this retailer's order and when. Falls back
+                                    to created_at when never modified. */}
+                                {r.activity?.ts && (() => {
+                                  const roleMap = { admin: 'Admin', staff: 'Staff', field_team: 'Field Team', retailer: 'Retailer' };
+                                  const label = r.activity.modifier_role_label
+                                    || (r.activity.modifier_role ? (roleMap[r.activity.modifier_role] || r.activity.modifier_role) : null);
+                                  const name = r.activity.modifier_name;
+                                  const prefix = r.activity.was_modified
+                                    ? `Modified by ${label || 'Unknown'}${name ? ` (${name})` : ''}`
+                                    : 'Created';
+                                  let formatted = r.activity.ts;
+                                  try {
+                                    formatted = new Date(r.activity.ts).toLocaleString('en-IN', {
+                                      day: '2-digit', month: 'short', year: '2-digit',
+                                      hour: '2-digit', minute: '2-digit', hour12: true,
+                                      timeZone: 'Asia/Kolkata'
+                                    });
+                                  } catch (e) { /* keep raw ts */ }
+                                  return (
+                                    <div
+                                      className="mt-1 text-[10px] text-gray-500 font-normal"
+                                      data-testid={`retailer-modified-marker-${r.retailer_id}`}
+                                      title={`${prefix} • ${formatted}`}
+                                    >
+                                      <span className="italic">{prefix}</span>
+                                      <span className="mx-1">•</span>
+                                      <span>{formatted}</span>
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td className="py-3 px-2 text-right align-top">{r.qty || '-'}</td>
                             </tr>

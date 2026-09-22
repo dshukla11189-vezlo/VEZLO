@@ -26,6 +26,7 @@ import {
   UserPlus, UserCheck, Activity, UserX, Users, RotateCcw, MapPin
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import DispatchPlanning from '../../components/DispatchPlanning';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import RoutePlan from './RoutePlan';  // Route Plan Component
 
@@ -838,7 +839,7 @@ export default function RetailerOrders() {
   const [expandedPurchaseItem, setExpandedPurchaseItem] = useState(null); // Track which purchase item row is expanded to show retailers
   
   // Daily Requirement sub-tabs state
-  const [dailyReqSubTab, setDailyReqSubTab] = useState('purchase'); // 'purchase' | 'stickersMrp' | 'rateChanges'
+  const [dailyReqSubTab, setDailyReqSubTab] = useState('purchase'); // 'purchase' | 'stickersMrp' | 'dispatchPlanning' | 'rateChanges'
 
   // Rate Changes tab state (DPR: day-over-day MRP shifts; admin can
   // selectively publish rows to the retailer portal)
@@ -11594,6 +11595,16 @@ export default function RetailerOrders() {
                   Stickers & MRP
                 </Button>
                 <Button
+                  variant={dailyReqSubTab === 'dispatchPlanning' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => setDailyReqSubTab('dispatchPlanning')}
+                  className={dailyReqSubTab === 'dispatchPlanning' ? 'bg-[#14532D]' : ''}
+                  data-testid="dpr-dispatch-planning-tab"
+                >
+                  <Truck size={14} className="mr-1" />
+                  Dispatch Planning
+                </Button>
+                <Button
                   variant={dailyReqSubTab === 'rateChanges' ? 'default' : 'ghost'}
                   size="sm"
                   onClick={() => {
@@ -12152,6 +12163,13 @@ export default function RetailerOrders() {
                     </div>
                   )}
                 </>
+              )}
+
+              {/* Dispatch Planning Sub-tab: pre-plan per-product + per-retailer
+                  qty / variant / MRP before actual dispatch creation. Autofills
+                  the dispatch form to reduce manual entry. */}
+              {dailyReqSubTab === 'dispatchPlanning' && (
+                <DispatchPlanning dailyReqDate={dailyReqDate} />
               )}
 
               {/* Rate Changes Sub-tab: day-over-day MRP diffs; admin can

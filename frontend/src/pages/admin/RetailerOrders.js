@@ -7344,9 +7344,13 @@ export default function RetailerOrders() {
     // Fetch dispatch plan for this retailer -> {product_id: [{variant, variant_id, planned_qty, mrp}, ...]}
     // Same-product multiple entries = "Add another variant" case; we expand into multiple dispatch rows.
     // Fallback to indent-only defaults when no plan exists.
+    // NOTE: The plan is stored against the INDENT's date (which is the day the
+    // items are to be dispatched), not "today". Use indent.indent_date so
+    // plans saved a day in advance still auto-fill correctly.
+    const planDate = (indent.indent_date ? String(indent.indent_date).slice(0, 10) : dispatchDate);
     let planByProduct = {};
     try {
-      const planRes = await api.get(`/api/dispatch-plans/for-retailer?date=${dispatchDate}&retailer_id=${indent.retailer_id}`);
+      const planRes = await api.get(`/api/dispatch-plans/for-retailer?date=${planDate}&retailer_id=${indent.retailer_id}`);
       (planRes.data?.lines || []).forEach(line => {
         if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
         (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);

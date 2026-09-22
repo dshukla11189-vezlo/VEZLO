@@ -1,28 +1,139 @@
 /**
  * Dispatch Planning tab (Admin > Retailer Orders > Daily Requirement).
- * Staff plans the day's dispatch: sets a target total qty per product,
- * then tweaks per-retailer allocation, variant and MRP. Surplus/deficit
- * shows in green/red so nothing gets lost between the indent total and
- * what's actually going to be dispatched.
  *
- * Data source: GET /api/dispatch-plans?date=... (aggregates indents +
- * overlays saved plan). Persist via POST /api/dispatch-plans/save.
+ * UX rules (v2, per user feedback):
+ *  - Products are grouped by category (Fruits/Vegetables/Leafy/Exotic/Sprouts/Other).
+ *  - Retailer sub-rows are collapsed by default; user expands per product.
+ *  - Variant input is an autocomplete: yesterday-dispatched variants show first,
+ *    then all packaging variants matching the product's unit.
+ *  - Numeric inputs (planned qty, MRP) accept blank so staff can clear zero and retype.
+ *  - When planned_qty for a retailer < indent_qty, an "+ Add another variant" chip
+ *    appears so staff can split one retailer's line across multiple variants
+ *    (common when procurement lands in mixed pack sizes).
+ *
+ * Persist via POST /api/dispatch-plans/save. Retailer rows are stored as a flat
+ * list; multiple entries with the same retailer_id represent the "add another
+ * variant" case.
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { toast } from 'sonner';
-import { ChevronDown, ChevronRight, RefreshCw, Save, Search, Truck } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, Save, Search, Truck, Plus, Trash2 } from 'lucide-react';
 import { Button } from './ui/button';
 import api from '../utils/api';
 
-const categoryOrder = { Vegetables: 1, Leafy: 2, Fruits: 3, Exotic: 4, Sprouts: 5, Other: 99 };
+const categoryOrder = { Vegetables: 1, Leafy: 2, Fruits: 3, Exotic: 4, Sprouts: 5, Flowers: 6, Other: 99 };
 const categoryPill = {
   Vegetables: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   Leafy: 'bg-lime-50 text-lime-700 border-lime-200',
   Fruits: 'bg-orange-50 text-orange-700 border-orange-200',
   Exotic: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
   Sprouts: 'bg-amber-50 text-amber-700 border-amber-200',
+  Flowers: 'bg-pink-50 text-pink-700 border-pink-200',
   Other: 'bg-gray-50 text-gray-700 border-gray-200',
 };
+
+// Small autocomplete combobox for the Variant column. Prioritizes recent variants
+// (last-dispatched yesterday) at the top; matches the Stickers & MRP feel.
+function VariantCombobox({ value, options = [], recent = [], onChange, testId }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(value || '');
+  const wrapRef = useRef(null);
+
+  useEffect(() => { setText(value || ''); }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onClick);
+    return () => document.removeEventListener('mousedown', onClick);
+  }, [open]);
+
+  const suggestions = useMemo(() => {
+    const q = (text || '').trim().toLowerCase();
+    const recentSet = new Set((recent || []).map(v => v));
+    const optNames = (options || []).map(o => o.name);
+    // Recent first (deduped), then remaining options
+    const ordered = [
+      ...recent.filter(v => optNames.includes(v)),
+      ...optNames.filter(v => !recentSet.has(v)),
+    ];
+    if (!q) return ordered.slice(0, 25);
+    return ordered.filter(v => v.toLowerCase().includes(q)).slice(0, 25);
+  }, [text, options, recent]);
+
+  const commit = (v) => {
+    setText(v);
+    onChange(v);
+    setOpen(false);
+  };
+
+  return (
+    <div className="relative" ref={wrapRef}>
+      <input
+        type="text"
+        value={text}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => { setText(e.target.value); setOpen(true); onChange(e.target.value); }}
+        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        placeholder="e.g. 500g"
+        className="w-full h-7 px-2 border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+        data-testid={testId}
+      />
+      {open && suggestions.length > 0 && (
+        <div className="absolute z-20 mt-0.5 left-0 right-0 bg-white border rounded-md shadow-lg max-h-52 overflow-y-auto text-xs">
+          {suggestions.map((s, i) => {
+            const isRecent = (recent || []).includes(s);
+            return (
+              <button
+                type="button"
+                key={`${s}-${i}`}
+                className={`w-full text-left px-2 py-1 hover:bg-emerald-50 flex items-center justify-between ${isRecent ? 'bg-yellow-50' : ''}`}
+                onMouseDown={(e) => { e.preventDefault(); commit(s); }}
+              >
+                <span>{s}</span>
+                {isRecent && <span className="text-[9px] text-yellow-700 font-medium">recent</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Numeric input that allows the value to be blanked out. State stays as string
+// while user types; parent gets the numeric-or-blank string via onChange.
+function BlankableNumberInput({ value, onChange, className, testId, step = '0.1', min = '0' }) {
+  const [text, setText] = useState(value === '' || value == null ? '' : String(value));
+  useEffect(() => {
+    setText(value === '' || value == null ? '' : String(value));
+  }, [value]);
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={text}
+      onChange={(e) => {
+        const v = e.target.value;
+        // Allow empty or valid decimal
+        if (v === '' || /^-?\d*\.?\d*$/.test(v)) {
+          setText(v);
+          onChange(v);
+        }
+      }}
+      onBlur={() => {
+        // Normalize trailing dot to itself; leave blank as blank
+        if (text === '' || text === '.') return;
+      }}
+      className={className}
+      data-testid={testId}
+      step={step}
+      min={min}
+    />
+  );
+}
 
 export default function DispatchPlanning({ dailyReqDate }) {
   const [products, setProducts] = useState([]);
@@ -39,10 +150,8 @@ export default function DispatchPlanning({ dailyReqDate }) {
       const res = await api.get(`/api/dispatch-plans?date=${dailyReqDate}`);
       setProducts(res.data?.products || []);
       setDirty(false);
-      // Auto-expand all rows so staff can see the full breakdown by default
-      const openAll = {};
-      (res.data?.products || []).forEach(p => { openAll[p.product_id] = true; });
-      setExpanded(openAll);
+      // Collapsed by default per user request
+      setExpanded({});
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to load dispatch plan');
     } finally {
@@ -54,40 +163,81 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   // -------- Editing helpers --------
 
+  const parseNum = (v) => {
+    if (v === '' || v == null) return 0;
+    const n = parseFloat(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const recomputeProduct = (p) => {
+    const rows = p.retailers || [];
+    const allocSum = rows.reduce((s, r) => s + parseNum(r.planned_qty), 0);
+    const variantCounts = {};
+    rows.forEach(r => {
+      const key = r.variant || '-';
+      variantCounts[key] = (variantCounts[key] || 0) + parseNum(r.planned_qty);
+    });
+    const mix = Object.entries(variantCounts)
+      .filter(([v]) => v && v !== '-')
+      .sort((a, b) => b[1] - a[1])
+      .map(([v, c]) => `${v} x ${Number.isInteger(c) ? c : (+c.toFixed(2))}`)
+      .join(', ');
+    return {
+      ...p,
+      variant_mix: mix,
+      surplus_deficit: +(parseNum(p.planned_total_qty) - allocSum).toFixed(3),
+    };
+  };
+
   const updatePlannedTotal = (pid, val) => {
+    setProducts(prev => prev.map(p => (p.product_id === pid ? recomputeProduct({ ...p, planned_total_qty: val }) : p)));
+    setDirty(true);
+  };
+
+  const updateRetailerField = (pid, lineId, field, val) => {
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
-      const planned = parseFloat(val) || 0;
-      const allocSum = (p.retailers || []).reduce((s, r) => s + (Number(r.planned_qty) || 0), 0);
-      return { ...p, planned_total_qty: planned, surplus_deficit: +(planned - allocSum).toFixed(3) };
+      const newRetailers = (p.retailers || []).map(r => (
+        r.line_id === lineId ? { ...r, [field]: val } : r
+      ));
+      return recomputeProduct({ ...p, retailers: newRetailers });
     }));
     setDirty(true);
   };
 
-  const updateRetailerField = (pid, rid, field, val) => {
+  const addAnotherVariant = (pid, retailerId) => {
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
-      const newRetailers = (p.retailers || []).map(r => {
-        if (r.retailer_id !== rid) return r;
-        const parsed = field === 'variant' ? val : (parseFloat(val) || 0);
-        return { ...r, [field]: parsed };
-      });
-      const allocSum = newRetailers.reduce((s, r) => s + (Number(r.planned_qty) || 0), 0);
-      const variantCounts = {};
-      newRetailers.forEach(r => {
-        const key = r.variant || '-';
-        variantCounts[key] = (variantCounts[key] || 0) + (Number(r.planned_qty) || 0);
-      });
-      const mix = Object.entries(variantCounts)
-        .sort((a, b) => b[1] - a[1])
-        .map(([v, c]) => `${v} x ${Number.isInteger(c) ? c : (+c.toFixed(2))}`)
-        .join(', ');
-      return {
-        ...p,
-        retailers: newRetailers,
-        variant_mix: mix,
-        surplus_deficit: +(Number(p.planned_total_qty || 0) - allocSum).toFixed(3),
+      const rows = p.retailers || [];
+      // Find retailer's lines to get the name and the next sub-index
+      const rLines = rows.filter(r => r.retailer_id === retailerId);
+      if (!rLines.length) return p;
+      const retailerName = rLines[0].retailer_name;
+      const nextIdx = rLines.length;
+      const newLine = {
+        line_id: `${retailerId}-${nextIdx}-${Date.now()}`,
+        retailer_id: retailerId,
+        retailer_name: retailerName,
+        indent_qty: 0,        // only the first (primary) line carries the indent qty
+        is_primary: false,
+        planned_qty: '',
+        variant: '',
+        variant_id: '',
+        mrp: '',
       };
+      // Insert right after the retailer's last existing line so sub-lines stay grouped
+      const lastIdx = rows.map(r => r.retailer_id).lastIndexOf(retailerId);
+      const newRows = [...rows.slice(0, lastIdx + 1), newLine, ...rows.slice(lastIdx + 1)];
+      return recomputeProduct({ ...p, retailers: newRows });
+    }));
+    setDirty(true);
+  };
+
+  const removeRetailerLine = (pid, lineId) => {
+    setProducts(prev => prev.map(p => {
+      if (p.product_id !== pid) return p;
+      const newRetailers = (p.retailers || []).filter(r => r.line_id !== lineId);
+      return recomputeProduct({ ...p, retailers: newRetailers });
     }));
     setDirty(true);
   };
@@ -104,15 +254,15 @@ export default function DispatchPlanning({ dailyReqDate }) {
           product_name: p.product_name,
           category: p.category,
           unit: p.unit,
-          planned_total_qty: Number(p.planned_total_qty || 0),
+          planned_total_qty: parseNum(p.planned_total_qty),
           retailers: (p.retailers || []).map(r => ({
             retailer_id: r.retailer_id,
             retailer_name: r.retailer_name,
-            indent_qty: Number(r.indent_qty || 0),
-            planned_qty: Number(r.planned_qty || 0),
+            indent_qty: parseNum(r.indent_qty),
+            planned_qty: parseNum(r.planned_qty),
             variant: r.variant || '',
             variant_id: r.variant_id || '',
-            mrp: Number(r.mrp || 0),
+            mrp: parseNum(r.mrp),
           })),
         })),
       };
@@ -239,6 +389,19 @@ export default function DispatchPlanning({ dailyReqDate }) {
                             ? `${sd.toFixed(2)} deficit`
                             : 'Balanced';
                         const isOpen = !!expanded[p.product_id];
+
+                        // Precompute sum of planned qty per retailer_id so
+                        // "+ Add another variant" only shows on the last row of
+                        // a retailer when their total planned qty < indent qty
+                        const perRetailerSum = {};
+                        const retailerLastLineId = {};
+                        const retailerIndent = {};
+                        (p.retailers || []).forEach(r => {
+                          perRetailerSum[r.retailer_id] = (perRetailerSum[r.retailer_id] || 0) + parseNum(r.planned_qty);
+                          if (r.is_primary) retailerIndent[r.retailer_id] = parseNum(r.indent_qty);
+                          retailerLastLineId[r.retailer_id] = r.line_id;
+                        });
+
                         return (
                           <React.Fragment key={p.product_id}>
                             <tr
@@ -254,14 +417,11 @@ export default function DispatchPlanning({ dailyReqDate }) {
                               <td className="p-2 text-xs text-gray-600">{p.variant_mix || '-'}</td>
                               <td className="p-2 text-center font-semibold">{p.indent_total_qty}</td>
                               <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  min="0"
+                                <BlankableNumberInput
                                   value={p.planned_total_qty}
-                                  onChange={(e) => updatePlannedTotal(p.product_id, e.target.value)}
+                                  onChange={(v) => updatePlannedTotal(p.product_id, v)}
                                   className="w-20 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                  data-testid={`planned-total-${p.product_id}`}
+                                  testId={`planned-total-${p.product_id}`}
                                 />
                               </td>
                               <td className="p-2 text-center">
@@ -280,50 +440,83 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                         <th className="p-2 text-left">Retailer</th>
                                         <th className="p-2 text-center w-24">Indent Qty</th>
                                         <th className="p-2 text-center w-28">Planned Qty</th>
-                                        <th className="p-2 text-left w-40">Variant</th>
+                                        <th className="p-2 text-left w-48">Variant</th>
                                         <th className="p-2 text-center w-24">MRP (₹)</th>
+                                        <th className="p-2 w-8"></th>
                                       </tr>
                                     </thead>
                                     <tbody>
-                                      {(p.retailers || []).map((r, ridx) => (
-                                        <tr key={r.retailer_id} className="border-t border-blue-100">
-                                          <td className="p-2 text-gray-400 pl-6">{ridx + 1}</td>
-                                          <td className="p-2 pl-2">{r.retailer_name}</td>
-                                          <td className="p-2 text-center text-gray-700">{r.indent_qty}</td>
-                                          <td className="p-2 text-center">
-                                            <input
-                                              type="number"
-                                              step="0.1"
-                                              min="0"
-                                              value={r.planned_qty}
-                                              onChange={(e) => updateRetailerField(p.product_id, r.retailer_id, 'planned_qty', e.target.value)}
-                                              className="w-20 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                              data-testid={`retailer-planned-${p.product_id}-${r.retailer_id}`}
-                                            />
-                                          </td>
-                                          <td className="p-2">
-                                            <input
-                                              type="text"
-                                              value={r.variant || ''}
-                                              onChange={(e) => updateRetailerField(p.product_id, r.retailer_id, 'variant', e.target.value)}
-                                              placeholder="e.g. 500g"
-                                              className="w-full h-7 px-2 border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                              data-testid={`retailer-variant-${p.product_id}-${r.retailer_id}`}
-                                            />
-                                          </td>
-                                          <td className="p-2 text-center">
-                                            <input
-                                              type="number"
-                                              step="0.5"
-                                              min="0"
-                                              value={r.mrp}
-                                              onChange={(e) => updateRetailerField(p.product_id, r.retailer_id, 'mrp', e.target.value)}
-                                              className="w-20 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                              data-testid={`retailer-mrp-${p.product_id}-${r.retailer_id}`}
-                                            />
-                                          </td>
-                                        </tr>
-                                      ))}
+                                      {(p.retailers || []).map((r, ridx) => {
+                                        const canAdd = !r.is_primary
+                                          ? false
+                                          : (perRetailerSum[r.retailer_id] || 0) < (retailerIndent[r.retailer_id] || 0) - 0.001;
+                                        // Show add button on the retailer's LAST sub-line only
+                                        const isLastLineForRetailer = retailerLastLineId[r.retailer_id] === r.line_id;
+                                        const showAddBtn = isLastLineForRetailer
+                                          && ((perRetailerSum[r.retailer_id] || 0) < (retailerIndent[r.retailer_id] || 0) - 0.001);
+                                        return (
+                                          <tr key={r.line_id} className="border-t border-blue-100">
+                                            <td className="p-2 text-gray-400 pl-6">{r.is_primary ? ridx + 1 : ''}</td>
+                                            <td className="p-2 pl-2">
+                                              {r.is_primary ? r.retailer_name : (
+                                                <span className="italic text-gray-500">↳ same retailer</span>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-center text-gray-700">
+                                              {r.is_primary ? r.indent_qty : ''}
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              <BlankableNumberInput
+                                                value={r.planned_qty}
+                                                onChange={(v) => updateRetailerField(p.product_id, r.line_id, 'planned_qty', v)}
+                                                className="w-20 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                                testId={`retailer-planned-${p.product_id}-${r.line_id}`}
+                                              />
+                                            </td>
+                                            <td className="p-2">
+                                              <VariantCombobox
+                                                value={r.variant}
+                                                options={p.variant_options || []}
+                                                recent={p.recent_variants || []}
+                                                onChange={(v) => updateRetailerField(p.product_id, r.line_id, 'variant', v)}
+                                                testId={`retailer-variant-${p.product_id}-${r.line_id}`}
+                                              />
+                                              {showAddBtn && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => addAnotherVariant(p.product_id, r.retailer_id)}
+                                                  className="mt-1 inline-flex items-center gap-1 text-[10px] text-emerald-700 hover:text-emerald-900 font-medium"
+                                                  data-testid={`add-another-variant-${p.product_id}-${r.retailer_id}`}
+                                                >
+                                                  <Plus size={10} /> Add another variant
+                                                </button>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              <BlankableNumberInput
+                                                value={r.mrp}
+                                                onChange={(v) => updateRetailerField(p.product_id, r.line_id, 'mrp', v)}
+                                                className="w-20 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                                testId={`retailer-mrp-${p.product_id}-${r.line_id}`}
+                                                step="0.5"
+                                              />
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              {!r.is_primary && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => removeRetailerLine(p.product_id, r.line_id)}
+                                                  className="text-gray-400 hover:text-red-600"
+                                                  title="Remove this line"
+                                                  data-testid={`remove-line-${p.product_id}-${r.line_id}`}
+                                                >
+                                                  <Trash2 size={12} />
+                                                </button>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                 </td>

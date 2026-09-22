@@ -18,6 +18,14 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Dispatch Planning v2: refinements**
+  - Products now grouped by real category (Vegetables/Fruits/Leafy/Exotic/Sprouts/Flowers/Other) — backend was defaulting all products to "Other" because indent items don't carry category; now enriched from `products` collection. Verified: 67 products for 2026-09-23 split as Vegetables 37, Fruits 9, Exotic 10, Sprouts 4, Flowers 7.
+  - Retailer sub-rows collapsed by default; user expands per product with chevron click.
+  - New **VariantCombobox** replaces the plain text input: autocompletes as staff types, showing yesterday-dispatched variants at the top (highlighted with a "recent" chip) followed by all packaging variants matching the product's unit. Backend returns `variant_options` and `recent_variants` per product.
+  - New **BlankableNumberInput** lets staff clear qty/MRP to blank (fixed the "can't delete 0" bug) — internally stores string, sends parsed number on save.
+  - **Add another variant**: when a retailer's summed planned qty < indent qty, a `+ Add another variant` chip appears below the variant cell on the retailer's last line. Clicking adds a sub-line for the same retailer with its own qty/variant/MRP; sub-lines show `↳ same retailer` and a small trash-icon to remove. Backend `dispatch_plans.retailers` can now carry multiple entries per `retailer_id`; `for-retailer` autofill endpoint yields one dispatch line per sub-line automatically.
+  - Files: `/app/frontend/src/components/DispatchPlanning.jsx`, `/app/backend/routes/dispatch_planning.py`.
+
 - **2026-02**: **Dispatch Planning Tab (new module)**
   - New sub-tab "Dispatch Planning" added between "Stickers & MRP" and "Rate Changes" on Admin > Retailer Orders > Daily Requirement. Purpose: staff pre-plans per-product dispatch qty, tweaks retailer allocation / variant / MRP before creating actual dispatches, so surplus/deficit against indents is caught early and the dispatch form auto-fills instead of manual entry.
   - **Frontend** (`/app/frontend/src/components/DispatchPlanning.jsx`): expandable product rows grouped by category. Top row shows `# | Product | Variant Mix (auto) | Indent Total | Planned Qty (edit) | Surplus/Deficit chip (green/red/gray)`. Expanded child shows per-retailer `Retailer | Indent Qty | Planned Qty (edit) | Variant (edit) | MRP (edit)`. Includes search + auto-expand all + dirty-tracked Save button.

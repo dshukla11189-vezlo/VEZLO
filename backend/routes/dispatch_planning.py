@@ -97,6 +97,9 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     - Aggregates indents for the date -> product_id -> per-retailer indent_qty.
     - Overlays saved dispatch_plans docs (if any) to persist staff edits.
     - Auto-populates retailer variant + MRP defaults when no plan exists yet.
+    - Enriches product category from `products` collection so grouping works.
+    - Returns available packaging variants + yesterday's recent variants
+      per (product, retailer) for the variant autocomplete on the UI.
     """
     if current_user.get("role") not in ("admin", "staff"):
         raise HTTPException(status_code=403, detail="Admin/staff only")
@@ -108,8 +111,62 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     retailer_name_map = await _build_retailer_name_map()
     variant_name_map = await _build_variant_name_map()
 
+    # Product -> {name, category, unit}. Indent items don't carry category, look
+    # it up from `products` so the UI can group by Vegetables/Fruits/Leafy/...
+    product_meta = {}
+    products_docs = await db.products.find({}, {"_id": 0, "id": 1, "name": 1, "category": 1, "unit": 1}).to_list(5000)
+    for pd in products_docs:
+        product_meta[pd["id"]] = {
+            "name": pd.get("name", ""),
+            "category": pd.get("category") or "Other",
+            "unit": pd.get("unit") or "Kg",
+        }
+
+    # Available packaging variants per product (unit-matched) for the variant dropdown
+    all_pkgs = await db.qc_packaging.find({}, {"_id": 0}).to_list(1000)
+    pkgs_by_unit = {}  # unit -> [ {id, name, size, unit} ]
+    for pk in all_pkgs:
+        unit = pk.get("unit") or "Kg"
+        pkgs_by_unit.setdefault(unit, []).append({
+            "id": pk.get("id"),
+            "name": pk.get("name") or "",
+            "size": pk.get("size"),
+            "unit": unit,
+        })
+
+    # Yesterday's dispatch variants (recent) per (product, retailer) so UI can
+    # push the last-used variant to the top of the suggestions.
+    from datetime import datetime as _dt, timedelta as _td
+    try:
+        yday = (_dt.fromisoformat(date) - _td(days=1)).strftime("%Y-%m-%d")
+    except ValueError:
+        yday = None
+
+    recent_by_pr = {}  # (product_id, retailer_id) -> variant name
+    recent_by_p = {}   # product_id -> [variant names] most-used first
+    if yday:
+        y_dispatches = await db.retailer_dispatches.find(
+            {"dispatch_date": {"$regex": f"^{yday}"}},
+            {"_id": 0, "retailer_id": 1, "items": 1},
+        ).to_list(5000)
+        variant_counter_by_p = {}
+        for dsp in y_dispatches:
+            rid = dsp.get("retailer_id")
+            for it in dsp.get("items", []):
+                pid = it.get("product_id")
+                if not pid:
+                    continue
+                vname = it.get("variant_name") or variant_name_map.get(it.get("variant_id"), "")
+                if not vname:
+                    continue
+                recent_by_pr[(pid, rid)] = vname
+                variant_counter_by_p.setdefault(pid, {})
+                variant_counter_by_p[pid][vname] = variant_counter_by_p[pid].get(vname, 0) + 1
+        for pid, counts in variant_counter_by_p.items():
+            recent_by_p[pid] = [v for v, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
+
     # 2. Aggregate per product_id -> retailer_id -> indent_qty (+ variant_id observed)
-    product_agg = {}  # pid -> {name, category, retailers: {rid: {indent_qty, variant_id}}}
+    product_agg = {}
     for ind in indents:
         rid = ind.get("retailer_id")
         for item in ind.get("items", []):
@@ -118,11 +175,12 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 continue
             qty = float(item.get("quantity", item.get("indent_qty", 0)) or 0)
             variant_id = item.get("variant_id") or item.get("packaging_id") or ""
+            meta = product_meta.get(pid) or {}
             if pid not in product_agg:
                 product_agg[pid] = {
-                    "product_name": item.get("product_name", ""),
-                    "category": item.get("category", "Other"),
-                    "unit": item.get("unit", "Kg"),
+                    "product_name": item.get("product_name") or meta.get("name") or "",
+                    "category": meta.get("category") or item.get("category") or "Other",
+                    "unit": meta.get("unit") or item.get("unit") or "Kg",
                     "retailers": {},
                 }
             r_slot = product_agg[pid]["retailers"].setdefault(
@@ -140,34 +198,58 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     products = []
     for pid, agg in product_agg.items():
         saved = saved_by_product.get(pid) or {}
-        saved_retailers = {r["retailer_id"]: r for r in (saved.get("retailers") or [])}
+        # Support MULTIPLE lines per retailer_id (add another variant feature)
+        saved_lines_by_rid = {}
+        for r in (saved.get("retailers") or []):
+            saved_lines_by_rid.setdefault(r["retailer_id"], []).append(r)
 
         retailer_rows = []
         indent_total = 0
         for rid, r_slot in agg["retailers"].items():
             indent_qty = round(r_slot["indent_qty"], 3)
             indent_total += indent_qty
-            saved_r = saved_retailers.get(rid) or {}
-            variant_id = saved_r.get("variant_id") or r_slot.get("variant_id") or ""
-            variant_name = saved_r.get("variant") or variant_name_map.get(variant_id, "")
-            mrp = saved_r.get("mrp")
-            if mrp is None:
-                mrp = await _get_mrp_for(pid, variant_id, date)
-            planned_qty = saved_r.get("planned_qty")
-            if planned_qty is None:
-                planned_qty = indent_qty  # sensible default = mirror the indent
-            retailer_rows.append({
-                "retailer_id": rid,
-                "retailer_name": r_slot.get("retailer_name") or retailer_name_map.get(rid, "Unknown"),
-                "indent_qty": indent_qty,
-                "planned_qty": round(float(planned_qty), 3),
-                "variant_id": variant_id,
-                "variant": variant_name,
-                "mrp": round(float(mrp or 0), 2),
-            })
+            saved_lines = saved_lines_by_rid.get(rid) or []
 
-        # Sort retailers by name for stable UI
-        retailer_rows.sort(key=lambda r: r["retailer_name"] or "")
+            if saved_lines:
+                # Fan out saved lines - preserves add-another-variant edits
+                for i, saved_r in enumerate(saved_lines):
+                    variant_id = saved_r.get("variant_id") or ""
+                    variant_name = saved_r.get("variant") or variant_name_map.get(variant_id, "")
+                    mrp = saved_r.get("mrp")
+                    if mrp is None:
+                        mrp = await _get_mrp_for(pid, variant_id, date)
+                    retailer_rows.append({
+                        "line_id": f"{rid}-{i}",
+                        "retailer_id": rid,
+                        "retailer_name": r_slot.get("retailer_name") or retailer_name_map.get(rid, "Unknown"),
+                        "indent_qty": indent_qty if i == 0 else 0,  # only first line carries indent qty
+                        "is_primary": i == 0,
+                        "planned_qty": round(float(saved_r.get("planned_qty") or 0), 3),
+                        "variant_id": variant_id,
+                        "variant": variant_name,
+                        "mrp": round(float(mrp or 0), 2),
+                    })
+            else:
+                variant_id = r_slot.get("variant_id") or ""
+                variant_name = variant_name_map.get(variant_id, "")
+                # Prefer yesterday's variant for this retailer+product if available
+                if not variant_name:
+                    variant_name = recent_by_pr.get((pid, rid), "")
+                mrp = await _get_mrp_for(pid, variant_id, date)
+                retailer_rows.append({
+                    "line_id": f"{rid}-0",
+                    "retailer_id": rid,
+                    "retailer_name": r_slot.get("retailer_name") or retailer_name_map.get(rid, "Unknown"),
+                    "indent_qty": indent_qty,
+                    "is_primary": True,
+                    "planned_qty": indent_qty,  # default = mirror the indent
+                    "variant_id": variant_id,
+                    "variant": variant_name,
+                    "mrp": round(float(mrp or 0), 2),
+                })
+
+        # Sort retailers by name for stable UI (keep sub-lines together)
+        retailer_rows.sort(key=lambda r: (r["retailer_name"] or "", r["line_id"]))
 
         planned_total_qty = saved.get("planned_total_qty")
         if planned_total_qty is None:
@@ -183,14 +265,20 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             for v, cnt in sorted(variant_counts.items(), key=lambda kv: -kv[1])
         )
 
+        # Available packaging variants for this product's unit (dropdown source)
+        unit = agg.get("unit") or "Kg"
+        variant_options = pkgs_by_unit.get(unit, [])
+
         products.append({
             "product_id": pid,
             "product_name": agg["product_name"],
             "category": agg["category"],
-            "unit": agg["unit"],
+            "unit": unit,
             "indent_total_qty": round(indent_total, 3),
             "planned_total_qty": round(float(planned_total_qty), 3),
             "variant_mix": variant_mix,
+            "variant_options": variant_options,           # for autocomplete dropdown
+            "recent_variants": recent_by_p.get(pid, []),  # yesterday's picks first
             "surplus_deficit": round(float(planned_total_qty) - sum(r["planned_qty"] for r in retailer_rows), 3),
             "retailers": retailer_rows,
         })

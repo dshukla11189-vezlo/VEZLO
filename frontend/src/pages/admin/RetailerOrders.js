@@ -7340,6 +7340,25 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Failed to fetch MRP data:', error);
     }
+
+    // Fetch dispatch plan for this retailer -> {product_id: [{variant, variant_id, planned_qty, mrp}, ...]}
+    // Same-product multiple entries = "Add another variant" case; we expand into multiple dispatch rows.
+    // Fallback to indent-only defaults when no plan exists.
+    let planByProduct = {};
+    try {
+      const planRes = await api.get(`/api/dispatch-plans/for-retailer?date=${dispatchDate}&retailer_id=${indent.retailer_id}`);
+      (planRes.data?.lines || []).forEach(line => {
+        if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
+        (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);
+      });
+      const planLineCount = Object.values(planByProduct).reduce((s, arr) => s + arr.length, 0);
+      if (planLineCount > 0) {
+        toast.success(`Auto-filled ${planLineCount} line(s) from Dispatch Plan`);
+      }
+    } catch (error) {
+      // Plan not available for this date/retailer; proceed with indent defaults
+      console.debug('No dispatch plan for auto-fill:', error?.response?.status);
+    }
     
     // Get items with remaining quantities if dispatching remaining
     let itemsToDispatch = indent.items;
@@ -7386,7 +7405,7 @@ export default function RetailerOrders() {
     
     setDispatchForm({
       dispatch_date: dispatchDate,
-      items: sortedItemsToDispatch.map(item => {
+      items: sortedItemsToDispatch.flatMap(item => {
         // Look up variant_id from variant_name if not set
         let variantId = item.variant_id;
         let variantName = item.variant_name || '';
@@ -7432,8 +7451,35 @@ export default function RetailerOrders() {
         // For unit-based products (pieces/packets), use the original unit variant for MRP lookup
         const mrpKey = `${item.product_id}_${mrpVariantId || variantId || ''}`;
         const mrpValue = mrpMap[mrpKey] || 0;
-        
-        return {
+
+        // Dispatch Plan overrides for this product/retailer. Multiple plan lines
+        // (from "+ Add another variant") expand into multiple dispatch rows.
+        const planLines = planByProduct[item.product_id] || [];
+        if (planLines.length > 0) {
+          return planLines.map((pl, idx) => {
+            // Try to resolve variant_id from planned variant name
+            let plVariantId = pl.variant_id || variantId;
+            if (!plVariantId && pl.variant) {
+              const m = packagings.find(p => p.name === pl.variant);
+              if (m) plVariantId = m.id;
+            }
+            return {
+              product_id: item.product_id,
+              product_name: item.product_name,
+              variant_id: plVariantId || '',
+              variant_name: pl.variant || variantName,
+              indent_variant_id: item.variant_id || '',
+              indent_qty: idx === 0 ? (item.quantity || item.remaining_qty) : 0,
+              supplied_qty: pl.planned_qty || '',    // pre-filled from plan
+              mrp: pl.mrp || mrpValue,
+              total_value: (pl.planned_qty || 0) * (pl.mrp || mrpValue),
+              marked_done: (pl.planned_qty || 0) >= (item.quantity || item.remaining_qty || 0),
+              from_plan: true,
+            };
+          });
+        }
+
+        return [{
           product_id: item.product_id,
           product_name: item.product_name,
           variant_id: variantId || '',
@@ -7444,7 +7490,7 @@ export default function RetailerOrders() {
           mrp: mrpValue,
           total_value: 0,
           marked_done: false  // Checkbox for marking supply as complete
-        };
+        }];
       }),
       remarks: '',
       transport_charges: 0

@@ -18,6 +18,18 @@ Full-stack quick-commerce / retail operations platform for FreshFlow India. Hand
 5. Preview vs Production: always confirm environment before debugging data issues.
 
 ## Recent Changes (this session)
+- **2026-02**: **Dispatch Planning v3: category collapse + product defaults + dispatch autofill**
+  - **Category collapse/expand**: Each category header (Vegetables/Fruits/Leafy/Exotic/Sprouts/Flowers/Other) is now a clickable toggle with chevron. Rows are hidden until expanded; helpful on days with 60+ products.
+  - **Product-level Default Variant + Default MRP columns** added next to Planned Qty:
+    - Auto-populated from yesterday's most-used variant per product and its most-common MRP (backend now computes `default_variant_by_p` and `default_mrp_by_p` from previous day's `retailer_dispatches`).
+    - When staff changes Default Variant, cascades to every retailer sub-line that was matching the old default; retailers with a distinct variant kept as-is.
+    - When staff changes Default MRP, cascades to every retailer sub-line whose variant matches the current default; retailers with a distinct variant keep their own MRP.
+    - When a retailer's variant is changed to something different from the product default, their MRP is auto-blanked so staff must fill it (prevents MRP mismatches).
+  - **Save-time MRP validation**: both client and backend reject saves when any retailer line has `planned_qty > 0` but `mrp <= 0`. Backend returns structured 400 with `missing_mrp_lines` for surfacing in the UI.
+  - **Dispatch form auto-fill**: `openDispatchModal` in `RetailerOrders.js` now fetches `GET /api/dispatch-plans/for-retailer` on open and pre-fills each item's variant, supplied qty, and MRP from the saved plan. Multiple plan lines per product (from "+ Add another variant") expand into multiple dispatch rows automatically; the primary row keeps `indent_qty`, extra rows carry `indent_qty=0`. A toast confirms `Auto-filled N line(s) from Dispatch Plan`.
+  - Verified via curl: `default_variant='Half Dozen'` / `default_mrp=35` populated for Banana on 2026-09-22 (from 2026-09-21 dispatches); save with `mrp=0` rejected with 400 + missing_mrp_lines detail; `for-retailer` endpoint returns the correct line for the retailer.
+  - Files: `/app/backend/routes/dispatch_planning.py`, `/app/frontend/src/components/DispatchPlanning.jsx`, `/app/frontend/src/pages/admin/RetailerOrders.js`.
+
 - **2026-02**: **Dispatch Planning v2: refinements**
   - Products now grouped by real category (Vegetables/Fruits/Leafy/Exotic/Sprouts/Flowers/Other) — backend was defaulting all products to "Other" because indent items don't carry category; now enriched from `products` collection. Verified: 67 products for 2026-09-23 split as Vegetables 37, Fruits 9, Exotic 10, Sprouts 4, Flowers 7.
   - Retailer sub-rows collapsed by default; user expands per product with chevron click.

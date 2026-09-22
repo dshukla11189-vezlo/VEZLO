@@ -35,6 +35,8 @@ class DispatchPlanProduct(BaseModel):
     category: Optional[str] = None
     unit: Optional[str] = "Kg"
     planned_total_qty: float = 0
+    default_variant: Optional[str] = ""
+    default_mrp: Optional[float] = 0
     retailers: List[RetailerAllocation] = []
 
 
@@ -135,21 +137,26 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         })
 
     # Yesterday's dispatch variants (recent) per (product, retailer) so UI can
-    # push the last-used variant to the top of the suggestions.
+    # push the last-used variant to the top of the suggestions. Also compute the
+    # yesterday DEFAULT (most-used variant + most-common MRP) per product for
+    # auto-populating the product-level Default Variant / Default MRP fields.
     from datetime import datetime as _dt, timedelta as _td
     try:
         yday = (_dt.fromisoformat(date) - _td(days=1)).strftime("%Y-%m-%d")
     except ValueError:
         yday = None
 
-    recent_by_pr = {}  # (product_id, retailer_id) -> variant name
-    recent_by_p = {}   # product_id -> [variant names] most-used first
+    recent_by_pr = {}    # (product_id, retailer_id) -> variant name
+    recent_by_p = {}     # product_id -> [variant names] most-used first
+    default_variant_by_p = {}  # product_id -> most-used variant yesterday
+    default_mrp_by_p = {}      # product_id -> most-common MRP for that variant
     if yday:
         y_dispatches = await db.retailer_dispatches.find(
             {"dispatch_date": {"$regex": f"^{yday}"}},
             {"_id": 0, "retailer_id": 1, "items": 1},
         ).to_list(5000)
         variant_counter_by_p = {}
+        mrp_counter_by_pv = {}  # (pid, variant_name) -> {mrp: count}
         for dsp in y_dispatches:
             rid = dsp.get("retailer_id")
             for it in dsp.get("items", []):
@@ -162,8 +169,19 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 recent_by_pr[(pid, rid)] = vname
                 variant_counter_by_p.setdefault(pid, {})
                 variant_counter_by_p[pid][vname] = variant_counter_by_p[pid].get(vname, 0) + 1
+                mrp = it.get("mrp") or 0
+                if mrp:
+                    key = (pid, vname)
+                    mrp_counter_by_pv.setdefault(key, {})
+                    mrp_counter_by_pv[key][mrp] = mrp_counter_by_pv[key].get(mrp, 0) + 1
         for pid, counts in variant_counter_by_p.items():
-            recent_by_p[pid] = [v for v, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
+            ordered = [v for v, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
+            recent_by_p[pid] = ordered
+            if ordered:
+                default_variant_by_p[pid] = ordered[0]
+                mrp_counts = mrp_counter_by_pv.get((pid, ordered[0]), {})
+                if mrp_counts:
+                    default_mrp_by_p[pid] = sorted(mrp_counts.items(), key=lambda kv: -kv[1])[0][0]
 
     # 2. Aggregate per product_id -> retailer_id -> indent_qty (+ variant_id observed)
     product_agg = {}
@@ -255,6 +273,16 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         if planned_total_qty is None:
             planned_total_qty = indent_total  # default to indent total
 
+        # Default variant + MRP at PRODUCT level: prefer explicitly saved value,
+        # else yesterday's most-used variant + its most-common MRP. Cascades to
+        # retailer sub-lines when unset.
+        default_variant = saved.get("default_variant")
+        if default_variant is None:
+            default_variant = default_variant_by_p.get(pid, "")
+        default_mrp = saved.get("default_mrp")
+        if default_mrp is None:
+            default_mrp = default_mrp_by_p.get(pid, 0)
+
         # Variant mix summary: "500g x 8, 1kg x 4"
         variant_counts = {}
         for r in retailer_rows:
@@ -276,6 +304,8 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "unit": unit,
             "indent_total_qty": round(indent_total, 3),
             "planned_total_qty": round(float(planned_total_qty), 3),
+            "default_variant": default_variant or "",
+            "default_mrp": round(float(default_mrp or 0), 2),
             "variant_mix": variant_mix,
             "variant_options": variant_options,           # for autocomplete dropdown
             "recent_variants": recent_by_p.get(pid, []),  # yesterday's picks first
@@ -296,7 +326,8 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
 
 @router.post("/dispatch-plans/save")
 async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict = Depends(get_current_user)):
-    """Upsert dispatch plan for each product on the given date."""
+    """Upsert dispatch plan for each product on the given date.
+    MRP is optional per line - staff can save partial plans and fill MRP later."""
     if current_user.get("role") not in ("admin", "staff"):
         raise HTTPException(status_code=403, detail="Admin/staff only")
 
@@ -311,6 +342,8 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
             "category": p.category,
             "unit": p.unit,
             "planned_total_qty": float(p.planned_total_qty or 0),
+            "default_variant": p.default_variant or "",
+            "default_mrp": float(p.default_mrp or 0),
             "retailers": retailers,
             "updated_at": now,
             "updated_by": current_user.get("user_id"),

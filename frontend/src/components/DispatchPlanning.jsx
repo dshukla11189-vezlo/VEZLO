@@ -105,20 +105,30 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
 
 // Numeric input that allows the value to be blanked out. State stays as string
 // while user types; parent gets the numeric-or-blank string via onChange.
+// Selects existing content on focus so typing replaces the pre-filled "0"
+// (fixes "020" prefix issue).
 function BlankableNumberInput({ value, onChange, className, testId, step = '0.1', min = '0' }) {
   const [text, setText] = useState(value === '' || value == null ? '' : String(value));
   useEffect(() => {
     setText(value === '' || value == null ? '' : String(value));
   }, [value]);
+  const stripLeadingZeros = (v) => {
+    // "020" -> "20", "0.5" stays, "0" stays, "" stays
+    if (!v) return v;
+    if (/^0\d/.test(v)) return v.replace(/^0+/, '') || '0';
+    return v;
+  };
   return (
     <input
       type="text"
       inputMode="decimal"
       value={text}
+      onFocus={(e) => { try { e.target.select(); } catch (_) { /* noop */ } }}
       onChange={(e) => {
-        const v = e.target.value;
+        let v = e.target.value;
         // Allow empty or valid decimal
         if (v === '' || /^-?\d*\.?\d*$/.test(v)) {
+          v = stripLeadingZeros(v);
           setText(v);
           onChange(v);
         }
@@ -140,6 +150,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState({});
+  const [collapsedCategories, setCollapsedCategories] = useState({});
   const [dirty, setDirty] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -194,12 +205,50 @@ export default function DispatchPlanning({ dailyReqDate }) {
     setDirty(true);
   };
 
+  // Cascade Default Variant / Default MRP down to every retailer sub-line for
+  // this product. Per user rule: when a retailer's variant differs from the
+  // default, that retailer's MRP is left blank (staff must fill it manually).
+  const updateProductDefault = (pid, field, val) => {
+    setProducts(prev => prev.map(p => {
+      if (p.product_id !== pid) return p;
+      if (field === 'default_variant') {
+        const newRetailers = (p.retailers || []).map(r => {
+          if (!r.variant || r.variant === p.default_variant) {
+            // was blank or was matching the previous default -> update to new default
+            return { ...r, variant: val, mrp: p.default_mrp };
+          }
+          // different variant retained -> keep as is (staff picked it deliberately)
+          return r;
+        });
+        return recomputeProduct({ ...p, default_variant: val, retailers: newRetailers });
+      }
+      if (field === 'default_mrp') {
+        const newRetailers = (p.retailers || []).map(r => (
+          (r.variant || '') === (p.default_variant || '') ? { ...r, mrp: val } : r
+        ));
+        return recomputeProduct({ ...p, default_mrp: val, retailers: newRetailers });
+      }
+      return { ...p, [field]: val };
+    }));
+    setDirty(true);
+  };
+
   const updateRetailerField = (pid, lineId, field, val) => {
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
-      const newRetailers = (p.retailers || []).map(r => (
-        r.line_id === lineId ? { ...r, [field]: val } : r
-      ));
+      const newRetailers = (p.retailers || []).map(r => {
+        if (r.line_id !== lineId) return r;
+        // If staff changes the retailer's variant to something different from
+        // the product default, blank out the retailer's MRP so they must fill it.
+        if (field === 'variant') {
+          if (val && val !== (p.default_variant || '')) {
+            return { ...r, variant: val, mrp: '' };
+          }
+          // Variant matches product default (or is blank) -> auto-fill MRP from default
+          return { ...r, variant: val, mrp: p.default_mrp };
+        }
+        return { ...r, [field]: val };
+      });
       return recomputeProduct({ ...p, retailers: newRetailers });
     }));
     setDirty(true);
@@ -255,6 +304,8 @@ export default function DispatchPlanning({ dailyReqDate }) {
           category: p.category,
           unit: p.unit,
           planned_total_qty: parseNum(p.planned_total_qty),
+          default_variant: p.default_variant || '',
+          default_mrp: parseNum(p.default_mrp),
           retailers: (p.retailers || []).map(r => ({
             retailer_id: r.retailer_id,
             retailer_name: r.retailer_name,
@@ -270,7 +321,9 @@ export default function DispatchPlanning({ dailyReqDate }) {
       toast.success(`Saved ${res.data?.saved || 0} product plans`);
       setDirty(false);
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Failed to save dispatch plan');
+      const detail = e.response?.data?.detail;
+      const msg = typeof detail === 'object' ? detail.message : (detail || 'Failed to save dispatch plan');
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -357,11 +410,24 @@ export default function DispatchPlanning({ dailyReqDate }) {
         <div className="space-y-4">
           {grouped.sortedCategories.map(cat => {
             const items = grouped.groups[cat];
+            const isCatCollapsed = !!collapsedCategories[cat];
             return (
               <div key={cat} className="border rounded-lg overflow-hidden">
-                <div className={`px-3 py-2 text-xs font-semibold border-b ${categoryPill[cat] || categoryPill.Other}`}>
-                  {cat} <span className="opacity-70 ml-1">({items.length})</span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setCollapsedCategories(prev => ({ ...prev, [cat]: !prev[cat] }))}
+                  className={`w-full px-3 py-2 text-xs font-semibold border-b flex items-center justify-between ${categoryPill[cat] || categoryPill.Other}`}
+                  data-testid={`category-toggle-${cat}`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    {isCatCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                    {cat} <span className="opacity-70 ml-1">({items.length})</span>
+                  </span>
+                  <span className="text-[10px] opacity-80">
+                    {isCatCollapsed ? 'Click to expand' : 'Click to collapse'}
+                  </span>
+                </button>
+                {!isCatCollapsed && (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-gray-50 text-xs text-gray-600">
@@ -372,6 +438,8 @@ export default function DispatchPlanning({ dailyReqDate }) {
                         <th className="p-2 text-left">Variant Mix</th>
                         <th className="p-2 text-center w-24">Indent Total</th>
                         <th className="p-2 text-center w-28">Planned Qty</th>
+                        <th className="p-2 text-left w-44">Default Variant</th>
+                        <th className="p-2 text-center w-24">Default MRP</th>
                         <th className="p-2 text-center w-32">Surplus / Deficit</th>
                       </tr>
                     </thead>
@@ -424,6 +492,24 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                   testId={`planned-total-${p.product_id}`}
                                 />
                               </td>
+                              <td className="p-2" onClick={e => e.stopPropagation()}>
+                                <VariantCombobox
+                                  value={p.default_variant}
+                                  options={p.variant_options || []}
+                                  recent={p.recent_variants || []}
+                                  onChange={(v) => updateProductDefault(p.product_id, 'default_variant', v)}
+                                  testId={`default-variant-${p.product_id}`}
+                                />
+                              </td>
+                              <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
+                                <BlankableNumberInput
+                                  value={p.default_mrp}
+                                  onChange={(v) => updateProductDefault(p.product_id, 'default_mrp', v)}
+                                  className="w-20 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                  testId={`default-mrp-${p.product_id}`}
+                                  step="0.5"
+                                />
+                              </td>
                               <td className="p-2 text-center">
                                 <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${sdColor}`}>
                                   {sdLabel}
@@ -432,7 +518,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                             </tr>
                             {isOpen && (
                               <tr className="bg-blue-50/40">
-                                <td colSpan={7} className="p-0">
+                                <td colSpan={9} className="p-0">
                                   <table className="w-full text-xs">
                                     <thead className="bg-blue-50 text-blue-700">
                                       <tr>
@@ -528,6 +614,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                     </tbody>
                   </table>
                 </div>
+                )}
               </div>
             );
           })}

@@ -299,7 +299,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     "retailer_category": retailer_category_map.get(rid, ""),
                     "indent_qty": indent_qty,
                     "is_primary": True,
-                    "planned_qty": indent_qty,  # default = mirror the indent
+                    "planned_qty": 0,  # start blank - staff sets via Auto-Allocate or manual edit
                     "variant_id": variant_id,
                     "variant": variant_name,
                     "mrp": round(float(mrp or 0), 2),
@@ -321,14 +321,16 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     "planned_qty": round(float(v.get("planned_qty") or 0), 3),
                 })
         else:
-            # Backfill from legacy default_variant/default_mrp/planned_total_qty
+            # No saved plan yet: seed a single empty variant row. Planned qty
+            # starts at 0 so the Planned Qty column is blank until staff enters
+            # values (they'll drive Auto-Allocate from there).
             legacy_variant = saved.get("default_variant") or default_variant_by_p.get(pid, "")
             legacy_mrp = saved.get("default_mrp")
             if legacy_mrp is None:
                 legacy_mrp = default_mrp_by_p.get(pid, 0)
             legacy_qty = saved.get("planned_total_qty")
             if legacy_qty is None:
-                legacy_qty = indent_total
+                legacy_qty = 0  # do NOT default to indent_total - keep blank
             variants_out = [{
                 "variant": legacy_variant or "",
                 "variant_id": "",

@@ -236,10 +236,29 @@ export default function DispatchPlanning({ dailyReqDate }) {
   };
 
   const updateRetailerField = (pid, lineId, field, val) => {
-    // Note: Gold-tier floor is enforced at SAVE time (backend + save handler),
-    // not per keystroke - staff can freely type any value, but the save is
-    // blocked with a clear error toast if any Gold retailer's total planned
-    // qty is below their indent qty.
+    // Gold-tier live warning: show a toast the moment planned qty goes below
+    // indent for a Gold retailer, but still let the value update. The Save
+    // button is disabled while any Gold violation exists (see goldViolations).
+    if (field === 'planned_qty') {
+      const product = products.find(p => p.product_id === pid);
+      const row = product?.retailers?.find(r => r.line_id === lineId);
+      if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
+        const indentQty = (product.retailers || [])
+          .filter(r => r.retailer_id === row.retailer_id)
+          .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
+        const sumOthers = (product.retailers || [])
+          .filter(r => r.retailer_id === row.retailer_id && r.line_id !== lineId)
+          .reduce((s, r) => s + parseNum(r.planned_qty), 0);
+        const newTotal = sumOthers + parseNum(val);
+        if (indentQty > 0 && newTotal + 1e-6 < indentQty) {
+          toast.error(
+            `${row.retailer_name} is a Gold retailer - planned qty cannot go below indent (${indentQty}). Save disabled until fixed.`,
+            { duration: 4000, id: `gold-${row.retailer_id}-${pid}` },
+          );
+        }
+      }
+    }
+
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).map(r => {
@@ -366,6 +385,32 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   const toggleExpand = (pid) => setExpanded(prev => ({ ...prev, [pid]: !prev[pid] }));
 
+  // Gold-tier violation detector: any (product, retailer) where retailer is
+  // Gold and total planned_qty across sub-lines is below indent_qty.
+  // The Save button is disabled while this array is non-empty.
+  const goldViolations = useMemo(() => {
+    const out = [];
+    products.forEach(p => {
+      const byRid = {};
+      (p.retailers || []).forEach(r => {
+        const slot = byRid[r.retailer_id] || (byRid[r.retailer_id] = {
+          name: r.retailer_name,
+          category: (r.retailer_category || '').toLowerCase(),
+          planned: 0,
+          indent: 0,
+        });
+        slot.planned += parseNum(r.planned_qty);
+        slot.indent = Math.max(slot.indent, parseNum(r.indent_qty));
+      });
+      Object.values(byRid).forEach(v => {
+        if (v.category === 'gold' && v.indent > 0 && v.planned + 1e-6 < v.indent) {
+          out.push({ product_name: p.product_name, retailer_name: v.name, planned: v.planned, indent: v.indent });
+        }
+      });
+    });
+    return out;
+  }, [products]);
+
   if (!dailyReqDate) {
     return (
       <div className="text-center py-12 text-gray-500">
@@ -402,15 +447,25 @@ export default function DispatchPlanning({ dailyReqDate }) {
           <span className="text-xs text-gray-500">{grouped.total} products for {dailyReqDate}</span>
         </div>
         <div className="flex items-center gap-2">
+          {goldViolations.length > 0 && (
+            <span
+              className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1"
+              data-testid="gold-violation-banner"
+              title={goldViolations.slice(0, 5).map(v => `${v.retailer_name} - ${v.product_name}: planned ${v.planned} < indent ${v.indent}`).join('\n')}
+            >
+              {goldViolations.length} Gold retailer{goldViolations.length > 1 ? 's' : ''} below indent
+            </span>
+          )}
           <Button size="sm" variant="outline" onClick={load} disabled={loading} data-testid="dispatch-planning-refresh">
             <RefreshCw size={12} className={`mr-1 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </Button>
           <Button
             size="sm"
             onClick={save}
-            disabled={saving || !dirty}
+            disabled={saving || !dirty || goldViolations.length > 0}
             className="bg-[#14532D] hover:bg-[#0f3f22]"
             data-testid="dispatch-planning-save"
+            title={goldViolations.length > 0 ? 'Fix Gold retailer planned qty (must be >= indent) to save' : ''}
           >
             <Save size={12} className="mr-1" /> {saving ? 'Saving...' : dirty ? 'Save Changes' : 'Saved'}
           </Button>

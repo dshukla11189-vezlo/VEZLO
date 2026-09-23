@@ -466,6 +466,55 @@ async def get_retailer_categories(current_user: dict = Depends(get_current_user)
     meta = await _build_retailer_meta_map()
     return {rid: (m.get("category") or "") for rid, m in meta.items()}
 
+@router.get("/dispatch-plans/last-mrp")
+async def get_last_mrp_for_variant(
+    product_id: str,
+    variant: str = "",
+    variant_id: str = "",
+    current_user: dict = Depends(get_current_user),
+):
+    """Return the most recent MRP recorded for a (product, variant) pair.
+    Looks at daily_mrp first (authoritative), falls back to the latest
+    retailer_dispatches item that matched. Returns 0 if nothing found."""
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+
+    if not product_id or (not variant and not variant_id):
+        return {"mrp": 0, "source": "none"}
+
+    # 1. daily_mrp - most recent for this pair
+    query = {"product_id": product_id}
+    if variant_id:
+        query["variant_id"] = variant_id
+    else:
+        query["variant_name"] = variant
+    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1, "date": 1}, sort=[("date", -1)])
+    if doc and float(doc.get("mrp") or 0) > 0:
+        return {"mrp": round(float(doc["mrp"]), 2), "source": "daily_mrp", "date": doc.get("date")}
+
+    # 2. Fall back: latest dispatch item that carried this pair
+    disp_cursor = db.retailer_dispatches.find(
+        {"items": {"$elemMatch": (
+            {"product_id": product_id, "variant_id": variant_id} if variant_id
+            else {"product_id": product_id, "variant_name": variant}
+        )}},
+        {"_id": 0, "dispatch_date": 1, "items": 1},
+    ).sort("dispatch_date", -1).limit(1)
+    async for d in disp_cursor:
+        for it in (d.get("items") or []):
+            if it.get("product_id") != product_id:
+                continue
+            if variant_id and it.get("variant_id") != variant_id:
+                continue
+            if not variant_id and (it.get("variant_name") or "") != variant:
+                continue
+            mrp = float(it.get("mrp") or 0)
+            if mrp > 0:
+                return {"mrp": round(mrp, 2), "source": "dispatch", "date": d.get("dispatch_date")}
+
+    return {"mrp": 0, "source": "none"}
+
+
 
 async def _lifetime_rejection_pct_for_product(product_id: str) -> dict:
     """Return {retailer_id: rejection_pct} for a product across ALL history.

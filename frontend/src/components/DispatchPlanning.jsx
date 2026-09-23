@@ -270,6 +270,34 @@ export default function DispatchPlanning({ dailyReqDate }) {
       return recomputeProduct({ ...p, variants: newVariants });
     }));
     setDirty(true);
+
+    // If the user just picked a variant, auto-fetch its last known MRP and
+    // pre-fill only when the current MRP is 0/blank (never overwrite what
+    // the user has already typed).
+    if (field === 'variant' && val) {
+      (async () => {
+        try {
+          const res = await api.get(
+            `/api/dispatch-plans/last-mrp?product_id=${encodeURIComponent(pid)}&variant=${encodeURIComponent(val)}`,
+          );
+          const mrp = Number(res.data?.mrp || 0);
+          if (mrp > 0) {
+            setProducts(prev => prev.map(p => {
+              if (p.product_id !== pid) return p;
+              const newVariants = (p.variants || []).map((v, i) => {
+                if (i !== index) return v;
+                // Only fill if current MRP is empty or 0
+                if (v.mrp === '' || v.mrp == null || Number(v.mrp) === 0) {
+                  return { ...v, mrp };
+                }
+                return v;
+              });
+              return recomputeProduct({ ...p, variants: newVariants });
+            }));
+          }
+        } catch (_) { /* silent - keep MRP as-is */ }
+      })();
+    }
   };
 
   const addProductVariant = (pid) => {

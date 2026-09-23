@@ -29,20 +29,41 @@ class RetailerAllocation(BaseModel):
     mrp: Optional[float] = 0
 
 
+class ProductVariantEntry(BaseModel):
+    """One variant slot at the product level: how much of this variant is
+    being planned (planned_qty), at what MRP. Multiple entries are allowed."""
+    variant: Optional[str] = ""
+    variant_id: Optional[str] = ""
+    mrp: Optional[float] = 0
+    planned_qty: float = 0
+
+
 class DispatchPlanProduct(BaseModel):
     product_id: str
     product_name: Optional[str] = None
     category: Optional[str] = None
     unit: Optional[str] = "Kg"
-    planned_total_qty: float = 0
-    default_variant: Optional[str] = ""
-    default_mrp: Optional[float] = 0
+    planned_total_qty: float = 0  # derived from variants (kept for backwards compat)
+    default_variant: Optional[str] = ""  # legacy, retained for read-time back-fill
+    default_mrp: Optional[float] = 0     # legacy
+    variants: List[ProductVariantEntry] = []
     retailers: List[RetailerAllocation] = []
 
 
 class SaveDispatchPlanRequest(BaseModel):
     date: str  # YYYY-MM-DD
     products: List[DispatchPlanProduct]
+
+
+class AutoAllocateRequest(BaseModel):
+    """Request for the auto-allocation endpoint. The frontend passes the
+    product-level pool (variants + qtys) and the current list of retailers
+    for that product (as loaded from the plan). The backend computes lifetime
+    rejection percentages and runs the priority algorithm."""
+    date: str
+    product_id: str
+    variants: List[ProductVariantEntry]
+    retailers: List[RetailerAllocation]
 
 
 # ================= Helpers =================
@@ -287,9 +308,35 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         # Sort retailers by name for stable UI (keep sub-lines together)
         retailer_rows.sort(key=lambda r: (r["retailer_name"] or "", r["line_id"]))
 
-        planned_total_qty = saved.get("planned_total_qty")
-        if planned_total_qty is None:
-            planned_total_qty = indent_total  # default to indent total
+        # Product-level VARIANTS array (new schema).
+        # Priority: saved variants > legacy default_variant+planned_total_qty > yesterday's picks
+        saved_variants = saved.get("variants")
+        if isinstance(saved_variants, list) and saved_variants:
+            variants_out = []
+            for v in saved_variants:
+                variants_out.append({
+                    "variant": v.get("variant") or "",
+                    "variant_id": v.get("variant_id") or "",
+                    "mrp": round(float(v.get("mrp") or 0), 2),
+                    "planned_qty": round(float(v.get("planned_qty") or 0), 3),
+                })
+        else:
+            # Backfill from legacy default_variant/default_mrp/planned_total_qty
+            legacy_variant = saved.get("default_variant") or default_variant_by_p.get(pid, "")
+            legacy_mrp = saved.get("default_mrp")
+            if legacy_mrp is None:
+                legacy_mrp = default_mrp_by_p.get(pid, 0)
+            legacy_qty = saved.get("planned_total_qty")
+            if legacy_qty is None:
+                legacy_qty = indent_total
+            variants_out = [{
+                "variant": legacy_variant or "",
+                "variant_id": "",
+                "mrp": round(float(legacy_mrp or 0), 2),
+                "planned_qty": round(float(legacy_qty or 0), 3),
+            }]
+
+        planned_total_qty = round(sum(float(v.get("planned_qty") or 0) for v in variants_out), 3)
 
         # Default variant + MRP at PRODUCT level: prefer explicitly saved value,
         # else yesterday's most-used variant + its most-common MRP. Cascades to
@@ -324,6 +371,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "planned_total_qty": round(float(planned_total_qty), 3),
             "default_variant": default_variant or "",
             "default_mrp": round(float(default_mrp or 0), 2),
+            "variants": variants_out,                     # NEW: product-level variant pool
             "variant_mix": variant_mix,
             "variant_options": variant_options,           # for autocomplete dropdown
             "recent_variants": recent_by_p.get(pid, []),  # yesterday's picks first
@@ -353,15 +401,19 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
     saved = 0
     for p in input.products:
         retailers = [r.model_dump() for r in (p.retailers or [])]
+        variants = [v.model_dump() for v in (p.variants or [])]
+        # Compute product-level planned total from the variants array (source of truth).
+        planned_total = round(sum(float(v.get("planned_qty") or 0) for v in variants), 3) if variants else float(p.planned_total_qty or 0)
         doc = {
             "plan_date": input.date,
             "product_id": p.product_id,
             "product_name": p.product_name,
             "category": p.category,
             "unit": p.unit,
-            "planned_total_qty": float(p.planned_total_qty or 0),
+            "planned_total_qty": planned_total,
             "default_variant": p.default_variant or "",
             "default_mrp": float(p.default_mrp or 0),
+            "variants": variants,
             "retailers": retailers,
             "updated_at": now,
             "updated_by": current_user.get("user_id"),
@@ -413,3 +465,298 @@ async def get_retailer_categories(current_user: dict = Depends(get_current_user)
         raise HTTPException(status_code=403, detail="Admin/staff only")
     meta = await _build_retailer_meta_map()
     return {rid: (m.get("category") or "") for rid, m in meta.items()}
+
+
+async def _lifetime_rejection_pct_for_product(product_id: str) -> dict:
+    """Return {retailer_id: rejection_pct} for a product across ALL history.
+    rejection_pct = total_rejected_qty / total_supplied_qty * 100 (0-100).
+    A retailer with no supply history is treated as 100.0 (deprioritised)."""
+    # Sum supplied qty per retailer for this product
+    supplied = {}
+    cursor = db.retailer_dispatches.find(
+        {"items.product_id": product_id},
+        {"_id": 0, "retailer_id": 1, "items": 1},
+    )
+    async for d in cursor:
+        rid = d.get("retailer_id")
+        if not rid:
+            continue
+        for it in (d.get("items") or []):
+            if it.get("product_id") != product_id:
+                continue
+            supplied[rid] = supplied.get(rid, 0.0) + float(it.get("supplied_qty") or 0)
+
+    # Sum rejected qty per retailer for this product
+    rejected = {}
+    rej_cursor = db.retailer_rejections.find(
+        {"product_id": product_id},
+        {"_id": 0, "retailer_id": 1, "quantity": 1, "rejected_qty": 1},
+    )
+    async for r in rej_cursor:
+        rid = r.get("retailer_id")
+        if not rid:
+            continue
+        qty = float(r.get("quantity") or r.get("rejected_qty") or 0)
+        rejected[rid] = rejected.get(rid, 0.0) + qty
+
+    out = {}
+    for rid, sup in supplied.items():
+        if sup <= 0:
+            out[rid] = 100.0
+        else:
+            out[rid] = min(100.0, (rejected.get(rid, 0.0) / sup) * 100.0)
+    return out
+
+
+def _run_auto_allocation(
+    variants: list,
+    retailers: list,
+    category_map: dict,
+    rejection_pct_map: dict,
+) -> list:
+    """Priority allocation algorithm (see product spec).
+    variants:  [{variant, variant_id, mrp, planned_qty}]
+    retailers: [{retailer_id, retailer_name, indent_qty}]
+    Returns  : [{retailer_id, retailer_name, indent_qty, planned_qty, variant, variant_id, mrp}]
+    """
+    # Only participate if indent > 0
+    eligible = [r for r in retailers if float(r.get("indent_qty") or 0) > 0]
+    if not eligible or not variants:
+        return []
+
+    total_pool = sum(float(v.get("planned_qty") or 0) for v in variants)
+    if total_pool <= 0:
+        return []
+
+    def cat(rid):
+        return (category_map.get(rid) or "").lower()
+
+    def rej(rid):
+        return float(rejection_pct_map.get(rid, 100.0))
+
+    gold = [r for r in eligible if cat(r["retailer_id"]) == "gold"]
+    non_gold = [r for r in eligible if cat(r["retailer_id"]) != "gold"]
+
+    allocations = {r["retailer_id"]: 0.0 for r in eligible}
+    pool = float(total_pool)
+
+    # STEP (a) Gold gets indent_qty first (proportional if pool < sum(Gold indents))
+    gold_total_needed = sum(float(r.get("indent_qty") or 0) for r in gold)
+    if gold and gold_total_needed > 0:
+        if pool >= gold_total_needed:
+            for r in gold:
+                give = float(r.get("indent_qty") or 0)
+                allocations[r["retailer_id"]] += give
+                pool -= give
+        else:
+            # Proportional split of the available pool
+            for r in gold:
+                share = float(r.get("indent_qty") or 0) / gold_total_needed * pool
+                allocations[r["retailer_id"]] += round(share, 3)
+            pool = 0.0
+
+    # STEP (b) 1 unit each to non-Gold with indent > 0 (nobody at 0)
+    if pool > 0:
+        for r in non_gold:
+            if pool <= 0:
+                break
+            give = min(1.0, pool)
+            allocations[r["retailer_id"]] += give
+            pool -= give
+
+    # STEP (c) Fill non-Gold up to indent, priority = LOWEST rejection %
+    if pool > 0:
+        non_gold_sorted = sorted(non_gold, key=lambda r: rej(r["retailer_id"]))
+        for r in non_gold_sorted:
+            if pool <= 0:
+                break
+            need = float(r.get("indent_qty") or 0) - allocations[r["retailer_id"]]
+            if need <= 0:
+                continue
+            give = min(need, pool)
+            allocations[r["retailer_id"]] += give
+            pool -= give
+
+    # STEP (d) Surplus: 50% equal to Gold, 50% to non-Gold by lowest rejection
+    if pool > 0.001:
+        gold_share = pool * 0.5
+        non_gold_share = pool - gold_share
+        # Gold - equal split
+        if gold:
+            per_gold = gold_share / len(gold)
+            for r in gold:
+                allocations[r["retailer_id"]] += per_gold
+        else:
+            non_gold_share = pool  # no gold - all extras go to non-Gold
+        # Non-Gold - fill by lowest rejection, 1 unit at a time until exhausted
+        non_gold_sorted = sorted(non_gold, key=lambda r: rej(r["retailer_id"]))
+        remaining_ng = non_gold_share
+        while remaining_ng > 0.001 and non_gold_sorted:
+            distributed = False
+            for r in non_gold_sorted:
+                if remaining_ng <= 0.001:
+                    break
+                give = min(1.0, remaining_ng)
+                allocations[r["retailer_id"]] += give
+                remaining_ng -= give
+                distributed = True
+            if not distributed:
+                break
+
+    # STEP (e) Variant assignment - prefer one variant per retailer
+    # Sort retailers by allocation qty DESC so bigger ones grab whole variants first
+    variant_stock = [
+        {
+            "variant": v.get("variant") or "",
+            "variant_id": v.get("variant_id") or "",
+            "mrp": float(v.get("mrp") or 0),
+            "remaining": float(v.get("planned_qty") or 0),
+        }
+        for v in variants
+    ]
+
+    result = []
+    for rid, qty in sorted(allocations.items(), key=lambda kv: -kv[1]):
+        qty = round(qty, 3)
+        retailer = next(r for r in eligible if r["retailer_id"] == rid)
+        if qty <= 0:
+            result.append({
+                "retailer_id": rid,
+                "retailer_name": retailer.get("retailer_name", ""),
+                "indent_qty": float(retailer.get("indent_qty") or 0),
+                "planned_qty": 0,
+                "variant": variant_stock[0]["variant"] if variant_stock else "",
+                "variant_id": variant_stock[0]["variant_id"] if variant_stock else "",
+                "mrp": variant_stock[0]["mrp"] if variant_stock else 0,
+            })
+            continue
+
+        # Prefer a variant that has ENOUGH remaining to take the WHOLE qty (whole-in-one)
+        chosen = None
+        for v in variant_stock:
+            if v["remaining"] + 1e-6 >= qty:
+                chosen = v
+                break
+        if chosen is not None:
+            chosen["remaining"] -= qty
+            result.append({
+                "retailer_id": rid,
+                "retailer_name": retailer.get("retailer_name", ""),
+                "indent_qty": float(retailer.get("indent_qty") or 0),
+                "planned_qty": qty,
+                "variant": chosen["variant"],
+                "variant_id": chosen["variant_id"],
+                "mrp": chosen["mrp"],
+            })
+        else:
+            # No single variant has enough. Split across variants (largest-remaining first).
+            variant_stock.sort(key=lambda v: -v["remaining"])
+            need = qty
+            for v in variant_stock:
+                if need <= 0.001:
+                    break
+                take = min(v["remaining"], need)
+                if take <= 0:
+                    continue
+                result.append({
+                    "retailer_id": rid,
+                    "retailer_name": retailer.get("retailer_name", ""),
+                    "indent_qty": float(retailer.get("indent_qty") or 0) if need == qty else 0,
+                    "planned_qty": round(take, 3),
+                    "variant": v["variant"],
+                    "variant_id": v["variant_id"],
+                    "mrp": v["mrp"],
+                })
+                v["remaining"] -= take
+                need -= take
+
+    return result
+
+
+@router.post("/dispatch-plans/auto-allocate")
+async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: dict = Depends(get_current_user)):
+    """Take a product-level variant pool + the current retailer list, run the
+    priority-based auto-allocation algorithm and return the fanned-out retailer
+    rows (ready to drop back into the Dispatch Planning grid)."""
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+
+    # Fresh category map + product-specific rejection percentages
+    meta = await _build_retailer_meta_map()
+    category_map = {rid: (m.get("category") or "") for rid, m in meta.items()}
+    rejection_pct_map = await _lifetime_rejection_pct_for_product(input.product_id)
+
+    # Dedupe retailer list by retailer_id (multiple sub-lines from add-another-variant)
+    seen = {}
+    for r in input.retailers:
+        rid = r.retailer_id
+        if rid not in seen:
+            seen[rid] = {
+                "retailer_id": rid,
+                "retailer_name": r.retailer_name or meta.get(rid, {}).get("name", ""),
+                "indent_qty": float(r.indent_qty or 0),
+            }
+        else:
+            # Aggregate indent from primary sub-line (only first carries it)
+            seen[rid]["indent_qty"] = max(seen[rid]["indent_qty"], float(r.indent_qty or 0))
+    retailers_deduped = list(seen.values())
+
+    variants_in = [v.model_dump() for v in (input.variants or [])]
+    allocated = _run_auto_allocation(
+        variants=variants_in,
+        retailers=retailers_deduped,
+        category_map=category_map,
+        rejection_pct_map=rejection_pct_map,
+    )
+
+    # Enrich for frontend consumption (line_id, retailer_category, is_primary)
+    counters = {}
+    enriched = []
+    # Group by retailer to assign line_id + is_primary correctly
+    ordered = []
+    for row in allocated:
+        rid = row["retailer_id"]
+        idx = counters.get(rid, 0)
+        counters[rid] = idx + 1
+        enriched.append({
+            **row,
+            "line_id": f"{rid}-{idx}-{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+            "retailer_category": category_map.get(rid, ""),
+            "is_primary": idx == 0,
+            "indent_qty": row.get("indent_qty", 0) if idx == 0 else 0,
+        })
+        ordered.append(rid)
+
+    # Ensure every retailer with indent > 0 appears at least once even if they got 0
+    covered = set(counters.keys())
+    for r in retailers_deduped:
+        if r["retailer_id"] in covered:
+            continue
+        enriched.append({
+            "retailer_id": r["retailer_id"],
+            "retailer_name": r["retailer_name"],
+            "retailer_category": category_map.get(r["retailer_id"], ""),
+            "indent_qty": r["indent_qty"],
+            "is_primary": True,
+            "line_id": f"{r['retailer_id']}-0-{int(datetime.now(timezone.utc).timestamp() * 1000)}",
+            "planned_qty": 0,
+            "variant": variants_in[0]["variant"] if variants_in else "",
+            "variant_id": variants_in[0]["variant_id"] if variants_in else "",
+            "mrp": variants_in[0]["mrp"] if variants_in else 0,
+        })
+
+    # Sort by retailer_name for stable display, keeping sub-lines together
+    enriched.sort(key=lambda r: ((r.get("retailer_name") or "").lower(), r.get("line_id") or ""))
+
+    # Build a small debug summary staff can eyeball
+    total_alloc = round(sum(float(r.get("planned_qty") or 0) for r in enriched), 3)
+    total_pool = round(sum(float(v.get("planned_qty") or 0) for v in variants_in), 3)
+
+    return {
+        "product_id": input.product_id,
+        "retailers": enriched,
+        "total_allocated": total_alloc,
+        "total_pool": total_pool,
+        "unallocated": round(total_pool - total_alloc, 3),
+        "retailer_count": len({r["retailer_id"] for r in enriched}),
+    }

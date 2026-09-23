@@ -12,7 +12,19 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
-- Dispatch Planning module (variant + MRP inheritance, auto-fill Dispatch Modal, "add another variant" per retailer).
+- **Dispatch Planning: Variant Pool + Auto-Allocation (Feb 2026)**:
+  - Product row now holds a list of variant entries `[{planned_qty, variant, mrp}, ...]` instead of a single default variant + MRP. "Add another variant" opens more rows.
+  - Product-level Planned Qty = sum of variant qtys (read-only chip).
+  - New backend endpoint `POST /api/dispatch-plans/auto-allocate` runs the priority algorithm and returns retailer allocations:
+    1. Gold retailers get their full indent (proportional if pool < sum(Gold indents))
+    2. Every non-Gold retailer with indent > 0 gets 1 unit so nobody stays at 0
+    3. Non-Gold filled to indent, priority = lowest lifetime rejection % for that (retailer, product)
+    4. Surplus split 50/50 between Gold (equal share) and non-Gold (least rejection first)
+    5. Variant assignment prefers giving a retailer their whole qty from a single variant
+  - "Auto-Allocate" button per product; Save auto-allocates any product with variants but no retailer rows.
+  - Retailer rows remain fully editable after allocation.
+  - Duplicate variant names are blocked at the product level.
+- Dispatch Planning module (variant + MRP inheritance, auto-fill Dispatch Modal, add-another-variant per retailer).
 - Dispatch Planning MRP input UX fixes: focus-selects existing "0", strips leading zeros ("020" -> "20"), blank-MRP validation removed both client and server side.
 - Dispatch Modal auto-fill now uses **indent.indent_date** (not today) when calling the plan API - fixes cross-day plans not populating.
 - **Retailer Final Summary tab overhauled (Feb 2026)**:
@@ -23,11 +35,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
   - Expandable rows preserve item-level supply vs rejection breakdown.
 
 ## Key backend endpoints (recent)
-- `GET /api/dispatch-plans?date=YYYY-MM-DD` - plan for a date.
-- `POST /api/dispatch-plans/save` - upsert plan (MRP is optional now).
+- `GET /api/dispatch-plans?date=YYYY-MM-DD` - plan for a date, now includes product-level `variants[]`.
+- `POST /api/dispatch-plans/save` - upsert plan with `variants[]` and `retailers[]`.
+- `POST /api/dispatch-plans/auto-allocate` - runs priority allocation from variant pool.
 - `GET /api/dispatch-plans/for-retailer?date=&retailer_id=` - dispatch modal auto-fill.
+- `GET /api/dispatch-plans/retailer-categories` - fresh category map (chip only, no enforcement).
 - `GET /api/retailer-invoices/final-summary` - admin reconciliation view (unchanged, keeps Payable / Credit Notes / Paid / Status columns).
-- `GET /api/retailer-invoices/earnings-summary` - retailer earnings view (new, aligned with Home page).
+- `GET /api/retailer-invoices/earnings-summary` - retailer earnings view (aligned with Home page).
 
 ## Open backlog
 - P0: Refactor `RetailerOrders.js` (>22.9k lines) into sub-components.

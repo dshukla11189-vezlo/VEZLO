@@ -17,7 +17,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { toast } from 'sonner';
-import { ChevronDown, ChevronRight, RefreshCw, Save, Search, Truck, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, RefreshCw, Save, Search, Truck, Plus, Trash2, X } from 'lucide-react';
 import { Button } from './ui/button';
 import api from '../utils/api';
 
@@ -220,6 +220,17 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   const recomputeProduct = (p) => {
     const rows = p.retailers || [];
+    // Ensure a variants array exists (backfill from legacy default_* fields)
+    let variants = Array.isArray(p.variants) && p.variants.length > 0
+      ? p.variants
+      : [{
+          variant: p.default_variant || '',
+          variant_id: '',
+          mrp: p.default_mrp || 0,
+          planned_qty: 0,
+        }];
+    // Planned Qty at PRODUCT level = sum of variants[i].planned_qty (new rule)
+    const variantSum = variants.reduce((s, v) => s + parseNum(v.planned_qty), 0);
     const allocSum = rows.reduce((s, r) => s + parseNum(r.planned_qty), 0);
     const variantCounts = {};
     rows.forEach(r => {
@@ -231,15 +242,105 @@ export default function DispatchPlanning({ dailyReqDate }) {
       .sort((a, b) => b[1] - a[1])
       .map(([v, c]) => `${v} x ${Number.isInteger(c) ? c : (+c.toFixed(2))}`)
       .join(', ');
-    // Product-level Planned Qty is derived: always the sum of retailer allocations.
-    // (Product cell is read-only in the UI; this keeps state and display in sync.)
-    const derivedPlannedTotal = +allocSum.toFixed(3);
     return {
       ...p,
+      variants,
       variant_mix: mix,
-      planned_total_qty: derivedPlannedTotal,
-      surplus_deficit: +(allocSum - parseNum(p.indent_total_qty)).toFixed(3),
+      planned_total_qty: +variantSum.toFixed(3),
+      allocated_qty: +allocSum.toFixed(3),
+      surplus_deficit: +(variantSum - parseNum(p.indent_total_qty)).toFixed(3),
+      unallocated_qty: +(variantSum - allocSum).toFixed(3),
     };
+  };
+
+  // -------- Product-level VARIANT helpers --------
+
+  const updateProductVariant = (pid, index, field, val) => {
+    setProducts(prev => prev.map(p => {
+      if (p.product_id !== pid) return p;
+      // Prevent duplicate variant names
+      if (field === 'variant' && val) {
+        const dup = (p.variants || []).some((v, i) => i !== index && (v.variant || '').trim().toLowerCase() === String(val).trim().toLowerCase());
+        if (dup) {
+          toast.error(`Variant "${val}" is already added on this product.`);
+          return p;
+        }
+      }
+      const newVariants = (p.variants || []).map((v, i) => (i === index ? { ...v, [field]: val } : v));
+      return recomputeProduct({ ...p, variants: newVariants });
+    }));
+    setDirty(true);
+  };
+
+  const addProductVariant = (pid) => {
+    setProducts(prev => prev.map(p => {
+      if (p.product_id !== pid) return p;
+      const newVariants = [...(p.variants || []), { variant: '', variant_id: '', mrp: 0, planned_qty: 0 }];
+      return recomputeProduct({ ...p, variants: newVariants });
+    }));
+    setDirty(true);
+  };
+
+  const removeProductVariant = (pid, index) => {
+    setProducts(prev => prev.map(p => {
+      if (p.product_id !== pid) return p;
+      const current = p.variants || [];
+      if (current.length <= 1) {
+        toast.error('At least one variant row is required. Set qty to 0 instead of removing.');
+        return p;
+      }
+      const newVariants = current.filter((_, i) => i !== index);
+      return recomputeProduct({ ...p, variants: newVariants });
+    }));
+    setDirty(true);
+  };
+
+  // Run backend auto-allocation for this product and replace its retailer rows.
+  const autoAllocateProduct = async (pid) => {
+    const p = products.find(x => x.product_id === pid);
+    if (!p) return;
+    const variants = (p.variants || []).filter(v => parseNum(v.planned_qty) > 0);
+    if (!variants.length) {
+      toast.error('Enter planned qty in at least one variant before allocating.');
+      return;
+    }
+    // Send deduped retailer list (primary lines only) so backend knows indent qtys
+    const seen = new Set();
+    const retailersDedup = [];
+    (p.retailers || []).forEach(r => {
+      if (seen.has(r.retailer_id)) return;
+      seen.add(r.retailer_id);
+      retailersDedup.push({
+        retailer_id: r.retailer_id,
+        retailer_name: r.retailer_name,
+        indent_qty: parseNum(r.indent_qty),
+        planned_qty: 0,
+      });
+    });
+    try {
+      const res = await api.post('/api/dispatch-plans/auto-allocate', {
+        date: dailyReqDate,
+        product_id: pid,
+        variants: variants.map(v => ({
+          variant: v.variant || '',
+          variant_id: v.variant_id || '',
+          mrp: parseNum(v.mrp),
+          planned_qty: parseNum(v.planned_qty),
+        })),
+        retailers: retailersDedup,
+      });
+      setProducts(prev => prev.map(x => (
+        x.product_id === pid
+          ? recomputeProduct({ ...x, retailers: res.data?.retailers || [] })
+          : x
+      )));
+      setDirty(true);
+      // Auto-expand so staff can see the result
+      setExpanded(prev => ({ ...prev, [pid]: true }));
+      toast.success(`Allocated ${res.data?.total_allocated || 0} across ${res.data?.retailer_count || 0} retailers`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Auto-allocation failed');
+    }
   };
 
   // Cascade Default Variant / Default MRP down to every retailer sub-line for
@@ -336,29 +437,85 @@ export default function DispatchPlanning({ dailyReqDate }) {
   const save = async () => {
     setSaving(true);
     try {
+      // For every product with variants but NO retailer allocations yet,
+      // run the auto-allocate endpoint before saving so retailer rows get
+      // filled in without staff having to click Auto-Allocate for each product.
+      const needAlloc = products.filter(p => {
+        const variantPool = (p.variants || []).reduce((s, v) => s + parseNum(v.planned_qty), 0);
+        const alloc = (p.retailers || []).reduce((s, r) => s + parseNum(r.planned_qty), 0);
+        return variantPool > 0 && alloc <= 0;
+      });
+
+      const allocByPid = {};
+      if (needAlloc.length > 0) {
+        const results = await Promise.all(needAlloc.map(p => {
+          const seen = new Set();
+          const retailersDedup = [];
+          (p.retailers || []).forEach(r => {
+            if (seen.has(r.retailer_id)) return;
+            seen.add(r.retailer_id);
+            retailersDedup.push({
+              retailer_id: r.retailer_id,
+              retailer_name: r.retailer_name,
+              indent_qty: parseNum(r.indent_qty),
+              planned_qty: 0,
+            });
+          });
+          return api.post('/api/dispatch-plans/auto-allocate', {
+            date: dailyReqDate,
+            product_id: p.product_id,
+            variants: (p.variants || []).filter(v => parseNum(v.planned_qty) > 0).map(v => ({
+              variant: v.variant || '',
+              variant_id: v.variant_id || '',
+              mrp: parseNum(v.mrp),
+              planned_qty: parseNum(v.planned_qty),
+            })),
+            retailers: retailersDedup,
+          }).then(res => ({ pid: p.product_id, retailers: res.data?.retailers || [] }));
+        }));
+        results.forEach(r => { allocByPid[r.pid] = r.retailers; });
+
+        // Reflect the allocation in local state (so UI updates too)
+        setProducts(prev => prev.map(p => (
+          allocByPid[p.product_id]
+            ? recomputeProduct({ ...p, retailers: allocByPid[p.product_id] })
+            : p
+        )));
+      }
+
       const payload = {
         date: dailyReqDate,
-        products: products.map(p => ({
-          product_id: p.product_id,
-          product_name: p.product_name,
-          category: p.category,
-          unit: p.unit,
-          planned_total_qty: parseNum(p.planned_total_qty),
-          default_variant: p.default_variant || '',
-          default_mrp: parseNum(p.default_mrp),
-          retailers: (p.retailers || []).map(r => ({
-            retailer_id: r.retailer_id,
-            retailer_name: r.retailer_name,
-            indent_qty: parseNum(r.indent_qty),
-            planned_qty: parseNum(r.planned_qty),
-            variant: r.variant || '',
-            variant_id: r.variant_id || '',
-            mrp: parseNum(r.mrp),
-          })),
-        })),
+        products: products.map(p => {
+          const retailers = allocByPid[p.product_id] || p.retailers || [];
+          return {
+            product_id: p.product_id,
+            product_name: p.product_name,
+            category: p.category,
+            unit: p.unit,
+            planned_total_qty: parseNum(p.planned_total_qty),
+            default_variant: p.default_variant || '',
+            default_mrp: parseNum(p.default_mrp),
+            variants: (p.variants || []).map(v => ({
+              variant: v.variant || '',
+              variant_id: v.variant_id || '',
+              mrp: parseNum(v.mrp),
+              planned_qty: parseNum(v.planned_qty),
+            })),
+            retailers: retailers.map(r => ({
+              retailer_id: r.retailer_id,
+              retailer_name: r.retailer_name,
+              indent_qty: parseNum(r.indent_qty),
+              planned_qty: parseNum(r.planned_qty),
+              variant: r.variant || '',
+              variant_id: r.variant_id || '',
+              mrp: parseNum(r.mrp),
+            })),
+          };
+        }),
       };
       const res = await api.post('/api/dispatch-plans/save', payload);
-      toast.success(`Saved ${res.data?.saved || 0} product plans`);
+      const autoAllocMsg = needAlloc.length ? ` (auto-allocated ${needAlloc.length})` : '';
+      toast.success(`Saved ${res.data?.saved || 0} product plans${autoAllocMsg}`);
       setDirty(false);
     } catch (e) {
       const detail = e.response?.data?.detail;
@@ -478,8 +635,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                         <th className="p-2 text-left">Variant Mix</th>
                         <th className="p-2 text-center w-24">Indent Total</th>
                         <th className="p-2 text-center w-28">Planned Qty</th>
-                        <th className="p-2 text-left w-44">Default Variant</th>
-                        <th className="p-2 text-center w-24">Default MRP</th>
+                        <th className="p-2 text-center w-40">Variants / MRP</th>
                         <th className="p-2 text-center w-32">Surplus / Deficit</th>
                       </tr>
                     </thead>
@@ -541,22 +697,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                 </span>
                               </td>
                               <td className="p-2" onClick={e => e.stopPropagation()}>
-                                <VariantCombobox
-                                  value={p.default_variant}
-                                  options={p.variant_options || []}
-                                  recent={p.recent_variants || []}
-                                  onChange={(v) => updateProductDefault(p.product_id, 'default_variant', v)}
-                                  testId={`default-variant-${p.product_id}`}
-                                />
-                              </td>
-                              <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
-                                <BlankableNumberInput
-                                  value={p.default_mrp}
-                                  onChange={(v) => updateProductDefault(p.product_id, 'default_mrp', v)}
-                                  className="w-20 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                  testId={`default-mrp-${p.product_id}`}
-                                  step="0.5"
-                                />
+                                <div className="flex items-center justify-center gap-2">
+                                  <span className="text-xs text-gray-500" data-testid={`variants-summary-${p.product_id}`}>
+                                    {(p.variants || []).length} variant{(p.variants || []).length === 1 ? '' : 's'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => autoAllocateProduct(p.product_id)}
+                                    className="px-2 py-1 rounded border text-[10px] font-semibold text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                                    data-testid={`auto-allocate-${p.product_id}`}
+                                    title="Distribute planned qty to retailers using the priority rules"
+                                  >
+                                    Auto-Allocate
+                                  </button>
+                                </div>
                               </td>
                               <td className="p-2 text-center">
                                 <span className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${sdColor}`}>
@@ -566,7 +720,89 @@ export default function DispatchPlanning({ dailyReqDate }) {
                             </tr>
                             {isOpen && (
                               <tr className="bg-blue-50/40">
-                                <td colSpan={9} className="p-0">
+                                <td colSpan={8} className="p-0">
+                                  {/* Product-level VARIANT editor: enter planned qty + variant + MRP.
+                                      "Add another variant" creates additional rows. */}
+                                  <div className="p-2 border-b bg-amber-50/40">
+                                    <div className="flex items-center justify-between mb-1.5 px-1">
+                                      <span className="text-[11px] font-semibold text-amber-800 uppercase tracking-wide">
+                                        Product Pool - Planned Qty, Variants and MRP
+                                      </span>
+                                      <span className="text-[10px] text-gray-500">
+                                        Total pool: <b>{p.planned_total_qty || 0}</b>
+                                        {p.unallocated_qty > 0.001 ? ` - unallocated: ${p.unallocated_qty}` : ''}
+                                      </span>
+                                    </div>
+                                    <table className="w-full text-xs">
+                                      <thead className="bg-amber-100/70 text-amber-900">
+                                        <tr>
+                                          <th className="p-1.5 text-center w-28">Planned Qty</th>
+                                          <th className="p-1.5 text-left">Variant</th>
+                                          <th className="p-1.5 text-center w-28">MRP (Rs)</th>
+                                          <th className="p-1.5 w-16"></th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {(p.variants || []).map((v, vi) => (
+                                          <tr key={`v-${p.product_id}-${vi}`} className="border-b border-amber-200/60">
+                                            <td className="p-1.5 text-center">
+                                              <BlankableNumberInput
+                                                value={v.planned_qty}
+                                                onChange={(val) => updateProductVariant(p.product_id, vi, 'planned_qty', val)}
+                                                className="w-24 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                                testId={`variant-qty-${p.product_id}-${vi}`}
+                                                step="0.1"
+                                              />
+                                            </td>
+                                            <td className="p-1.5">
+                                              <VariantCombobox
+                                                value={v.variant}
+                                                options={p.variant_options || []}
+                                                recent={p.recent_variants || []}
+                                                onChange={(val) => updateProductVariant(p.product_id, vi, 'variant', val)}
+                                                testId={`variant-name-${p.product_id}-${vi}`}
+                                              />
+                                            </td>
+                                            <td className="p-1.5 text-center">
+                                              <BlankableNumberInput
+                                                value={v.mrp}
+                                                onChange={(val) => updateProductVariant(p.product_id, vi, 'mrp', val)}
+                                                className="w-24 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                                testId={`variant-mrp-${p.product_id}-${vi}`}
+                                                step="0.5"
+                                              />
+                                            </td>
+                                            <td className="p-1.5 text-center">
+                                              {(p.variants || []).length > 1 && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => removeProductVariant(p.product_id, vi)}
+                                                  className="text-red-500 hover:text-red-700 text-xs"
+                                                  title="Remove this variant"
+                                                  data-testid={`remove-variant-${p.product_id}-${vi}`}
+                                                >
+                                                  <X size={13} />
+                                                </button>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                        <tr>
+                                          <td colSpan={4} className="p-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => addProductVariant(p.product_id)}
+                                              className="text-[11px] text-amber-700 hover:text-amber-900 font-medium"
+                                              data-testid={`add-variant-${p.product_id}`}
+                                            >
+                                              + Add another variant
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      </tbody>
+                                    </table>
+                                  </div>
+
                                   <table className="w-full text-xs">
                                     <thead className="bg-blue-50 text-blue-700">
                                       <tr>

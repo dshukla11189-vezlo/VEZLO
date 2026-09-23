@@ -7355,6 +7355,23 @@ export default function RetailerOrders() {
         if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
         (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);
       });
+      // Dedupe: merge lines for the same product+variant+mrp so the dispatch
+      // modal never shows the same product twice for the identical variant.
+      // (Legacy duplicates could exist from earlier "add another variant"
+      // clicks that picked the same variant, or from split allocations.)
+      Object.keys(planByProduct).forEach(pid => {
+        const bucket = new Map();
+        planByProduct[pid].forEach(line => {
+          const key = `${(line.variant || '').trim().toLowerCase()}|${Number(line.mrp || 0)}`;
+          const existing = bucket.get(key);
+          if (existing) {
+            existing.planned_qty = Number(existing.planned_qty || 0) + Number(line.planned_qty || 0);
+          } else {
+            bucket.set(key, { ...line });
+          }
+        });
+        planByProduct[pid] = Array.from(bucket.values());
+      });
       const planLineCount = Object.values(planByProduct).reduce((s, arr) => s + arr.length, 0);
       if (planLineCount > 0) {
         toast.success(`Auto-filled ${planLineCount} line(s) from Dispatch Plan`);
@@ -7407,9 +7424,21 @@ export default function RetailerOrders() {
       return (a.product_name || '').localeCompare(b.product_name || '');
     });
     
+    // When the indent has multiple entries for the SAME product (e.g. retailer
+    // asked for 6 kg of "1000+ gm" + 4 kg of "500+ gm" of Onion) AND a
+    // Dispatch Plan exists for that product, the plan already carries the full
+    // consolidated allocation. Expand plan lines ONCE per product and skip
+    // subsequent duplicate indent items so the modal doesn't show the same
+    // product twice with the same variant.
+    const productsExpandedFromPlan = new Set();
     setDispatchForm({
       dispatch_date: dispatchDate,
       items: sortedItemsToDispatch.flatMap(item => {
+        const planLinesForProduct = planByProduct[item.product_id];
+        if (planLinesForProduct && planLinesForProduct.length > 0
+            && productsExpandedFromPlan.has(item.product_id)) {
+          return []; // already emitted via plan on an earlier indent item
+        }
         // Look up variant_id from variant_name if not set
         let variantId = item.variant_id;
         let variantName = item.variant_name || '';
@@ -7460,6 +7489,7 @@ export default function RetailerOrders() {
         // (from "+ Add another variant") expand into multiple dispatch rows.
         const planLines = planByProduct[item.product_id] || [];
         if (planLines.length > 0) {
+          productsExpandedFromPlan.add(item.product_id);
           return planLines.map((pl, idx) => {
             // Try to resolve variant_id from planned variant name
             let plVariantId = pl.variant_id || variantId;

@@ -1118,19 +1118,27 @@ export default function RetailerDashboard({
     }
   }, [activeTab, effectiveRetailerId]);
 
-  // Load Final Summary Data
+  // Load Final Summary Data.
+  // When startDate is omitted we let the backend default it to the retailer's
+  // very first invoice date (their "start date with us") and hydrate the
+  // date-picker state from the response so the UI reflects the lifetime range.
   const loadFinalSummaryData = async (startDate, endDate) => {
     if (!effectiveRetailerId) return;
     setFinalSummaryLoading(true);
     setExpandedFinalSummaryRows({});
     try {
-      const params = new URLSearchParams({
-        retailer_id: effectiveRetailerId,
-        start_date: startDate,
-        end_date: endDate
-      });
-      const response = await api.get(`/api/retailer-invoices/final-summary?${params.toString()}`);
+      const params = new URLSearchParams({ retailer_id: effectiveRetailerId });
+      if (startDate) params.set('start_date', startDate);
+      if (endDate) params.set('end_date', endDate);
+      const response = await api.get(`/api/retailer-invoices/earnings-summary?${params.toString()}`);
       setFinalSummaryData(response.data);
+      // Hydrate state from the resolved range (only when user hadn't set one).
+      if (!startDate && response.data?.start_date) {
+        setFinalSummaryStartDate(response.data.start_date);
+      }
+      if (!endDate && response.data?.end_date) {
+        setFinalSummaryEndDate(response.data.end_date);
+      }
     } catch (error) {
       console.error('Failed to load final summary:', error);
       toast.error('Failed to load final summary');
@@ -1139,10 +1147,11 @@ export default function RetailerDashboard({
     }
   };
 
-  // Initialize final summary when tab becomes active
+  // Initialize final summary when tab becomes active. First open uses NO
+  // start_date so backend picks the retailer's earliest invoice date.
   useEffect(() => {
     if (activeTab === 'finalsummary' && effectiveRetailerId && !finalSummaryData) {
-      loadFinalSummaryData(finalSummaryStartDate, finalSummaryEndDate);
+      loadFinalSummaryData(null, null);
     }
   }, [activeTab, effectiveRetailerId]);
 
@@ -7101,10 +7110,10 @@ export default function RetailerDashboard({
                   <div>
                     <CardTitle className="text-base flex items-center gap-2">
                       <FileText className="text-emerald-600" size={18} />
-                      Final Summary - Invoice Reconciliation
+                      Final Summary - Your Earnings
                     </CardTitle>
                     <p className="text-xs text-gray-500 mt-1">
-                      Detailed breakdown of invoices, rejections, payments, and balances
+                      Day-by-day: order value, what got rejected, and what you earned on the balance
                     </p>
                   </div>
                 </div>
@@ -7157,9 +7166,30 @@ export default function RetailerDashboard({
                 </div>
               ) : (
                 <>
+                  {/* Total Earnings summary strip - matches Home page "Your Earnings" */}
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50 px-4 py-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">
+                        {t('retailer.yourEarnings') || 'Your Earnings'}
+                      </p>
+                      <p className="text-2xl sm:text-3xl font-bold text-emerald-700">
+                        {formatCurrency(finalSummaryData.totals?.commission || 0)}
+                      </p>
+                      <p className="text-[11px] text-gray-500 mt-0.5">
+                        Sum of commission across {finalSummaryData.row_count || 0} invoice(s) - matches the total on your Home page for the same date range
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11px] text-gray-500">Net MRP (Billable)</p>
+                      <p className="text-base font-semibold text-gray-800">
+                        {formatCurrency(finalSummaryData.totals?.total_mrp || 0)}
+                      </p>
+                    </div>
+                  </div>
+
                   {/* Summary Table */}
                   <div className="overflow-x-auto border rounded-lg">
-                    <table className="w-full text-xs">
+                    <table className="w-full text-xs" data-testid="final-summary-table">
                       <thead className="bg-gray-100 sticky top-0">
                         <tr>
                           <th className="px-2 py-2 text-left border-b">#</th>
@@ -7168,12 +7198,7 @@ export default function RetailerDashboard({
                           <th className="px-2 py-2 text-right border-b">GROSS VALUE</th>
                           <th className="px-2 py-2 text-right border-b text-red-600">REJECTIONS</th>
                           <th className="px-2 py-2 text-right border-b">NET MRP</th>
-                          <th className="px-2 py-2 text-right border-b text-purple-600">COMMISSION</th>
-                          <th className="px-2 py-2 text-right border-b">PAYABLE</th>
-                          <th className="px-2 py-2 text-right border-b text-blue-600">CREDIT NOTES</th>
-                          <th className="px-2 py-2 text-right border-b text-green-600">PAID</th>
-                          <th className="px-2 py-2 text-right border-b font-semibold">FINAL PAYABLE</th>
-                          <th className="px-2 py-2 text-center border-b">STATUS</th>
+                          <th className="px-2 py-2 text-right border-b text-emerald-700">COMMISSION</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -7186,6 +7211,7 @@ export default function RetailerDashboard({
                                 ...prev,
                                 [row.invoice_id]: !prev[row.invoice_id]
                               }))}
+                              data-testid={`final-summary-row-${row.invoice_id}`}
                             >
                               <td className="px-2 py-1.5 text-gray-500">
                                 <div className="flex items-center gap-1">
@@ -7204,36 +7230,15 @@ export default function RetailerDashboard({
                                 {row.rejections > 0 ? `-₹${row.rejections?.toLocaleString('en-IN')}` : '-'}
                               </td>
                               <td className="px-2 py-1.5 text-right">₹{row.total_mrp?.toLocaleString('en-IN')}</td>
-                              <td className="px-2 py-1.5 text-right text-purple-600">
-                                {row.commission > 0 ? `-₹${row.commission?.toLocaleString('en-IN')}` : '-'}
-                              </td>
-                              <td className="px-2 py-1.5 text-right font-medium">₹{row.payable?.toLocaleString('en-IN')}</td>
-                              <td className="px-2 py-1.5 text-right text-blue-600">
-                                {row.credit_notes > 0 ? `-₹${row.credit_notes?.toLocaleString('en-IN')}` : '-'}
-                              </td>
-                              <td className="px-2 py-1.5 text-right text-green-600">
-                                {row.paid > 0 ? `₹${row.paid?.toLocaleString('en-IN')}` : '-'}
-                              </td>
-                              <td className={`px-2 py-1.5 text-right font-semibold ${
-                                row.final_payable > 0 ? 'text-orange-600' : 'text-green-600'
-                              }`}>
-                                ₹{row.final_payable?.toLocaleString('en-IN')}
-                              </td>
-                              <td className="px-2 py-1.5 text-center">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                                  row.status === 'settled' ? 'bg-green-100 text-green-700' :
-                                  row.status === 'partial' ? 'bg-yellow-100 text-yellow-700' :
-                                  'bg-orange-100 text-orange-700'
-                                }`}>
-                                  {row.status}
-                                </span>
+                              <td className="px-2 py-1.5 text-right text-emerald-700 font-semibold">
+                                ₹{row.commission?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                               </td>
                             </tr>
                             
                             {/* Expanded Items Row */}
                             {expandedFinalSummaryRows[row.invoice_id] && row.items?.length > 0 && (
                               <tr>
-                                <td colSpan="12" className="p-0 bg-gray-50">
+                                <td colSpan="7" className="p-0 bg-gray-50">
                                   <div className="px-2 sm:px-4 py-2 border-l-4 border-emerald-400">
                                     <div className="text-xs font-medium text-gray-600 mb-2">Item Details - Supply vs Rejection</div>
                                     <div className="overflow-x-auto">
@@ -7300,29 +7305,16 @@ export default function RetailerDashboard({
                       {finalSummaryData.totals && (
                         <tfoot className="bg-gray-100 font-semibold">
                           <tr className="border-t-2">
-                            <td colSpan="3" className="px-2 py-2 text-right">TOTALS</td>
+                            <td colSpan="3" className="px-2 py-2 text-right">
+                              TOTALS <span className="text-[10px] text-gray-500 font-normal">({finalSummaryData.row_count} invoices)</span>
+                            </td>
                             <td className="px-2 py-2 text-right">₹{finalSummaryData.totals.gross_value?.toLocaleString('en-IN')}</td>
                             <td className="px-2 py-2 text-right text-red-600">
                               {finalSummaryData.totals.rejections > 0 ? `-₹${finalSummaryData.totals.rejections?.toLocaleString('en-IN')}` : '-'}
                             </td>
                             <td className="px-2 py-2 text-right">₹{finalSummaryData.totals.total_mrp?.toLocaleString('en-IN')}</td>
-                            <td className="px-2 py-2 text-right text-purple-600">
-                              -₹{finalSummaryData.totals.commission?.toLocaleString('en-IN')}
-                            </td>
-                            <td className="px-2 py-2 text-right">₹{finalSummaryData.totals.payable?.toLocaleString('en-IN')}</td>
-                            <td className="px-2 py-2 text-right text-blue-600">
-                              {finalSummaryData.totals.credit_notes > 0 ? `-₹${finalSummaryData.totals.credit_notes?.toLocaleString('en-IN')}` : '-'}
-                            </td>
-                            <td className="px-2 py-2 text-right text-green-600">
-                              ₹{finalSummaryData.totals.paid?.toLocaleString('en-IN')}
-                            </td>
-                            <td className={`px-2 py-2 text-right ${
-                              finalSummaryData.totals.final_payable > 0 ? 'text-orange-600' : 'text-green-600'
-                            }`}>
-                              ₹{finalSummaryData.totals.final_payable?.toLocaleString('en-IN')}
-                            </td>
-                            <td className="px-2 py-2 text-center text-gray-500">
-                              {finalSummaryData.row_count} invoices
+                            <td className="px-2 py-2 text-right text-emerald-700">
+                              ₹{finalSummaryData.totals.commission?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
                           </tr>
                         </tfoot>

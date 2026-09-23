@@ -5389,10 +5389,22 @@ async def get_invoice_final_summary(
         retailer_id = current_user["user_id"]
     
     # Default date range
+    # If not provided AND we have a retailer_id, use retailer's very first invoice
+    # date as start_date so "Your Earnings" total aligns with lifetime data.
     if not end_date:
         end_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     if not start_date:
-        start_date = (datetime.now(timezone.utc) - timedelta(days=30)).strftime('%Y-%m-%d')
+        earliest_doc = None
+        if retailer_id:
+            earliest_doc = await db.retailer_invoices.find_one(
+                {"retailer_id": retailer_id},
+                {"_id": 0, "invoice_date": 1},
+                sort=[("invoice_date", 1)],
+            )
+        if earliest_doc and earliest_doc.get("invoice_date"):
+            start_date = str(earliest_doc["invoice_date"])[:10]
+        else:
+            start_date = (datetime.now(timezone.utc) - timedelta(days=30)).strftime('%Y-%m-%d')
     
     query = {"invoice_date": {"$gte": start_date, "$lte": end_date + "T23:59:59"}}
     if retailer_id:
@@ -5400,11 +5412,11 @@ async def get_invoice_final_summary(
     
     invoices = await db.retailer_invoices.find(query, {"_id": 0}).sort("invoice_date", -1).to_list(1000)
     
-    # Get retailer info for names and upfront percentage
+    # Get retailer info for names, upfront percentage and commission percentage
     retailer_ids = list(set(inv.get("retailer_id") for inv in invoices if inv.get("retailer_id")))
     retailers_data = await db.users.find(
         {"id": {"$in": retailer_ids}},
-        {"_id": 0, "id": 1, "company_name": 1, "name": 1, "upfront_collection_percentage": 1}
+        {"_id": 0, "id": 1, "company_name": 1, "name": 1, "upfront_collection_percentage": 1, "commission_percentage": 1}
     ).to_list(100)
     retailer_map = {r["id"]: r for r in retailers_data}
     
@@ -5509,12 +5521,23 @@ async def get_invoice_final_summary(
         
         # Calculate values using invoice's stored data
         # gross_value is the INITIAL invoice amount (before rejections)
-        gross_value = inv.get("gross_value", 0) or inv.get("total_mrp_value", 0) or 0
+        # Use item-level totals (source of truth) so the Final Summary Commission
+        # column aligns with the Home page "Your Earnings" formula, which is
+        # computed as (billable_value) * commission_pct / 100.
+        gross_value = item_totals["supply_value"] or inv.get("gross_value", 0) or inv.get("total_mrp_value", 0) or 0
+        rejection_amount_item = item_totals["rejection_value"]
+        # Prefer item-derived rejection amount when items carry rejection info,
+        # else fall back to invoice's stored rejection_amount.
+        if rejection_amount_item > 0 or any(i.get("rejected_qty", 0) for i in inv.get("items", [])):
+            rejection_amount = rejection_amount_item
         
         # Net MRP = Gross - Rejections
         total_mrp = gross_value - rejection_amount
         
-        commission = inv.get("commission_amount", 0) or inv.get("commission_value", 0) or inv.get("total_commission", 0) or 0
+        # Read-time commission from Net MRP * retailer's commission %.
+        # This mirrors the Home page: (grossMrp - rejections) * comm_pct / 100.
+        commission_pct = float(retailer.get("commission_percentage", 0) or 0)
+        commission = total_mrp * commission_pct / 100.0
         payable = inv.get("net_payable", 0) or 0
         credit_adjusted = cn_by_invoice.get(inv.get("id"), 0) or inv.get("total_credit_adjusted", 0) or 0
         paid = inv.get("paid_amount", 0) or 0
@@ -5539,6 +5562,7 @@ async def get_invoice_final_summary(
             "rejections": round(rejection_amount, 2),
             "total_mrp": round(total_mrp, 2),
             "commission": round(commission, 2),
+            "commission_pct": commission_pct,
             "payable": round(payable, 2),
             "credit_notes": round(credit_adjusted, 2),
             "paid": round(paid, 2),
@@ -5574,6 +5598,271 @@ async def get_invoice_final_summary(
         "totals": totals,
         "row_count": len(rows)
     }
+
+@router.get("/retailer-invoices/earnings-summary")
+async def get_retailer_earnings_summary(
+    retailer_id: str = None,
+    start_date: str = None,
+    end_date: str = None,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Day-by-day earnings view for a retailer, aligned EXACTLY with the Home page
+    "Your Earnings" formula:
+        earnings = (dispatches MRP by dispatch_date - rejections by rejection_date)
+                   * retailer.commission_percentage / 100
+
+    One row per calendar day (from dispatch_date + rejection_date union).
+    Each row aggregates all dispatches and rejections that occurred on that day,
+    lists the invoice numbers covering those dispatches, and returns an item-level
+    breakdown for the expandable sub-row.
+
+    Default date range: retailer's very first dispatch/rejection date -> today.
+    """
+    if current_user["role"] not in ["admin", "staff", "retailer", "field_team"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # For retailer role, restrict to own data
+    if current_user["role"] == "retailer":
+        retailer_id = current_user["user_id"]
+
+    if not retailer_id:
+        raise HTTPException(status_code=400, detail="retailer_id is required")
+
+    # Retailer details (commission %, name)
+    retailer = await db.users.find_one(
+        {"id": retailer_id},
+        {"_id": 0, "id": 1, "name": 1, "company_name": 1, "commission_percentage": 1},
+    ) or {}
+    commission_pct = float(retailer.get("commission_percentage", 0) or 0)
+
+    # Default range - earliest of dispatch/rejection to today
+    if not end_date:
+        end_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    if not start_date:
+        earliest_disp = await db.retailer_dispatches.find_one(
+            {"retailer_id": retailer_id},
+            {"_id": 0, "dispatch_date": 1},
+            sort=[("dispatch_date", 1)],
+        )
+        earliest_rej = await db.retailer_rejections.find_one(
+            {"retailer_id": retailer_id},
+            {"_id": 0, "rejection_date": 1},
+            sort=[("rejection_date", 1)],
+        )
+        candidates = []
+        if earliest_disp and earliest_disp.get("dispatch_date"):
+            candidates.append(str(earliest_disp["dispatch_date"])[:10])
+        if earliest_rej and earliest_rej.get("rejection_date"):
+            candidates.append(str(earliest_rej["rejection_date"])[:10])
+        start_date = min(candidates) if candidates else (
+            datetime.now(timezone.utc) - timedelta(days=30)
+        ).strftime('%Y-%m-%d')
+
+    # Load dispatches in range
+    end_upper = end_date + "T23:59:59"
+    dispatches = await db.retailer_dispatches.find(
+        {
+            "retailer_id": retailer_id,
+            "dispatch_date": {"$gte": start_date, "$lte": end_upper},
+        },
+        {"_id": 0},
+    ).to_list(5000)
+
+    # Load rejections in range (rejection_date based - same as Home page)
+    rejections = await db.retailer_rejections.find(
+        {
+            "retailer_id": retailer_id,
+            "rejection_date": {"$gte": start_date, "$lte": end_upper},
+        },
+        {"_id": 0},
+    ).to_list(10000)
+
+    # Map dispatch_id -> invoice_number (for invoice column)
+    dispatch_ids = [d.get("id") for d in dispatches if d.get("id")]
+    dispatch_to_invoice = {}
+    if dispatch_ids:
+        inv_cursor = db.retailer_invoices.find(
+            {"dispatch_ids": {"$in": dispatch_ids}},
+            {"_id": 0, "id": 1, "invoice_number": 1, "dispatch_ids": 1},
+        )
+        async for inv in inv_cursor:
+            inv_num = inv.get("invoice_number", "")
+            inv_id = inv.get("id", "")
+            for did in inv.get("dispatch_ids", []) or []:
+                dispatch_to_invoice[did] = {"invoice_number": inv_num, "invoice_id": inv_id}
+
+    # Variant name lookup
+    packaging_docs = await db.qc_packaging.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+    packaging_map = {p["id"]: p.get("name", "") for p in packaging_docs}
+
+    def _resolve_variant_name(vid_or_name: str) -> str:
+        if not vid_or_name:
+            return ""
+        # UUID looking? try map
+        if len(str(vid_or_name)) > 30 and "-" in str(vid_or_name):
+            return packaging_map.get(vid_or_name, "")
+        return packaging_map.get(vid_or_name, vid_or_name)
+
+    # Aggregate per date
+    by_date = {}   # date -> aggregated dict
+    for d in dispatches:
+        date_key = str(d.get("dispatch_date", ""))[:10]
+        if not date_key:
+            continue
+        bucket = by_date.setdefault(date_key, {
+            "date": date_key,
+            "invoices": {},          # invoice_id -> invoice_number
+            "gross_value": 0.0,
+            "rejection_value": 0.0,
+            "items": {},             # (product_id, variant_key) -> item aggregate
+        })
+        did = d.get("id")
+        inv_info = dispatch_to_invoice.get(did)
+        if inv_info:
+            bucket["invoices"][inv_info["invoice_id"]] = inv_info["invoice_number"]
+
+        # Prefer stored total_mrp_value (same as Home page); fall back to item sum
+        stored_mrp = float(d.get("total_mrp_value") or 0)
+        item_supply_sum = 0.0
+        for it in d.get("items", []) or []:
+            supplied_qty = float(it.get("supplied_qty", 0) or 0)
+            mrp = float(it.get("mrp", 0) or 0)
+            supply_value = supplied_qty * mrp
+            item_supply_sum += supply_value
+            pid = it.get("product_id") or it.get("product_name")
+            variant_id = it.get("variant_id") or ""
+            variant_name = _resolve_variant_name(variant_id) or it.get("variant_name", "")
+            key = (pid, variant_id or variant_name or "")
+            agg = bucket["items"].setdefault(key, {
+                "product_name": it.get("product_name", ""),
+                "variant_name": variant_name,
+                "product_id": pid,
+                "variant_id": variant_id,
+                "supplied_qty": 0.0,
+                "supply_value": 0.0,
+                "rejected_qty": 0.0,
+                "rejection_value": 0.0,
+                "mrp": mrp,
+            })
+            agg["supplied_qty"] += supplied_qty
+            agg["supply_value"] += supply_value
+            if mrp and not agg["mrp"]:
+                agg["mrp"] = mrp
+        # For gross, prefer stored total (matches Home page); fallback to item sum
+        bucket["gross_value"] += stored_mrp if stored_mrp else item_supply_sum
+
+    # Fold rejections in (by rejection_date - same axis as Home page)
+    for r in rejections:
+        date_key = str(r.get("rejection_date", ""))[:10]
+        if not date_key:
+            continue
+        bucket = by_date.setdefault(date_key, {
+            "date": date_key,
+            "invoices": {},
+            "gross_value": 0.0,
+            "rejection_value": 0.0,
+            "items": {},
+        })
+        rej_val = float(r.get("rejection_value", 0) or 0)
+        rej_qty = float(r.get("quantity", 0) or 0)
+        bucket["rejection_value"] += rej_val
+
+        # Also attribute rejection to a matching item bucket where possible
+        pid = r.get("product_id") or r.get("product_name")
+        variant_id = r.get("variant_id") or ""
+        variant_name = _resolve_variant_name(variant_id) or r.get("variant_name", "")
+        mrp = float(r.get("mrp", 0) or 0)
+        key = (pid, variant_id or variant_name or "")
+        agg = bucket["items"].setdefault(key, {
+            "product_name": r.get("product_name", ""),
+            "variant_name": variant_name,
+            "product_id": pid,
+            "variant_id": variant_id,
+            "supplied_qty": 0.0,
+            "supply_value": 0.0,
+            "rejected_qty": 0.0,
+            "rejection_value": 0.0,
+            "mrp": mrp,
+        })
+        agg["rejected_qty"] += rej_qty
+        agg["rejection_value"] += rej_val
+        if mrp and not agg["mrp"]:
+            agg["mrp"] = mrp
+        # Note: intentionally NOT adding rejection-adjusted invoices here.
+        # The Invoice column lists ONLY invoices whose dispatches actually
+        # happened on this date, which stays readable (usually 1 or 2).
+
+    # Build final rows sorted by date desc
+    rows = []
+    for idx, date_key in enumerate(sorted(by_date.keys(), reverse=True), 1):
+        b = by_date[date_key]
+        gross = round(b["gross_value"], 2)
+        rejection = round(b["rejection_value"], 2)
+        net_mrp = round(gross - rejection, 2)
+        commission = round(net_mrp * commission_pct / 100.0, 2)
+        # Merge invoice numbers (sorted for stable display)
+        inv_numbers = sorted([n for n in b["invoices"].values() if n])
+        # Pick a stable invoice_id key for React (first alphabetical)
+        first_inv_id = next(iter(sorted(b["invoices"].keys())), "") or f"day-{date_key}"
+        # Serialize items
+        items_out = []
+        for it in b["items"].values():
+            supplied_qty = round(it["supplied_qty"], 3)
+            rejected_qty = round(it["rejected_qty"], 3)
+            billable_qty = round(supplied_qty - rejected_qty, 3)
+            items_out.append({
+                "product_name": it["product_name"],
+                "variant_name": it["variant_name"],
+                "supplied_qty": supplied_qty,
+                "rate": round(it["mrp"], 2),
+                "supply_value": round(it["supply_value"], 2),
+                "rejected_qty": rejected_qty,
+                "rejection_value": round(it["rejection_value"], 2),
+                "billable_qty": billable_qty,
+                "billable_value": round(billable_qty * (it["mrp"] or 0), 2),
+            })
+        items_out.sort(key=lambda x: x["product_name"])
+        item_totals = {
+            "supplied_qty": round(sum(i["supplied_qty"] for i in items_out), 3),
+            "rejected_qty": round(sum(i["rejected_qty"] for i in items_out), 3),
+            "billable_qty": round(sum(i["billable_qty"] for i in items_out), 3),
+            "supply_value": round(sum(i["supply_value"] for i in items_out), 2),
+            "rejection_value": round(sum(i["rejection_value"] for i in items_out), 2),
+            "billable_value": round(sum(i["billable_value"] for i in items_out), 2),
+        }
+        rows.append({
+            "sno": idx,
+            "date": date_key,
+            "invoice_number": ", ".join(inv_numbers) if inv_numbers else "-",
+            "invoice_id": first_inv_id,
+            "gross_value": gross,
+            "rejections": rejection,
+            "total_mrp": net_mrp,
+            "commission": commission,
+            "commission_pct": commission_pct,
+            "items": items_out,
+            "item_totals": item_totals,
+        })
+
+    totals = {
+        "gross_value": round(sum(r["gross_value"] for r in rows), 2),
+        "rejections": round(sum(r["rejections"] for r in rows), 2),
+        "total_mrp": round(sum(r["total_mrp"] for r in rows), 2),
+        "commission": round(sum(r["commission"] for r in rows), 2),
+    }
+
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "retailer_id": retailer_id,
+        "commission_pct": commission_pct,
+        "rows": rows,
+        "totals": totals,
+        "row_count": len(rows),
+    }
+
+
 
 @router.get("/retailer-invoices/{invoice_id}")
 async def get_retailer_invoice(invoice_id: str, current_user: dict = Depends(get_current_user)):

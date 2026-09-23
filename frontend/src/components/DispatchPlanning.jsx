@@ -153,15 +153,37 @@ export default function DispatchPlanning({ dailyReqDate }) {
   const [collapsedCategories, setCollapsedCategories] = useState({});
   const [dirty, setDirty] = useState(false);
   const [search, setSearch] = useState('');
+  // Fresh retailer_id -> category map. Overrides any stale retailer_category
+  // embedded in the loaded plan payload, so profile updates apply live.
+  const [categoryMap, setCategoryMap] = useState({});
+
+  const refreshCategoryMap = useCallback(async () => {
+    try {
+      const res = await api.get('/api/dispatch-plans/retailer-categories');
+      setCategoryMap(res.data || {});
+    } catch (e) {
+      // Silent - fall back to embedded retailer_category on the row
+    }
+  }, []);
+
+  // Resolve a retailer's live category (prefers fresh map over embedded field).
+  const catOf = useCallback(
+    (row) => ((categoryMap[row?.retailer_id] || row?.retailer_category || '')).toLowerCase(),
+    [categoryMap],
+  );
 
   const load = useCallback(async () => {
     if (!dailyReqDate) return;
     setLoading(true);
     try {
-      const res = await api.get(`/api/dispatch-plans?date=${dailyReqDate}`);
+      // Always refresh the retailer category map alongside the plan.
+      const [planRes] = await Promise.all([
+        api.get(`/api/dispatch-plans?date=${dailyReqDate}`),
+        refreshCategoryMap(),
+      ]);
       // Normalize each product so product-level Planned Qty and Surplus/Deficit
       // are derived from retailer allocations (product cell is read-only).
-      const normalized = (res.data?.products || []).map(p => recomputeProduct(p));
+      const normalized = (planRes.data?.products || []).map(p => recomputeProduct(p));
       setProducts(normalized);
       setDirty(false);
       // Collapsed by default per user request
@@ -171,9 +193,22 @@ export default function DispatchPlanning({ dailyReqDate }) {
     } finally {
       setLoading(false);
     }
-  }, [dailyReqDate]);
+  }, [dailyReqDate, refreshCategoryMap]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Keep the retailer category map fresh: on window focus and every 30s.
+  // This makes a Gold -> Bronze profile change reflect within seconds even
+  // when the plan itself is not reloaded (so in-progress edits stay).
+  useEffect(() => {
+    const onFocus = () => refreshCategoryMap();
+    window.addEventListener('focus', onFocus);
+    const intervalId = setInterval(refreshCategoryMap, 30000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      clearInterval(intervalId);
+    };
+  }, [refreshCategoryMap]);
 
   // -------- Editing helpers --------
 
@@ -242,7 +277,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
     if (field === 'planned_qty') {
       const product = products.find(p => p.product_id === pid);
       const row = product?.retailers?.find(r => r.line_id === lineId);
-      if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
+      if (product && row && catOf(row) === 'gold') {
         const indentQty = (product.retailers || [])
           .filter(r => r.retailer_id === row.retailer_id)
           .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
@@ -323,6 +358,9 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   const save = async () => {
     setSaving(true);
+    // Refresh category map right before save so a mid-session profile change
+    // (Gold -> Bronze etc.) is respected without reloading the plan.
+    await refreshCategoryMap();
     try {
       const payload = {
         date: dailyReqDate,
@@ -395,7 +433,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
       (p.retailers || []).forEach(r => {
         const slot = byRid[r.retailer_id] || (byRid[r.retailer_id] = {
           name: r.retailer_name,
-          category: (r.retailer_category || '').toLowerCase(),
+          category: catOf(r),
           planned: 0,
           indent: 0,
         });
@@ -409,7 +447,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
       });
     });
     return out;
-  }, [products]);
+  }, [products, catOf]);
 
   if (!dailyReqDate) {
     return (
@@ -630,7 +668,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                               {r.is_primary ? (
                                                 <span className="inline-flex items-center gap-1.5">
                                                   {r.retailer_name}
-                                                  {(r.retailer_category || '').toLowerCase() === 'gold' && (
+                                                  {catOf(r) === 'gold' && (
                                                     <span
                                                       className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-yellow-100 text-yellow-800 border border-yellow-300"
                                                       title="Gold retailer - planned qty cannot be reduced below indent"

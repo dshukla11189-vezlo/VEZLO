@@ -435,3 +435,15 @@ async def get_plan_for_retailer(date: str, retailer_id: str, current_user: dict 
                 "mrp": float(r.get("mrp") or 0),
             })
     return {"date": date, "retailer_id": retailer_id, "lines": lines, "line_count": len(lines)}
+
+
+@router.get("/dispatch-plans/retailer-categories")
+async def get_retailer_categories(current_user: dict = Depends(get_current_user)):
+    """Fresh map of retailer_id -> category (Gold, Silver, Bronze, Platinum).
+    Dispatch Planning uses this to enforce Gold-tier floor with live data, so
+    profile changes are reflected without re-loading the plan (which would
+    discard the staff's in-progress edits)."""
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+    meta = await _build_retailer_meta_map()
+    return {rid: (m.get("category") or "") for rid, m in meta.items()}

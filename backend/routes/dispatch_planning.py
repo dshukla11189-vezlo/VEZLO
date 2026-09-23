@@ -345,43 +345,9 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
 @router.post("/dispatch-plans/save")
 async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict = Depends(get_current_user)):
     """Upsert dispatch plan for each product on the given date.
-    MRP is optional per line - staff can save partial plans and fill MRP later.
-    Gold-tier retailers cannot have their planned qty reduced below their indent
-    qty (business rule enforced server-side too)."""
+    MRP is optional per line - staff can save partial plans and fill MRP later."""
     if current_user.get("role") not in ("admin", "staff"):
         raise HTTPException(status_code=403, detail="Admin/staff only")
-
-    # Gold-tier guardrail: sum(planned_qty) per (product, retailer) must be
-    # >= indent_qty. Reject the save with the offending rows.
-    retailer_meta_map = await _build_retailer_meta_map()
-    violations = []
-    for p in input.products:
-        by_retailer = {}
-        for r in (p.retailers or []):
-            slot = by_retailer.setdefault(r.retailer_id, {"planned": 0.0, "indent": 0.0, "name": r.retailer_name})
-            slot["planned"] += float(r.planned_qty or 0)
-            # Primary sub-line carries indent_qty; secondary "add another variant"
-            # lines have indent_qty = 0. Max() picks the primary value cleanly.
-            slot["indent"] = max(slot["indent"], float(r.indent_qty or 0))
-        for rid, agg in by_retailer.items():
-            meta = retailer_meta_map.get(rid, {})
-            if (meta.get("category") or "").lower() == "gold":
-                if agg["planned"] + 1e-6 < agg["indent"]:
-                    violations.append({
-                        "product_name": p.product_name,
-                        "retailer_name": agg["name"] or meta.get("name", ""),
-                        "indent_qty": agg["indent"],
-                        "planned_qty": round(agg["planned"], 3),
-                    })
-    if violations:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "message": "Gold-tier retailers must be planned at least at their indent qty",
-                "violations": violations[:20],
-                "violation_count": len(violations),
-            },
-        )
 
     now = datetime.now(timezone.utc).isoformat()
     saved = 0

@@ -7395,9 +7395,11 @@ export default function RetailerOrders() {
       }));
     }
     
-    // Sort items by category, product_type (for vegetables), and product name to match the print order
+    // Sort items by category, product_type (for vegetables), and product name to match the print order.
+    // Category priority: Vegetables (Hard -> Semi Hard -> Leafy) -> Fruits -> Exotic -> Sprouts -> Others.
+    // NOTE: DB stores product_type as "Semi Hard" (with space) - do not use "Semi-hard".
     const categoryOrder = ['Vegetables', 'Fruits', 'Exotic', 'Sprouts', 'Others'];
-    const vegetableTypeOrder = ['Hard', 'Semi-hard', 'Leafy', 'Others'];
+    const vegetableTypeOrder = ['Hard', 'Semi Hard', 'Leafy', 'Others'];
     
     const sortedItemsToDispatch = [...itemsToDispatch].sort((a, b) => {
       // Get product info for each item
@@ -8343,7 +8345,7 @@ export default function RetailerOrders() {
     // Group items by category and type
     const groupedItems = {};
     const categoryOrder = ['Vegetables', 'Fruits', 'Exotic', 'Sprouts', 'Others'];
-    const vegetableTypeOrder = ['Hard', 'Semi-hard', 'Leafy', 'Others'];
+    const vegetableTypeOrder = ['Hard', 'Semi Hard', 'Leafy', 'Others'];
     
     (indent.items || []).forEach(item => {
       const product = productMap.get(item.product_id) || productMap.get(item.product_name);
@@ -8417,7 +8419,7 @@ export default function RetailerOrders() {
         },
         type: {
           'Hard': 'Hard Vegetables',
-          'Semi-hard': 'Semi-hard Vegetables',
+          'Semi Hard': 'Semi-hard Vegetables',
           'Leafy': 'Leafy Vegetables',
           'Others': 'Other Vegetables'
         }
@@ -8443,7 +8445,7 @@ export default function RetailerOrders() {
         },
         type: {
           'Hard': 'कड़ी सब्जियां',
-          'Semi-hard': 'अर्ध-कड़ी सब्जियां',
+          'Semi Hard': 'अर्ध-कड़ी सब्जियां',
           'Leafy': 'पत्तेदार सब्जियां',
           'Others': 'अन्य सब्जियां'
         }
@@ -8469,7 +8471,7 @@ export default function RetailerOrders() {
         },
         type: {
           'Hard': 'कडक भाज्या',
-          'Semi-hard': 'मध्यम कडक भाज्या',
+          'Semi Hard': 'मध्यम कडक भाज्या',
           'Leafy': 'पालेभाज्या',
           'Others': 'इतर भाज्या'
         }
@@ -13307,7 +13309,7 @@ export default function RetailerOrders() {
                                 
                                 // Group items by category and type
                                 const categoryOrder = ['Vegetables', 'Fruits', 'Exotic', 'Sprouts', 'Others'];
-                                const vegetableTypeOrder = ['Hard', 'Semi-hard', 'Leafy', 'Others'];
+                                const vegetableTypeOrder = ['Hard', 'Semi Hard', 'Leafy', 'Others'];
                                 const groupedItems = {};
                                 
                                 (indent.items || []).forEach(item => {
@@ -13380,7 +13382,7 @@ export default function RetailerOrders() {
                                 
                                 const typeColors = {
                                   'Hard': 'bg-green-600 text-white',
-                                  'Semi-hard': 'bg-green-200 text-green-900',
+                                  'Semi Hard': 'bg-green-200 text-green-900',
                                   'Leafy': 'bg-green-500 text-white',
                                   'Others': 'bg-green-400 text-white'
                                 };
@@ -13922,7 +13924,7 @@ export default function RetailerOrders() {
                                 {(() => {
                                   // Group dispatch items by category and type
                                   const categoryOrder = ['Vegetables', 'Fruits', 'Exotic', 'Sprouts', 'Others'];
-                                  const vegetableTypeOrder = ['Hard', 'Semi-hard', 'Leafy', 'Others'];
+                                  const vegetableTypeOrder = ['Hard', 'Semi Hard', 'Leafy', 'Others'];
                                   const groupedItems = {};
                                   
                                   (dispatch.items || []).forEach(item => {
@@ -13967,7 +13969,7 @@ export default function RetailerOrders() {
                                   
                                   const typeColors = {
                                     'Hard': 'bg-green-600 text-white',
-                                    'Semi-hard': 'bg-green-200 text-green-900',
+                                    'Semi Hard': 'bg-green-200 text-green-900',
                                     'Leafy': 'bg-green-500 text-white',
                                     'Others': 'bg-green-400 text-white'
                                   };

@@ -236,6 +236,29 @@ export default function DispatchPlanning({ dailyReqDate }) {
   };
 
   const updateRetailerField = (pid, lineId, field, val) => {
+    // Gold-tier guard: block reducing planned_qty below the retailer's indent.
+    // (Applied across all sub-lines of that retailer under this product.)
+    if (field === 'planned_qty') {
+      const product = products.find(p => p.product_id === pid);
+      const row = product?.retailers?.find(r => r.line_id === lineId);
+      if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
+        const indentQty = (product.retailers || [])
+          .filter(r => r.retailer_id === row.retailer_id)
+          .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
+        const sumOthers = (product.retailers || [])
+          .filter(r => r.retailer_id === row.retailer_id && r.line_id !== lineId)
+          .reduce((s, r) => s + parseNum(r.planned_qty), 0);
+        const newTotal = sumOthers + parseNum(val);
+        if (newTotal + 1e-6 < indentQty) {
+          toast.error(
+            `${row.retailer_name} is a Gold retailer - planned qty cannot go below indent (${indentQty}).`,
+            { duration: 4000 },
+          );
+          return; // block the update
+        }
+      }
+    }
+
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).map(r => {
@@ -264,11 +287,13 @@ export default function DispatchPlanning({ dailyReqDate }) {
       const rLines = rows.filter(r => r.retailer_id === retailerId);
       if (!rLines.length) return p;
       const retailerName = rLines[0].retailer_name;
+      const retailerCategory = rLines[0].retailer_category || '';
       const nextIdx = rLines.length;
       const newLine = {
         line_id: `${retailerId}-${nextIdx}-${Date.now()}`,
         retailer_id: retailerId,
         retailer_name: retailerName,
+        retailer_category: retailerCategory,
         indent_qty: 0,        // only the first (primary) line carries the indent qty
         is_primary: false,
         planned_qty: '',
@@ -285,6 +310,24 @@ export default function DispatchPlanning({ dailyReqDate }) {
   };
 
   const removeRetailerLine = (pid, lineId) => {
+    // Gold-tier guard on line removal too
+    const product = products.find(p => p.product_id === pid);
+    const row = product?.retailers?.find(r => r.line_id === lineId);
+    if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
+      const indentQty = (product.retailers || [])
+        .filter(r => r.retailer_id === row.retailer_id)
+        .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
+      const sumAfter = (product.retailers || [])
+        .filter(r => r.retailer_id === row.retailer_id && r.line_id !== lineId)
+        .reduce((s, r) => s + parseNum(r.planned_qty), 0);
+      if (sumAfter + 1e-6 < indentQty) {
+        toast.error(
+          `${row.retailer_name} is a Gold retailer - removing this line would drop planned qty below indent (${indentQty}).`,
+          { duration: 4000 },
+        );
+        return;
+      }
+    }
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).filter(r => r.line_id !== lineId);
@@ -554,7 +597,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                           <tr key={r.line_id} className="border-t border-blue-100">
                                             <td className="p-2 text-gray-400 pl-6">{r.is_primary ? ridx + 1 : ''}</td>
                                             <td className="p-2 pl-2">
-                                              {r.is_primary ? r.retailer_name : (
+                                              {r.is_primary ? (
+                                                <span className="inline-flex items-center gap-1.5">
+                                                  {r.retailer_name}
+                                                  {(r.retailer_category || '').toLowerCase() === 'gold' && (
+                                                    <span
+                                                      className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-yellow-100 text-yellow-800 border border-yellow-300"
+                                                      title="Gold retailer - planned qty cannot be reduced below indent"
+                                                      data-testid={`gold-chip-${r.retailer_id}`}
+                                                    >
+                                                      GOLD
+                                                    </span>
+                                                  )}
+                                                </span>
+                                              ) : (
                                                 <span className="italic text-gray-500">↳ same retailer</span>
                                               )}
                                             </td>

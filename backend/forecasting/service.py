@@ -77,6 +77,74 @@ async def run_daily_forecast_pipeline(today: Optional[date] = None) -> dict:
     return await asyncio.to_thread(_run_daily_forecast_sync, today)
 
 
+# Placeholder pseudo-variants used when a dispatch is recorded in unit-count
+# (Pieces / Packets) instead of the real weight variant. These are NOT real
+# SKUs - they are aliases for the product itself, so we must merge them with
+# their real weight-variant sibling when both appear on the same auto-indent.
+_PSEUDO_UNIT_VARIANT_IDS = {"unit_piece", "unit_packet"}
+
+
+def _dedupe_pseudo_variant_items(items: list, variants_map: dict) -> list:
+    """Merge duplicate indent lines for the SAME product when at least one line
+    has a pseudo unit variant (unit_piece / unit_packet).
+
+    Real weight-variant duplicates (e.g. "500+ gm" + "1000+ gm" of Tomato)
+    stay as separate lines - only pseudo-variant siblings get collapsed.
+
+    When merging:
+      * quantity = sum of the group
+      * variant = first non-pseudo variant in the group (real weight variant),
+                  falling back to variants_map[product_id] if all pseudo,
+                  falling back to the first item's variant otherwise
+      * flags (is_seasonal_pick / is_historical_fallback) are OR'd across group
+    """
+    if not items:
+        return items
+
+    # Group items in order of first appearance
+    from collections import OrderedDict
+    grouped = OrderedDict()
+    for it in items:
+        pid = it.get("product_id") or ""
+        grouped.setdefault(pid, []).append(it)
+
+    out = []
+    for pid, group in grouped.items():
+        if len(group) <= 1:
+            out.extend(group)
+            continue
+
+        has_pseudo = any((it.get("variant_id") or "") in _PSEUDO_UNIT_VARIANT_IDS for it in group)
+        if not has_pseudo:
+            # Legitimate multi-variant case (e.g., 500+gm + 1000+gm) -> keep separate
+            out.extend(group)
+            continue
+
+        # Merge: sum qty, pick canonical variant
+        real_variants = [it for it in group if (it.get("variant_id") or "") not in _PSEUDO_UNIT_VARIANT_IDS]
+        if real_variants:
+            canonical = real_variants[0]
+        else:
+            # All pseudo - fall back to the current variant from variants_map, else first pseudo
+            cur = (variants_map or {}).get(pid) or {}
+            if cur.get("variant_id") and cur["variant_id"] not in _PSEUDO_UNIT_VARIANT_IDS:
+                canonical = {**group[0], "variant_id": cur["variant_id"], "variant_name": cur.get("variant_name", "")}
+            else:
+                canonical = group[0]
+
+        merged = {
+            **canonical,
+            "quantity": sum(int(it.get("quantity") or 0) for it in group),
+            "is_seasonal_pick": any(bool(it.get("is_seasonal_pick")) for it in group),
+        }
+        if any(it.get("is_historical_fallback") for it in group):
+            merged["is_historical_fallback"] = True
+        out.append(merged)
+
+    return out
+
+
+
 # =============================================================================
 # On-demand forecast for a single retailer (fallback path)
 # =============================================================================
@@ -352,6 +420,11 @@ async def _compute_order_suggestions(
 
     items.sort(key=lambda x: x["product_name"])
 
+    # Collapse pseudo unit-variant duplicates (unit_piece / unit_packet) into
+    # their real weight-variant sibling. Real weight-variant multiples stay
+    # separate lines per business rule.
+    items = _dedupe_pseudo_variant_items(items, variants_map)
+
     dormant_list    = [p for p in filtered_products if p["reason"] == "dormant"]
     infrequent_list = [p for p in filtered_products if p["reason"] == "infrequent"]
     below_min_list  = [p for p in filtered_products if p["reason"] == "below_min_qty"]
@@ -470,6 +543,9 @@ async def _generate_auto_indent_v2(
                 "is_historical_fallback": True,
             })
         out.sort(key=lambda x: x["product_name"])
+        # Collapse pseudo unit-variant duplicates here too (historical fallback path)
+        _fb_variants_map = await _get_current_variants_map(db, retailer_id)
+        out = _dedupe_pseudo_variant_items(out, _fb_variants_map)
         return out
 
     result = await _compute_order_suggestions(db, retailer, target_date, today, extra_buffer_pct)

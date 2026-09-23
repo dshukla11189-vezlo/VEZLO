@@ -159,7 +159,10 @@ export default function DispatchPlanning({ dailyReqDate }) {
     setLoading(true);
     try {
       const res = await api.get(`/api/dispatch-plans?date=${dailyReqDate}`);
-      setProducts(res.data?.products || []);
+      // Normalize each product so product-level Planned Qty and Surplus/Deficit
+      // are derived from retailer allocations (product cell is read-only).
+      const normalized = (res.data?.products || []).map(p => recomputeProduct(p));
+      setProducts(normalized);
       setDirty(false);
       // Collapsed by default per user request
       setExpanded({});
@@ -193,16 +196,15 @@ export default function DispatchPlanning({ dailyReqDate }) {
       .sort((a, b) => b[1] - a[1])
       .map(([v, c]) => `${v} x ${Number.isInteger(c) ? c : (+c.toFixed(2))}`)
       .join(', ');
+    // Product-level Planned Qty is derived: always the sum of retailer allocations.
+    // (Product cell is read-only in the UI; this keeps state and display in sync.)
+    const derivedPlannedTotal = +allocSum.toFixed(3);
     return {
       ...p,
       variant_mix: mix,
-      surplus_deficit: +(parseNum(p.planned_total_qty) - allocSum).toFixed(3),
+      planned_total_qty: derivedPlannedTotal,
+      surplus_deficit: +(allocSum - parseNum(p.indent_total_qty)).toFixed(3),
     };
-  };
-
-  const updatePlannedTotal = (pid, val) => {
-    setProducts(prev => prev.map(p => (p.product_id === pid ? recomputeProduct({ ...p, planned_total_qty: val }) : p)));
-    setDirty(true);
   };
 
   // Cascade Default Variant / Default MRP down to every retailer sub-line for
@@ -485,12 +487,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
                               <td className="p-2 text-xs text-gray-600">{p.variant_mix || '-'}</td>
                               <td className="p-2 text-center font-semibold">{p.indent_total_qty}</td>
                               <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
-                                <BlankableNumberInput
-                                  value={p.planned_total_qty}
-                                  onChange={(v) => updatePlannedTotal(p.product_id, v)}
-                                  className="w-20 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                                  testId={`planned-total-${p.product_id}`}
-                                />
+                                {/* Product-level Planned Qty is derived from the sum of
+                                    retailer allocations below - shown as a static number so
+                                    staff always edit at the retailer row. */}
+                                <span
+                                  className="inline-block w-20 h-8 px-1 leading-8 text-center border rounded bg-gray-50 text-sm text-gray-700"
+                                  data-testid={`planned-total-${p.product_id}`}
+                                  title="Sum of retailer Planned Qty (auto-updated)"
+                                >
+                                  {Number.isFinite(Number(p.planned_total_qty))
+                                    ? (Number.isInteger(Number(p.planned_total_qty))
+                                        ? Number(p.planned_total_qty)
+                                        : Number(p.planned_total_qty).toFixed(2))
+                                    : 0}
+                                </span>
                               </td>
                               <td className="p-2" onClick={e => e.stopPropagation()}>
                                 <VariantCombobox

@@ -236,29 +236,10 @@ export default function DispatchPlanning({ dailyReqDate }) {
   };
 
   const updateRetailerField = (pid, lineId, field, val) => {
-    // Gold-tier guard: block reducing planned_qty below the retailer's indent.
-    // (Applied across all sub-lines of that retailer under this product.)
-    if (field === 'planned_qty') {
-      const product = products.find(p => p.product_id === pid);
-      const row = product?.retailers?.find(r => r.line_id === lineId);
-      if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
-        const indentQty = (product.retailers || [])
-          .filter(r => r.retailer_id === row.retailer_id)
-          .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
-        const sumOthers = (product.retailers || [])
-          .filter(r => r.retailer_id === row.retailer_id && r.line_id !== lineId)
-          .reduce((s, r) => s + parseNum(r.planned_qty), 0);
-        const newTotal = sumOthers + parseNum(val);
-        if (newTotal + 1e-6 < indentQty) {
-          toast.error(
-            `${row.retailer_name} is a Gold retailer - planned qty cannot go below indent (${indentQty}).`,
-            { duration: 4000 },
-          );
-          return; // block the update
-        }
-      }
-    }
-
+    // Note: Gold-tier floor is enforced at SAVE time (backend + save handler),
+    // not per keystroke - staff can freely type any value, but the save is
+    // blocked with a clear error toast if any Gold retailer's total planned
+    // qty is below their indent qty.
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).map(r => {
@@ -310,24 +291,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
   };
 
   const removeRetailerLine = (pid, lineId) => {
-    // Gold-tier guard on line removal too
-    const product = products.find(p => p.product_id === pid);
-    const row = product?.retailers?.find(r => r.line_id === lineId);
-    if (product && row && (row.retailer_category || '').toLowerCase() === 'gold') {
-      const indentQty = (product.retailers || [])
-        .filter(r => r.retailer_id === row.retailer_id)
-        .reduce((mx, r) => Math.max(mx, parseNum(r.indent_qty)), 0);
-      const sumAfter = (product.retailers || [])
-        .filter(r => r.retailer_id === row.retailer_id && r.line_id !== lineId)
-        .reduce((s, r) => s + parseNum(r.planned_qty), 0);
-      if (sumAfter + 1e-6 < indentQty) {
-        toast.error(
-          `${row.retailer_name} is a Gold retailer - removing this line would drop planned qty below indent (${indentQty}).`,
-          { duration: 4000 },
-        );
-        return;
-      }
-    }
+    // Gold-tier floor is enforced only at save time (see backend).
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).filter(r => r.line_id !== lineId);
@@ -367,8 +331,19 @@ export default function DispatchPlanning({ dailyReqDate }) {
       setDirty(false);
     } catch (e) {
       const detail = e.response?.data?.detail;
-      const msg = typeof detail === 'object' ? detail.message : (detail || 'Failed to save dispatch plan');
-      toast.error(msg);
+      // Gold-tier save block from backend has a violations array - surface the
+      // offending product/retailer so staff can fix quickly.
+      if (detail && typeof detail === 'object' && Array.isArray(detail.violations) && detail.violations.length > 0) {
+        const first = detail.violations[0];
+        const more = detail.violations.length > 1 ? ` (+${detail.violations.length - 1} more)` : '';
+        toast.error(
+          `Gold retailer floor breached: ${first.retailer_name} on ${first.product_name} planned ${first.planned_qty} < indent ${first.indent_qty}${more}`,
+          { duration: 7000 },
+        );
+      } else {
+        const msg = typeof detail === 'object' ? detail.message : (detail || 'Failed to save dispatch plan');
+        toast.error(msg);
+      }
     } finally {
       setSaving(false);
     }

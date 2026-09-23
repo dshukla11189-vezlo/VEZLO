@@ -362,6 +362,29 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         unit = agg.get("unit") or "Kg"
         variant_options = pkgs_by_unit.get(unit, [])
 
+        # Detect indent drift: compare saved snapshot with the fresh retailer
+        # indent qtys. If any retailer's indent has changed since the plan was
+        # last saved, flag the product so the frontend can auto re-allocate.
+        indent_changed = False
+        saved_snapshot = saved.get("indent_snapshot") if isinstance(saved.get("indent_snapshot"), dict) else None
+        if saved_snapshot is not None and saved_variants:
+            # Only compare after there was a saved plan (variants were entered).
+            # Build fresh {retailer_id: indent_qty} from the current retailer rows.
+            fresh_indent = {}
+            for r in retailer_rows:
+                rid = r.get("retailer_id")
+                if not rid:
+                    continue
+                fresh_indent[rid] = max(fresh_indent.get(rid, 0), float(r.get("indent_qty") or 0))
+            # Any new retailer with indent > 0? Any old retailer whose indent shifted?
+            all_rids = set(saved_snapshot.keys()) | set(fresh_indent.keys())
+            for rid in all_rids:
+                old_v = float(saved_snapshot.get(rid, 0) or 0)
+                new_v = float(fresh_indent.get(rid, 0) or 0)
+                if abs(old_v - new_v) > 0.001:
+                    indent_changed = True
+                    break
+
         products.append({
             "product_id": pid,
             "product_name": agg["product_name"],
@@ -377,6 +400,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "recent_variants": recent_by_p.get(pid, []),  # yesterday's picks first
             "surplus_deficit": round(float(planned_total_qty) - sum(r["planned_qty"] for r in retailer_rows), 3),
             "retailers": retailer_rows,
+            "indent_changed": indent_changed,             # NEW: triggers auto re-allocate on the frontend
         })
 
     # Sort by category order then product name
@@ -404,6 +428,15 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
         variants = [v.model_dump() for v in (p.variants or [])]
         # Compute product-level planned total from the variants array (source of truth).
         planned_total = round(sum(float(v.get("planned_qty") or 0) for v in variants), 3) if variants else float(p.planned_total_qty or 0)
+        # Snapshot the retailer indent qtys used at save time. Later loads
+        # compare against fresh indent qtys to auto-reallocate when they drift.
+        indent_snapshot = {}
+        for r in retailers:
+            if not r.get("retailer_id"):
+                continue
+            iq = float(r.get("indent_qty") or 0)
+            if iq > 0 or r["retailer_id"] not in indent_snapshot:
+                indent_snapshot[r["retailer_id"]] = max(indent_snapshot.get(r["retailer_id"], 0), iq)
         doc = {
             "plan_date": input.date,
             "product_id": p.product_id,
@@ -415,6 +448,7 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
             "default_mrp": float(p.default_mrp or 0),
             "variants": variants,
             "retailers": retailers,
+            "indent_snapshot": indent_snapshot,
             "updated_at": now,
             "updated_by": current_user.get("user_id"),
         }

@@ -188,6 +188,33 @@ export default function DispatchPlanning({ dailyReqDate }) {
       setDirty(false);
       // Collapsed by default per user request
       setExpanded({});
+
+      // Auto re-allocate any product whose indent qtys have drifted since
+      // the plan was last saved (backend sets indent_changed = true).
+      const driftTargets = normalized.filter(p => p.indent_changed && (p.variants || []).some(v => parseNum(v.planned_qty) > 0));
+      if (driftTargets.length > 0) {
+        const toastId = toast.loading(`Indent changed for ${driftTargets.length} product${driftTargets.length > 1 ? 's' : ''} - re-allocating...`);
+        try {
+          const results = await Promise.all(
+            driftTargets.map(p => {
+              const payload = buildAllocPayload(p);
+              return api.post('/api/dispatch-plans/auto-allocate', payload)
+                .then(res => ({ pid: p.product_id, retailers: res.data?.retailers || [], ok: true }))
+                .catch(err => ({ pid: p.product_id, ok: false, err }));
+            }),
+          );
+          const okMap = Object.fromEntries(results.filter(r => r.ok).map(r => [r.pid, r.retailers]));
+          setProducts(prev => prev.map(p => (
+            okMap[p.product_id]
+              ? recomputeProduct({ ...p, retailers: okMap[p.product_id], indent_changed: false })
+              : p
+          )));
+          setDirty(true);
+          toast.success(`Re-allocated ${Object.keys(okMap).length} product${Object.keys(okMap).length !== 1 ? 's' : ''} after indent change`, { id: toastId });
+        } catch (e) {
+          toast.error('Auto re-allocation failed - click Auto-Allocate All to retry', { id: toastId });
+        }
+      }
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to load dispatch plan');
     } finally {
@@ -323,16 +350,11 @@ export default function DispatchPlanning({ dailyReqDate }) {
     setDirty(true);
   };
 
-  // Run backend auto-allocation for this product and replace its retailer rows.
-  const autoAllocateProduct = async (pid) => {
-    const p = products.find(x => x.product_id === pid);
-    if (!p) return;
+  // Build the auto-allocate request payload for a single product (also used
+  // by the bulk "Auto-Allocate All" flow and the auto-reallocate-on-drift path).
+  const buildAllocPayload = (p) => {
     const variants = (p.variants || []).filter(v => parseNum(v.planned_qty) > 0);
-    if (!variants.length) {
-      toast.error('Enter planned qty in at least one variant before allocating.');
-      return;
-    }
-    // Send deduped retailer list (primary lines only) so backend knows indent qtys
+    if (!variants.length) return null;
     const seen = new Set();
     const retailersDedup = [];
     (p.retailers || []).forEach(r => {
@@ -345,18 +367,30 @@ export default function DispatchPlanning({ dailyReqDate }) {
         planned_qty: 0,
       });
     });
+    return {
+      date: dailyReqDate,
+      product_id: p.product_id,
+      variants: variants.map(v => ({
+        variant: v.variant || '',
+        variant_id: v.variant_id || '',
+        mrp: parseNum(v.mrp),
+        planned_qty: parseNum(v.planned_qty),
+      })),
+      retailers: retailersDedup,
+    };
+  };
+
+  // Run backend auto-allocation for this product and replace its retailer rows.
+  const autoAllocateProduct = async (pid) => {
+    const p = products.find(x => x.product_id === pid);
+    if (!p) return;
+    const payload = buildAllocPayload(p);
+    if (!payload) {
+      toast.error('Enter planned qty in at least one variant before allocating.');
+      return;
+    }
     try {
-      const res = await api.post('/api/dispatch-plans/auto-allocate', {
-        date: dailyReqDate,
-        product_id: pid,
-        variants: variants.map(v => ({
-          variant: v.variant || '',
-          variant_id: v.variant_id || '',
-          mrp: parseNum(v.mrp),
-          planned_qty: parseNum(v.planned_qty),
-        })),
-        retailers: retailersDedup,
-      });
+      const res = await api.post('/api/dispatch-plans/auto-allocate', payload);
       setProducts(prev => prev.map(x => (
         x.product_id === pid
           ? recomputeProduct({ ...x, retailers: res.data?.retailers || [] })
@@ -368,6 +402,42 @@ export default function DispatchPlanning({ dailyReqDate }) {
       toast.success(`Allocated ${res.data?.total_allocated || 0} across ${res.data?.retailer_count || 0} retailers`);
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Auto-allocation failed');
+    }
+  };
+
+  // Bulk auto-allocate: runs the allocator for every product that has variant
+  // qtys entered. One click from the header. Silent for products without
+  // variant qtys yet.
+  const autoAllocateAll = async () => {
+    const targets = products
+      .map(p => ({ pid: p.product_id, payload: buildAllocPayload(p) }))
+      .filter(x => !!x.payload);
+    if (targets.length === 0) {
+      toast.error('Enter Planned Qty in at least one product variant first.');
+      return;
+    }
+    const toastId = toast.loading(`Allocating ${targets.length} product${targets.length > 1 ? 's' : ''}...`);
+    try {
+      const results = await Promise.all(
+        targets.map(t => api.post('/api/dispatch-plans/auto-allocate', t.payload)
+          .then(res => ({ pid: t.pid, retailers: res.data?.retailers || [], ok: true }))
+          .catch(err => ({ pid: t.pid, ok: false, err }))),
+      );
+      const okMap = Object.fromEntries(results.filter(r => r.ok).map(r => [r.pid, r.retailers]));
+      setProducts(prev => prev.map(p => (
+        okMap[p.product_id]
+          ? recomputeProduct({ ...p, retailers: okMap[p.product_id] })
+          : p
+      )));
+      setDirty(true);
+      const failed = results.filter(r => !r.ok).length;
+      if (failed > 0) {
+        toast.error(`${failed} product${failed > 1 ? 's' : ''} failed to allocate`, { id: toastId });
+      } else {
+        toast.success(`Auto-allocated ${targets.length} product${targets.length > 1 ? 's' : ''}`, { id: toastId });
+      }
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Bulk allocation failed', { id: toastId });
     }
   };
 
@@ -607,6 +677,17 @@ export default function DispatchPlanning({ dailyReqDate }) {
           <span className="text-xs text-gray-500">{grouped.total} products for {dailyReqDate}</span>
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={autoAllocateAll}
+            disabled={loading || saving}
+            className="text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+            data-testid="dispatch-planning-auto-allocate-all"
+            title="Run auto-allocation for every product that has Planned Qty set"
+          >
+            <RefreshCw size={12} className="mr-1" /> Auto-Allocate All
+          </Button>
           <Button size="sm" variant="outline" onClick={load} disabled={loading} data-testid="dispatch-planning-refresh">
             <RefreshCw size={12} className={`mr-1 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </Button>

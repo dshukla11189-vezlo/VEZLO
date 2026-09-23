@@ -540,29 +540,31 @@ def _run_auto_allocation(
     allocations = {r["retailer_id"]: 0.0 for r in eligible}
     pool = float(total_pool)
 
-    # STEP (a) Gold gets indent_qty first (proportional if pool < sum(Gold indents))
+    # STEP (b') "Nobody gets zero": reserve 1 unit for every non-Gold retailer
+    # UP FRONT. This runs BEFORE Gold indent so the tail retailers (like
+    # "Welcome Rajaram Bridge") are guaranteed 1 unit even when the pool is
+    # smaller than the sum of Gold indents + retailer count.
+    for r in non_gold:
+        if pool <= 0:
+            break
+        give = min(1.0, pool)
+        allocations[r["retailer_id"]] += give
+        pool -= give
+
+    # STEP (a) Gold gets indent_qty (proportional if the remaining pool
+    # cannot cover the sum of Gold indents).
     gold_total_needed = sum(float(r.get("indent_qty") or 0) for r in gold)
-    if gold and gold_total_needed > 0:
+    if gold and gold_total_needed > 0 and pool > 0:
         if pool >= gold_total_needed:
             for r in gold:
                 give = float(r.get("indent_qty") or 0)
                 allocations[r["retailer_id"]] += give
                 pool -= give
         else:
-            # Proportional split of the available pool
             for r in gold:
                 share = float(r.get("indent_qty") or 0) / gold_total_needed * pool
                 allocations[r["retailer_id"]] += round(share, 3)
             pool = 0.0
-
-    # STEP (b) 1 unit each to non-Gold with indent > 0 (nobody at 0)
-    if pool > 0:
-        for r in non_gold:
-            if pool <= 0:
-                break
-            give = min(1.0, pool)
-            allocations[r["retailer_id"]] += give
-            pool -= give
 
     # STEP (c) Fill non-Gold up to indent, priority = LOWEST rejection %
     if pool > 0:
@@ -577,28 +579,20 @@ def _run_auto_allocation(
             allocations[r["retailer_id"]] += give
             pool -= give
 
-    # STEP (d) Surplus: 50% equal to Gold, 50% to non-Gold by lowest rejection
+    # STEP (d) Surplus (pool still positive after everyone reached indent):
+    # distribute among ALL eligible retailers ordered by lowest rejection %.
+    # (Gold retailers participate in surplus alongside non-Gold; no 50/50 split.)
     if pool > 0.001:
-        gold_share = pool * 0.5
-        non_gold_share = pool - gold_share
-        # Gold - equal split
-        if gold:
-            per_gold = gold_share / len(gold)
-            for r in gold:
-                allocations[r["retailer_id"]] += per_gold
-        else:
-            non_gold_share = pool  # no gold - all extras go to non-Gold
-        # Non-Gold - fill by lowest rejection, 1 unit at a time until exhausted
-        non_gold_sorted = sorted(non_gold, key=lambda r: rej(r["retailer_id"]))
-        remaining_ng = non_gold_share
-        while remaining_ng > 0.001 and non_gold_sorted:
+        all_by_rej = sorted(eligible, key=lambda r: rej(r["retailer_id"]))
+        # Distribute 1 unit at a time in rejection-% order (round-robin) until pool empties
+        while pool > 0.001:
             distributed = False
-            for r in non_gold_sorted:
-                if remaining_ng <= 0.001:
+            for r in all_by_rej:
+                if pool <= 0.001:
                     break
-                give = min(1.0, remaining_ng)
+                give = min(1.0, pool)
                 allocations[r["retailer_id"]] += give
-                remaining_ng -= give
+                pool -= give
                 distributed = True
             if not distributed:
                 break

@@ -617,17 +617,120 @@ async def delete_procurement(procurement_id: str, current_user: dict = Depends(g
     if not procurement:
         raise HTTPException(status_code=404, detail="Procurement not found")
     
-    # Reverse stock changes
+    proc_date = procurement.get("date")
+    proc_date_str = str(proc_date)[:10] if proc_date else None
+    
+    # Reverse product current_stock
     for item in procurement.get("products", []):
         await db.products.update_one(
             {"id": item["product_id"]},
             {"$inc": {"current_stock": -item["quantity"]}}
         )
     
+    # Reverse this procurement's contribution to daily_stock_status and recalculate wastage
+    # Mirrors the update flow so that wastage/avg_price stay in sync after deletion
+    if proc_date_str:
+        for item in procurement.get("products", []):
+            product_id = item.get("product_id")
+            if not product_id:
+                continue
+            
+            # Convert to kg using same logic as create/update
+            qty = float(item.get("quantity", 0) or 0)
+            unit = item.get("unit", "Kg")
+            unit_size = item.get("unit_size", "")
+            qty_kg = qty
+            if unit.lower() in ["bunch", "packet", "piece", "box", "crate", "dozen", "pack"] and unit_size:
+                try:
+                    qty_kg = (qty * float(unit_size)) / 1000
+                except Exception:
+                    pass
+            total_value = float(item.get("total", 0) or 0)
+            
+            # Decrement purchase_qty/value on that date
+            await db.daily_stock_status.update_one(
+                {"date": proc_date_str, "product_id": product_id},
+                {"$inc": {"purchase_qty": -qty_kg, "purchase_value": -total_value}}
+            )
+            
+            # Read updated stock status and recompute derived fields
+            stock_status = await db.daily_stock_status.find_one(
+                {"date": proc_date_str, "product_id": product_id},
+                {"_id": 0}
+            )
+            if not stock_status:
+                continue
+            
+            new_purchase_qty = stock_status.get("purchase_qty", 0) or 0
+            new_purchase_value = stock_status.get("purchase_value", 0) or 0
+            
+            # Clamp negatives to 0 (guard against inconsistent state)
+            if new_purchase_qty < 0:
+                new_purchase_qty = 0
+            if new_purchase_value < 0:
+                new_purchase_value = 0
+            
+            new_avg_price = new_purchase_value / new_purchase_qty if new_purchase_qty > 0 else 0
+            
+            if stock_status.get("status") == "closed":
+                opening_qty = stock_status.get("opening_qty", 0) or 0
+                dispatch_qty = stock_status.get("dispatch_qty", 0) or 0
+                closing_qty = stock_status.get("closing_qty", 0) or 0
+                
+                new_wastage_qty = max(0, opening_qty + new_purchase_qty - dispatch_qty - closing_qty)
+                total_input = opening_qty + new_purchase_qty
+                new_wastage_pct = (new_wastage_qty / total_input * 100) if total_input > 0 else 0
+                new_wastage_value = round(new_wastage_qty * new_avg_price, 2)
+                
+                await db.daily_stock_status.update_one(
+                    {"date": proc_date_str, "product_id": product_id},
+                    {"$set": {
+                        "purchase_qty": round(new_purchase_qty, 2),
+                        "purchase_value": round(new_purchase_value, 2),
+                        "wastage_qty": round(new_wastage_qty, 2),
+                        "wastage_value": new_wastage_value,
+                        "wastage_percent": round(new_wastage_pct, 2),
+                        "avg_price": round(new_avg_price, 2)
+                    }}
+                )
+            elif (stock_status.get("wastage_qty", 0) or 0) > 0:
+                # Open entry with existing wastage: keep qty, re-value using new avg_price
+                wastage_qty = stock_status.get("wastage_qty", 0) or 0
+                new_wastage_value = round(wastage_qty * new_avg_price, 2)
+                await db.daily_stock_status.update_one(
+                    {"date": proc_date_str, "product_id": product_id},
+                    {"$set": {
+                        "purchase_qty": round(new_purchase_qty, 2),
+                        "purchase_value": round(new_purchase_value, 2),
+                        "wastage_value": new_wastage_value,
+                        "avg_price": round(new_avg_price, 2)
+                    }}
+                )
+            else:
+                # Just persist clamped/rounded values
+                await db.daily_stock_status.update_one(
+                    {"date": proc_date_str, "product_id": product_id},
+                    {"$set": {
+                        "purchase_qty": round(new_purchase_qty, 2),
+                        "purchase_value": round(new_purchase_value, 2),
+                        "avg_price": round(new_avg_price, 2)
+                    }}
+                )
+    
     # Delete procurement
     result = await db.procurements.delete_one({"id": procurement_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Procurement not found")
+    
+    # SELF-HEALING: Trigger daily COGS recompute from the procurement date forward
+    if proc_date_str:
+        try:
+            from routes.daily_cogs import trigger_cogs_recompute_from_date
+            import asyncio
+            asyncio.create_task(trigger_cogs_recompute_from_date(db, proc_date_str))
+            logger.info(f"[PROCUREMENT DELETE] Triggered COGS recompute from {proc_date_str}")
+        except Exception as e:
+            logger.warning(f"[PROCUREMENT DELETE] Could not trigger COGS recompute: {e}")
     
     return {"message": "Procurement deleted successfully"}
 

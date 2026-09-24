@@ -1,0 +1,31 @@
+{
+  "summary": "Backend regression test for Dispatch Planning Planned Qty defaulting bug. Confirmed GET /api/dispatch-plans now returns planned_qty=0 for products/retailers without a saved plan, while indent totals remain intact and saved plans continue to return persisted values. 4/4 pytest tests passing.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dispatch_planning_planned_qty.py",
+    "/app/test_reports/pytest/dispatch_planning_planned_qty.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "dispatch_planning.py is ~840 lines - consider splitting the auto-allocation algorithm (_run_auto_allocation) into a separate module for maintainability.",
+    "The cleanup path in the save-then-reload test intentionally leaves a zeroed dispatch_plans doc for product on 2026-09-21; this is acceptable because it still returns planned_qty=0 via saved-variant path, but future tests should use a dedicated TEST product_id if possible."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_dispatch_planning_planned_qty.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "N/A (skipped per request)"},
+  "test_credentials": "admin@freshflow.com / admin123 (login uses 'identifier' field, not 'email')",
+  "seed_data_creation": "Test 4 saves a TEST_500g variant with planned_qty=12.5 on 2026-09-21 for the first indent product, then zeros it out at end. Doc remains in dispatch_plans collection but with empty variants array.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Test file at /app/backend/tests/test_dispatch_planning_planned_qty.py verifies the Planned Qty defaulting fix. Run with: REACT_APP_BACKEND_URL=<url> pytest backend/tests/test_dispatch_planning_planned_qty.py -v. Uses 2026-09-21 as unsaved date (has indents but no plan) and 2026-09-23 as saved date. Auth uses 'identifier' key (not 'email').",
+  "rca of the issue": "Bug RCA: In get_dispatch_plan endpoint (lines 295-345), when no saved plan existed for a product, the endpoint was seeding retailer_rows[i].planned_qty = indent_qty and variants_out[0].planned_qty = indent_total. This caused the Dispatch Planning UI to show the indent totals as pre-filled Planned Qty values, misleading staff into thinking those were saved allocations. Fix: default both to 0. Verified via 4 pytest tests: unsaved-date-zero, indent-preservation, saved-date-regression, save-reload-roundtrip. All PASS."
+}

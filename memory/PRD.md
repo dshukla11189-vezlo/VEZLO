@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Procurement DELETE now heals wastage + COGS (Feb 2026)**:
+  - Bug: after deleting a duplicate procurement, wastage figures stayed inflated because DELETE only reversed `products.current_stock`, never touched `daily_stock_status.purchase_qty/value`, and never triggered a COGS recompute.
+  - Fix: `DELETE /api/procurement/{id}` now mirrors the UPDATE flow - decrements `purchase_qty`/`purchase_value` on the procurement date, recomputes `avg_price`, recalculates `wastage_qty`/`wastage_value`/`wastage_percent` for closed stock rows, updates `wastage_value` for open rows with existing wastage, and schedules `trigger_cogs_recompute_from_date` from the procurement date.
+  - Added Wastage Dashboard UI: **Recalculate Wastage for Date** amber bar with a date picker + button. Wraps `POST /api/stock-status/recalculate-wastage-from-procurement?date=YYYY-MM-DD` so admins can heal a stale row in one click when historical data was already corrupted.
+  - Regression test: `/app/backend/tests/test_procurement_delete_wastage.py`.
 - **Dispatch Planning: Variant Pool + Auto-Allocation (Feb 2026)**:
   - Product row now holds a list of variant entries `[{planned_qty, variant, mrp}, ...]` instead of a single default variant + MRP. "Add another variant" opens more rows.
   - Product-level Planned Qty = sum of variant qtys (read-only chip).

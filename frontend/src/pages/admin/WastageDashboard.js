@@ -656,6 +656,38 @@ export default function WastageDashboard() {
     }
   };
 
+  // Recalculate wastage for a single date - heals stale rows after a procurement delete/edit
+  const [recalcDate, setRecalcDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [recalculatingDate, setRecalculatingDate] = useState(false);
+  const recalculateWastageForDate = async () => {
+    if (!recalcDate) {
+      toast.error('Please pick a date to recalculate');
+      return;
+    }
+    if (!window.confirm(`Recalculate wastage for ${recalcDate}?\n\nThis reads the current procurements for that date and rewrites daily_stock_status (purchase_qty, purchase_value, wastage_qty, wastage_value, avg_price).\n\nUse this after deleting or editing a procurement if the wastage figure looks stale.`)) {
+      return;
+    }
+    setRecalculatingDate(true);
+    try {
+      const response = await api.post(
+        `/api/stock-status/recalculate-wastage-from-procurement?date=${recalcDate}`,
+        {},
+        { timeout: 60000 }
+      );
+      const data = response.data;
+      const count = Array.isArray(data.updates) ? data.updates.length : 0;
+      toast.success(data.message || `Recalculated ${count} entries for ${recalcDate}`);
+      // Refresh dashboards
+      loadDashboardData();
+      loadSelectedDateWastage(selectedWastageDate, wastageTab);
+    } catch (error) {
+      console.error('Recalculate date error:', error);
+      toast.error(error.response?.data?.detail || 'Failed to recalculate wastage for that date');
+    } finally {
+      setRecalculatingDate(false);
+    }
+  };
+
   return (
     <Layout>
       <div data-testid="wastage-dashboard-page">
@@ -725,6 +757,42 @@ export default function WastageDashboard() {
                   className="w-36 h-8 text-sm"
                 />
                 {loading && <RefreshCw size={16} className="animate-spin text-gray-400" />}
+              </div>
+
+              {/* Single-date wastage recalculation (heals stale rows after procurement delete/edit) */}
+              <div
+                className="flex flex-wrap items-center gap-2 p-3 bg-amber-50 rounded-lg border border-amber-200"
+                data-testid="recalc-wastage-date-bar"
+              >
+                <RefreshCw size={16} className="text-amber-700" />
+                <span className="text-sm font-medium text-amber-800">Recalculate Wastage for Date:</span>
+                <Input
+                  type="date"
+                  value={recalcDate}
+                  onChange={(e) => setRecalcDate(e.target.value)}
+                  className="w-36 h-8 text-sm bg-white"
+                  data-testid="recalc-wastage-date-input"
+                />
+                <Button
+                  size="sm"
+                  onClick={recalculateWastageForDate}
+                  disabled={recalculatingDate || !recalcDate}
+                  className="bg-amber-600 hover:bg-amber-700 text-white"
+                  data-testid="recalc-wastage-date-btn"
+                >
+                  {recalculatingDate ? (
+                    <>
+                      <RefreshCw size={14} className="mr-1 animate-spin" /> Recalculating...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw size={14} className="mr-1" /> Recalculate
+                    </>
+                  )}
+                </Button>
+                <span className="text-xs text-amber-700 ml-1">
+                  Use this after deleting or editing a procurement if the wastage figure looks stale.
+                </span>
               </div>
               
               {/* Export Section with Date Range and Language */}

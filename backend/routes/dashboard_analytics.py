@@ -4138,6 +4138,173 @@ async def recalculate_stock_dispatches(
 
 
 
+async def recompute_purchase_wastage_and_chain(
+    db_ref,
+    date: str,
+    product_ids: list = None
+) -> dict:
+    """
+    Real-time recompute of daily_stock_status for `date` and forward-chain opening/wastage
+    to all subsequent dates for the affected products.
+
+    Steps per product:
+    1. Recompute purchase_qty/value on `date` from LIVE procurements
+       (any deleted procurement is naturally excluded).
+    2. Recompute avg_price = purchase_value / purchase_qty (fallback to existing).
+    3. Recompute wastage_qty = max(0, opening + purchase - dispatch - closing) if closed.
+    4. Forward-chain: for every subsequent date with a stock row for that product,
+       set opening_qty = previous day's closing_qty and recompute wastage_qty/value.
+
+    Does NOT modify closing_qty (that is user-entered physical count).
+
+    Args:
+        db_ref: motor db instance.
+        date: target date "YYYY-MM-DD".
+        product_ids: optional list of product ids to scope work.
+                     If None, all products with a stock row on `date` OR a
+                     procurement on `date` are processed.
+
+    Returns:
+        {"updated_dates": [...], "products_touched": [...]}
+    """
+    # (1) Sum live procurements on `date` per product (kg-converted)
+    procurements = await db_ref.procurements.find({
+        "date": {"$regex": f"^{date}"}
+    }, {"_id": 0}).to_list(1000)
+
+    procurement_by_product = {}
+    for proc in procurements:
+        for item in proc.get("products", []):
+            pid = item.get("product_id")
+            if not pid:
+                continue
+            qty = float(item.get("quantity", 0) or 0)
+            unit = str(item.get("unit", "Kg") or "Kg")
+            unit_size = item.get("unit_size", "")
+            qty_kg = qty
+            if unit.lower() in ["bunch", "packet", "piece", "box", "crate", "dozen", "pack", "pcs"] and unit_size:
+                try:
+                    qty_kg = (qty * float(unit_size)) / 1000
+                except Exception:
+                    pass
+            total_value = float(item.get("total", 0) or 0)
+            if pid not in procurement_by_product:
+                procurement_by_product[pid] = {"qty_kg": 0.0, "value": 0.0}
+            procurement_by_product[pid]["qty_kg"] += qty_kg
+            procurement_by_product[pid]["value"] += total_value
+
+    # (2) Determine products to process
+    if product_ids is None:
+        target_ids = set(procurement_by_product.keys())
+        stock_rows_today = await db_ref.daily_stock_status.find(
+            {"date": date}, {"_id": 0, "product_id": 1}
+        ).to_list(1000)
+        target_ids.update(r.get("product_id") for r in stock_rows_today if r.get("product_id"))
+        product_ids = list(target_ids)
+
+    updated_dates = set()
+    products_touched = []
+
+    for pid in product_ids:
+        proc_data = procurement_by_product.get(pid, {"qty_kg": 0.0, "value": 0.0})
+        new_purchase_qty = round(proc_data["qty_kg"], 2)
+        new_purchase_value = round(proc_data["value"], 2)
+
+        row = await db_ref.daily_stock_status.find_one(
+            {"date": date, "product_id": pid}, {"_id": 0}
+        )
+        if not row:
+            # No stock row on target date - skip (we can't compute wastage without opening/closing)
+            continue
+
+        opening_qty = row.get("opening_qty", 0) or 0
+        dispatch_qty = row.get("dispatch_qty", 0) or 0
+        closing_qty = row.get("closing_qty", 0) or 0
+
+        new_avg_price = (
+            new_purchase_value / new_purchase_qty if new_purchase_qty > 0
+            else (row.get("avg_price", 0) or 0)
+        )
+
+        set_fields = {
+            "purchase_qty": new_purchase_qty,
+            "purchase_value": new_purchase_value,
+            "avg_price": round(new_avg_price, 2),
+        }
+
+        if row.get("status") == "closed":
+            new_wastage_qty = max(0.0, opening_qty + new_purchase_qty - dispatch_qty - closing_qty)
+            total_input = opening_qty + new_purchase_qty
+            new_wastage_pct = (new_wastage_qty / total_input * 100) if total_input > 0 else 0
+            set_fields.update({
+                "wastage_qty": round(new_wastage_qty, 2),
+                "wastage_value": round(new_wastage_qty * new_avg_price, 2),
+                "wastage_percent": round(new_wastage_pct, 2),
+            })
+        elif (row.get("wastage_qty", 0) or 0) > 0:
+            # Open row with existing wastage -> revalue only using new avg_price
+            wastage_qty = row.get("wastage_qty", 0) or 0
+            set_fields["wastage_value"] = round(wastage_qty * new_avg_price, 2)
+
+        await db_ref.daily_stock_status.update_one(
+            {"date": date, "product_id": pid},
+            {"$set": set_fields}
+        )
+        updated_dates.add(date)
+        products_touched.append(pid)
+
+        # (3) Forward-chain to subsequent dates for this product
+        prev_closing = closing_qty
+        subsequent_rows = await db_ref.daily_stock_status.find({
+            "product_id": pid,
+            "date": {"$gt": date}
+        }, {"_id": 0}).sort("date", 1).to_list(2000)
+
+        for next_row in subsequent_rows:
+            next_date = next_row.get("date")
+            if not next_date:
+                continue
+
+            current_opening = next_row.get("opening_qty", 0) or 0
+            next_update = {}
+            effective_opening = current_opening
+            if abs(current_opening - prev_closing) > 0.001:
+                next_update["opening_qty"] = round(prev_closing, 2)
+                effective_opening = prev_closing
+
+            n_purchase = next_row.get("purchase_qty", 0) or 0
+            n_dispatch = next_row.get("dispatch_qty", 0) or 0
+            n_closing = next_row.get("closing_qty", 0) or 0
+            n_avg = next_row.get("avg_price", 0) or 0
+
+            if next_row.get("status") == "closed":
+                new_w_qty = max(0.0, effective_opening + n_purchase - n_dispatch - n_closing)
+                total_in = effective_opening + n_purchase
+                new_w_pct = (new_w_qty / total_in * 100) if total_in > 0 else 0
+                new_w_val = round(new_w_qty * n_avg, 2)
+                old_w_qty = next_row.get("wastage_qty", 0) or 0
+                if abs(new_w_qty - old_w_qty) > 0.01 or "opening_qty" in next_update:
+                    next_update.update({
+                        "wastage_qty": round(new_w_qty, 2),
+                        "wastage_value": new_w_val,
+                        "wastage_percent": round(new_w_pct, 2),
+                    })
+
+            if next_update:
+                await db_ref.daily_stock_status.update_one(
+                    {"date": next_date, "product_id": pid},
+                    {"$set": next_update}
+                )
+                updated_dates.add(next_date)
+
+            prev_closing = n_closing
+
+    return {
+        "updated_dates": sorted(updated_dates),
+        "products_touched": products_touched,
+    }
+
+
 @router.post("/stock-status/recalculate-wastage-from-procurement")
 async def recalculate_wastage_from_procurement(
     date: str,
@@ -4145,103 +4312,29 @@ async def recalculate_wastage_from_procurement(
 ):
     """
     Recalculate wastage_qty for all closed stock status entries on a specific date
-    based on current procurement data.
-    
-    Use this when procurement was updated but wastage wasn't recalculated automatically.
+    based on current procurement data. Also forward-chains opening_qty/wastage into
+    every subsequent date's row for the affected products.
+
+    Use this when procurement was updated/deleted but wastage did not refresh.
     """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
-    
-    # Get all procurements for this date
-    procurements = await db.procurements.find({
-        "date": {"$regex": f"^{date}"}
-    }, {"_id": 0}).to_list(100)
-    
-    # Build procurement totals per product
-    procurement_by_product = {}  # product_id -> {qty_kg, value}
-    for proc in procurements:
-        for item in proc.get("items", []):
-            product_id = item.get("product_id")
-            if not product_id:
-                continue
-            
-            qty = float(item.get("quantity", 0) or 0)
-            unit = item.get("unit", "Kg")
-            unit_size = item.get("unit_size", "")
-            total_value = float(item.get("total", 0) or 0)
-            
-            # Convert to kg
-            qty_kg = qty
-            if unit in ["Bunch", "Packet", "Piece"] and unit_size:
-                try:
-                    qty_kg = (qty * float(unit_size)) / 1000
-                except Exception:
-                    pass
-            
-            if product_id not in procurement_by_product:
-                procurement_by_product[product_id] = {"qty_kg": 0, "value": 0}
-            procurement_by_product[product_id]["qty_kg"] += qty_kg
-            procurement_by_product[product_id]["value"] += total_value
-    
-    # Get all closed stock status for this date
-    stock_entries = await db.daily_stock_status.find({
-        "date": date,
-        "status": "closed"
-    }, {"_id": 0}).to_list(500)
-    
-    updated = []
-    for entry in stock_entries:
-        product_id = entry.get("product_id")
-        record_id = entry.get("id")
-        if not record_id:
-            continue
-        
-        # Get procurement data for this product
-        proc_data = procurement_by_product.get(product_id, {"qty_kg": 0, "value": 0})
-        
-        opening_qty = entry.get("opening_qty", 0) or 0
-        current_purchase_qty = entry.get("purchase_qty", 0) or 0
-        dispatch_qty = entry.get("dispatch_qty", 0) or 0
-        closing_qty = entry.get("closing_qty", 0) or 0
-        old_wastage_qty = entry.get("wastage_qty", 0) or 0
-        
-        # Calculate new purchase from procurement
-        new_purchase_qty = proc_data["qty_kg"]
-        new_purchase_value = proc_data["value"]
-        
-        # Calculate new average price
-        new_avg_price = new_purchase_value / new_purchase_qty if new_purchase_qty > 0 else entry.get("avg_price", 0)
-        
-        # Recalculate wastage: Opening + Purchase - Dispatch - Closing
-        new_wastage_qty = max(0, opening_qty + new_purchase_qty - dispatch_qty - closing_qty)
-        total_input = opening_qty + new_purchase_qty
-        new_wastage_pct = (new_wastage_qty / total_input * 100) if total_input > 0 else 0
-        new_wastage_value = round(new_wastage_qty * new_avg_price, 2)
-        
-        # Only update if there's a change
-        if abs(new_purchase_qty - current_purchase_qty) > 0.001 or abs(new_wastage_qty - old_wastage_qty) > 0.001:
-            await db.daily_stock_status.update_one(
-                {"id": record_id},
-                {"$set": {
-                    "purchase_qty": round(new_purchase_qty, 2),
-                    "purchase_value": round(new_purchase_value, 2),
-                    "wastage_qty": round(new_wastage_qty, 2),
-                    "wastage_value": new_wastage_value,
-                    "wastage_percent": round(new_wastage_pct, 2),
-                    "avg_price": round(new_avg_price, 2)
-                }}
-            )
-            updated.append({
-                "product": entry.get("product_name"),
-                "old_purchase": round(current_purchase_qty, 2),
-                "new_purchase": round(new_purchase_qty, 2),
-                "old_wastage": round(old_wastage_qty, 2),
-                "new_wastage": round(new_wastage_qty, 2)
-            })
-    
+
+    result = await recompute_purchase_wastage_and_chain(db, date, product_ids=None)
+
+    # SELF-HEALING: Trigger daily COGS recompute from this date forward
+    if result["updated_dates"]:
+        try:
+            from routes.daily_cogs import trigger_cogs_recompute_from_date
+            import asyncio
+            asyncio.create_task(trigger_cogs_recompute_from_date(db, date))
+            logger.info(f"[RECALC_WASTAGE] Triggered COGS recompute from {date}")
+        except Exception as e:
+            logger.warning(f"[RECALC_WASTAGE] Could not trigger COGS recompute: {e}")
+
     return {
-        "message": f"Recalculated {len(updated)} stock entries for {date}",
-        "updates": updated
+        "message": f"Recalculated {len(result['products_touched'])} products across {len(result['updated_dates'])} dates from {date} onwards",
+        "updates": result,
     }
 
 

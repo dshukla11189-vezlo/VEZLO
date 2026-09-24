@@ -67,7 +67,9 @@ async def test_delete_procurement_reverses_wastage():
 
     # Seed a closed daily_stock_status row with known values
     stock_id = str(uuid.uuid4())
-    await db.daily_stock_status.delete_many({"date": test_date, "product_id": product_id})
+    next_stock_id = str(uuid.uuid4())
+    next_date = "2099-01-16"
+    await db.daily_stock_status.delete_many({"date": {"$in": [test_date, next_date]}, "product_id": product_id})
     await db.daily_stock_status.insert_one({
         "id": stock_id,
         "date": test_date,
@@ -83,6 +85,23 @@ async def test_delete_procurement_reverses_wastage():
         "avg_price": 0.0,
         "status": "open",
         "closed_at": None,
+    })
+    # Seed a NEXT-DAY closed row whose opening MUST chain from test_date's closing
+    await db.daily_stock_status.insert_one({
+        "id": next_stock_id,
+        "date": next_date,
+        "product_id": product_id,
+        "product_name": product_name,
+        "opening_qty": 999.0,  # deliberately wrong - forward-chain must fix this to 2.0
+        "purchase_qty": 0.0,
+        "purchase_value": 0.0,
+        "dispatch_qty": 1.0,
+        "closing_qty": 0.0,
+        "wastage_qty": 998.0,  # deliberately wrong - must recompute to max(0, 2+0-1-0)=1
+        "wastage_value": 998.0 * 50.0,
+        "avg_price": 50.0,
+        "status": "closed",
+        "closed_at": datetime.now(timezone.utc).isoformat(),
     })
 
     # Clean any leftover test procurements on this date
@@ -173,6 +192,17 @@ async def test_delete_procurement_reverses_wastage():
         assert abs(row_zero["wastage_qty"] - 5.0) < 0.01, \
             f"Expected 5.0 wastage_qty after both deletes, got {row_zero['wastage_qty']}"
 
+        # ---- Forward-chain assertions ----
+        # The seeded next-day row had opening=999 (wrong) and wastage=998 (wrong).
+        # After delete's recompute helper runs, opening should be chained to 2.0
+        # (test_date's closing_qty) and wastage recomputed to max(0, 2+0-1-0) = 1.
+        next_row = await db.daily_stock_status.find_one({"id": next_stock_id}, {"_id": 0})
+        assert next_row is not None
+        assert abs(next_row["opening_qty"] - 2.0) < 0.01, \
+            f"Expected next-day opening=2.0 (chained), got {next_row['opening_qty']}"
+        assert abs(next_row["wastage_qty"] - 1.0) < 0.01, \
+            f"Expected next-day wastage=1.0 (recomputed), got {next_row['wastage_qty']}"
+
     # Cleanup
-    await db.daily_stock_status.delete_many({"id": stock_id})
+    await db.daily_stock_status.delete_many({"id": {"$in": [stock_id, next_stock_id]}})
     mongo.close()

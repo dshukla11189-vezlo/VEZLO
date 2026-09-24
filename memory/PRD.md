@@ -12,11 +12,16 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
-- **Procurement DELETE now heals wastage + COGS (Feb 2026)**:
-  - Bug: after deleting a duplicate procurement, wastage figures stayed inflated because DELETE only reversed `products.current_stock`, never touched `daily_stock_status.purchase_qty/value`, and never triggered a COGS recompute.
-  - Fix: `DELETE /api/procurement/{id}` now mirrors the UPDATE flow - decrements `purchase_qty`/`purchase_value` on the procurement date, recomputes `avg_price`, recalculates `wastage_qty`/`wastage_value`/`wastage_percent` for closed stock rows, updates `wastage_value` for open rows with existing wastage, and schedules `trigger_cogs_recompute_from_date` from the procurement date.
-  - Added Wastage Dashboard UI: **Recalculate Wastage for Date** amber bar with a date picker + button. Wraps `POST /api/stock-status/recalculate-wastage-from-procurement?date=YYYY-MM-DD` so admins can heal a stale row in one click when historical data was already corrupted.
-  - Regression test: `/app/backend/tests/test_procurement_delete_wastage.py`.
+- **Procurement DELETE now real-time recomputes + forward-chains (Feb 2026)**:
+  - Root cause found after production data sync: prior fix only decremented purchase_qty using stale values; the recalc-from-procurement endpoint had a `.items` vs `.products` bug (never found any items), and neither flow forward-chained the next day's opening_qty. So on the 22-Sep Cauliflower case: after deleting the duplicate, `purchase_qty` never refreshed from live procurements, and 23-Sep opening stayed at the pre-delete closing.
+  - Fix: New shared helper `recompute_purchase_wastage_and_chain(db, date, product_ids)` in `dashboard_analytics.py`:
+    1. Recomputes `purchase_qty/value` on target date from LIVE procurements (kg-converted, deleted rows naturally excluded).
+    2. Recomputes `avg_price` and `wastage_qty = max(0, opening + purchase - dispatch - closing)` for closed rows.
+    3. Forward-chains: for every subsequent date with a stock row for the product, sets `opening_qty = prev day closing_qty` and recomputes wastage. Does NOT touch `closing_qty` (user physical-count field).
+  - `DELETE /api/procurement/{id}` deletes the doc first, then calls the helper with the affected product ids so the recompute reads live remaining procurements only.
+  - `POST /api/stock-status/recalculate-wastage-from-procurement` now also calls the helper (fixes the .items bug + adds forward-chain in one shot).
+  - UI: "Recalculate Wastage for Date" button on Wastage Dashboard uses the same endpoint.
+  - Regression: `/app/backend/tests/test_procurement_delete_wastage.py` covers create → close → delete → wastage recompute AND forward-chain opening on next-day row.
 - **Dispatch Planning: Variant Pool + Auto-Allocation (Feb 2026)**:
   - Product row now holds a list of variant entries `[{planned_qty, variant, mrp}, ...]` instead of a single default variant + MRP. "Add another variant" opens more rows.
   - Product-level Planned Qty = sum of variant qtys (read-only chip).

@@ -177,33 +177,47 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     # push the last-used variant to the top of the suggestions. Also compute the
     # yesterday DEFAULT (most-used variant + most-common MRP) per product for
     # auto-populating the product-level Default Variant / Default MRP fields.
+    # Falls back to day-before-yesterday for products that had no yesterday
+    # dispatch, so freshly-restarted product lines still get a helpful default.
     from datetime import datetime as _dt, timedelta as _td
     try:
-        yday = (_dt.fromisoformat(date) - _td(days=1)).strftime("%Y-%m-%d")
+        base = _dt.fromisoformat(date)
+        yday = (base - _td(days=1)).strftime("%Y-%m-%d")
+        dby = (base - _td(days=2)).strftime("%Y-%m-%d")
     except ValueError:
         yday = None
+        dby = None
 
     recent_by_pr = {}    # (product_id, retailer_id) -> variant name
     recent_by_p = {}     # product_id -> [variant names] most-used first
     default_variant_by_p = {}  # product_id -> most-used variant yesterday
     default_mrp_by_p = {}      # product_id -> most-common MRP for that variant
-    if yday:
-        y_dispatches = await db.retailer_dispatches.find(
-            {"dispatch_date": {"$regex": f"^{yday}"}},
+
+    async def _fill_defaults_from(source_date: str, fill_only_missing: bool):
+        """Scan retailer_dispatches on source_date and populate recent/default maps.
+        When fill_only_missing=True, only writes to product ids not already in
+        default_variant_by_p (used for the D-2 fallback pass)."""
+        if not source_date:
+            return
+        rows = await db.retailer_dispatches.find(
+            {"dispatch_date": {"$regex": f"^{source_date}"}},
             {"_id": 0, "retailer_id": 1, "items": 1},
         ).to_list(5000)
         variant_counter_by_p = {}
         mrp_counter_by_pv = {}  # (pid, variant_name) -> {mrp: count}
-        for dsp in y_dispatches:
+        for dsp in rows:
             rid = dsp.get("retailer_id")
             for it in dsp.get("items", []):
                 pid = it.get("product_id")
                 if not pid:
                     continue
+                if fill_only_missing and pid in default_variant_by_p:
+                    continue
                 vname = it.get("variant_name") or variant_name_map.get(it.get("variant_id"), "")
                 if not vname:
                     continue
-                recent_by_pr[(pid, rid)] = vname
+                if not fill_only_missing:
+                    recent_by_pr[(pid, rid)] = vname
                 variant_counter_by_p.setdefault(pid, {})
                 variant_counter_by_p[pid][vname] = variant_counter_by_p[pid].get(vname, 0) + 1
                 mrp = it.get("mrp") or 0
@@ -213,12 +227,17 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     mrp_counter_by_pv[key][mrp] = mrp_counter_by_pv[key].get(mrp, 0) + 1
         for pid, counts in variant_counter_by_p.items():
             ordered = [v for v, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
-            recent_by_p[pid] = ordered
+            if not fill_only_missing:
+                recent_by_p[pid] = ordered
             if ordered:
                 default_variant_by_p[pid] = ordered[0]
                 mrp_counts = mrp_counter_by_pv.get((pid, ordered[0]), {})
                 if mrp_counts:
                     default_mrp_by_p[pid] = sorted(mrp_counts.items(), key=lambda kv: -kv[1])[0][0]
+
+    await _fill_defaults_from(yday, fill_only_missing=False)
+    # Day-before-yesterday fallback for products that had no yesterday dispatch
+    await _fill_defaults_from(dby, fill_only_missing=True)
 
     # 2. Aggregate per product_id -> retailer_id -> indent_qty (+ variant_id observed)
     product_agg = {}

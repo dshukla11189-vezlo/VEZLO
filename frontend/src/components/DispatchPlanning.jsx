@@ -32,6 +32,32 @@ const categoryPill = {
   Other: 'bg-gray-50 text-gray-700 border-gray-200',
 };
 
+// Extract weight in grams from a variant name.
+// Handles "500 g", "500gm", "500 gm Packet", "1 kg", "1kg", "250" (bare number treated as grams).
+// Returns null if no weight can be parsed.
+function extractWeightGm(name) {
+  if (!name) return null;
+  const m = String(name).match(/(\d+(?:\.\d+)?)\s*(kg|gm|g)?/i);
+  if (!m) return null;
+  const num = parseFloat(m[1]);
+  if (!isFinite(num) || num <= 0) return null;
+  const unit = (m[2] || 'g').toLowerCase();
+  return unit === 'kg' ? num * 1000 : num;
+}
+
+// Given a reference (variant, mrp) pair, compute the proportional MRP for a
+// new variant name. Rounds UP to the next whole number per user requirement
+// (23.2 -> 24). Returns null if either weight can't be parsed.
+function computeRatioMrp(newVariantName, refVariantName, refMrp) {
+  const refWt = extractWeightGm(refVariantName);
+  const newWt = extractWeightGm(newVariantName);
+  const refMrpNum = Number(refMrp);
+  if (!refWt || !newWt || !isFinite(refMrpNum) || refMrpNum <= 0) return null;
+  const raw = (newWt * refMrpNum) / refWt;
+  if (!isFinite(raw) || raw <= 0) return null;
+  return Math.ceil(raw);
+}
+
 // Small autocomplete combobox for the Variant column. Prioritizes recent variants
 // (last-dispatched yesterday) at the top; matches the Stickers & MRP feel.
 function VariantCombobox({ value, options = [], recent = [], onChange, testId }) {
@@ -147,6 +173,9 @@ function BlankableNumberInput({ value, onChange, className, testId, step = '0.1'
 
 export default function DispatchPlanning({ dailyReqDate }) {
   const [products, setProducts] = useState([]);
+  // Keep an up-to-date ref so async callbacks (post-setState) can read latest.
+  const productsRef = useRef([]);
+  useEffect(() => { productsRef.current = products; }, [products]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState({});
@@ -293,17 +322,60 @@ export default function DispatchPlanning({ dailyReqDate }) {
           return p;
         }
       }
-      const newVariants = (p.variants || []).map((v, i) => (i === index ? { ...v, [field]: val } : v));
+      let newVariants = (p.variants || []).map((v, i) => (i === index ? { ...v, [field]: val } : v));
+
+      // RULE 1: When user types planned_qty > 0 on the FIRST empty row and no
+      // variant is set yet, auto-fill variant + MRP from yesterday's default
+      // (backend already falls back to day-before-yesterday when needed).
+      if (field === 'planned_qty' && parseNum(val) > 0 && index === 0) {
+        const row = newVariants[0];
+        const isEmptyRow = !(row.variant || '').trim() && (row.mrp === '' || row.mrp == null || Number(row.mrp) === 0);
+        if (isEmptyRow && (p.default_variant || '').trim()) {
+          newVariants = newVariants.map((v, i) => i === 0
+            ? { ...v, variant: p.default_variant, mrp: p.default_mrp || v.mrp }
+            : v
+          );
+        }
+      }
+
       return recomputeProduct({ ...p, variants: newVariants });
     }));
     setDirty(true);
 
-    // If the user just picked a variant, auto-fetch its last known MRP and
-    // pre-fill only when the current MRP is 0/blank (never overwrite what
-    // the user has already typed).
+    // RULE 2: When the user just picked a variant name on a NEW (non-first)
+    // row, compute MRP proportionally from any earlier row that already has a
+    // (variant, mrp) pair. Falls back to the last-MRP API when weights can't
+    // be parsed from names.
     if (field === 'variant' && val) {
+      setProducts(prev => prev.map(p => {
+        if (p.product_id !== pid) return p;
+        const current = p.variants || [];
+        const target = current[index];
+        if (!target) return p;
+        // Only fill when target MRP is blank/0 (never overwrite user input)
+        const targetEmpty = target.mrp === '' || target.mrp == null || Number(target.mrp) === 0;
+        if (!targetEmpty) return p;
+
+        // Find an earlier row (i < index) with both variant and mrp > 0
+        const ref = current.find((v, i) => i < index && (v.variant || '').trim() && Number(v.mrp) > 0);
+        if (!ref) return p;
+
+        const ratio = computeRatioMrp(val, ref.variant, ref.mrp);
+        if (ratio == null) return p; // parse failed - API fallback handles this
+
+        const newVariants = current.map((v, i) => (i === index ? { ...v, mrp: ratio } : v));
+        return recomputeProduct({ ...p, variants: newVariants });
+      }));
+
+      // API fallback: only when ratio-based fill didn't apply (row still empty)
       (async () => {
         try {
+          const currentProduct = productsRef.current?.find(pp => pp.product_id === pid);
+          const currentRow = currentProduct?.variants?.[index];
+          const stillEmpty = currentRow
+            && (currentRow.mrp === '' || currentRow.mrp == null || Number(currentRow.mrp) === 0);
+          if (!stillEmpty) return;
+
           const res = await api.get(
             `/api/dispatch-plans/last-mrp?product_id=${encodeURIComponent(pid)}&variant=${encodeURIComponent(val)}`,
           );
@@ -313,7 +385,6 @@ export default function DispatchPlanning({ dailyReqDate }) {
               if (p.product_id !== pid) return p;
               const newVariants = (p.variants || []).map((v, i) => {
                 if (i !== index) return v;
-                // Only fill if current MRP is empty or 0
                 if (v.mrp === '' || v.mrp == null || Number(v.mrp) === 0) {
                   return { ...v, mrp };
                 }
@@ -832,38 +903,38 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                 <td colSpan={8} className="p-0">
                                   {/* Product-level VARIANT editor: enter planned qty + variant + MRP.
                                       "Add another variant" creates additional rows. */}
-                                  <div className="p-2 border-b bg-amber-50/40">
-                                    <div className="flex items-center justify-between mb-1.5 px-1">
-                                      <span className="text-[11px] font-semibold text-amber-800 uppercase tracking-wide">
-                                        Product Pool - Planned Qty, Variants and MRP
+                                  <div className="p-1.5 border-b bg-amber-50/40">
+                                    <div className="flex items-center justify-between mb-1 px-1">
+                                      <span className="text-[10px] font-semibold text-amber-800 uppercase tracking-wide">
+                                        Product Pool - Qty, Variant, MRP
                                       </span>
                                       <span className="text-[10px] text-gray-500">
-                                        Total pool: <b>{p.planned_total_qty || 0}</b>
+                                        Pool: <b>{p.planned_total_qty || 0}</b>
                                         {p.unallocated_qty > 0.001 ? ` - unallocated: ${p.unallocated_qty}` : ''}
                                       </span>
                                     </div>
                                     <table className="w-full text-xs">
                                       <thead className="bg-amber-100/70 text-amber-900">
                                         <tr>
-                                          <th className="p-1.5 text-center w-28">Planned Qty</th>
-                                          <th className="p-1.5 text-left">Variant</th>
-                                          <th className="p-1.5 text-center w-28">MRP (Rs)</th>
-                                          <th className="p-1.5 w-16"></th>
+                                          <th className="p-1 text-center w-20">Qty</th>
+                                          <th className="p-1 text-left">Variant</th>
+                                          <th className="p-1 text-center w-20">MRP (Rs)</th>
+                                          <th className="p-1 w-8"></th>
                                         </tr>
                                       </thead>
                                       <tbody>
                                         {(p.variants || []).map((v, vi) => (
                                           <tr key={`v-${p.product_id}-${vi}`} className="border-b border-amber-200/60">
-                                            <td className="p-1.5 text-center">
+                                            <td className="p-1 text-center">
                                               <BlankableNumberInput
                                                 value={v.planned_qty}
                                                 onChange={(val) => updateProductVariant(p.product_id, vi, 'planned_qty', val)}
-                                                className="w-24 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                                className="w-16 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
                                                 testId={`variant-qty-${p.product_id}-${vi}`}
                                                 step="0.1"
                                               />
                                             </td>
-                                            <td className="p-1.5">
+                                            <td className="p-1">
                                               <VariantCombobox
                                                 value={v.variant}
                                                 options={p.variant_options || []}
@@ -872,16 +943,16 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                                 testId={`variant-name-${p.product_id}-${vi}`}
                                               />
                                             </td>
-                                            <td className="p-1.5 text-center">
+                                            <td className="p-1 text-center">
                                               <BlankableNumberInput
                                                 value={v.mrp}
                                                 onChange={(val) => updateProductVariant(p.product_id, vi, 'mrp', val)}
-                                                className="w-24 h-8 px-1 text-center border rounded text-sm focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                                className="w-16 h-7 px-1 text-center border rounded text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
                                                 testId={`variant-mrp-${p.product_id}-${vi}`}
                                                 step="0.5"
                                               />
                                             </td>
-                                            <td className="p-1.5 text-center">
+                                            <td className="p-1 text-center">
                                               {(p.variants || []).length > 1 && (
                                                 <button
                                                   type="button"
@@ -890,14 +961,14 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                                   title="Remove this variant"
                                                   data-testid={`remove-variant-${p.product_id}-${vi}`}
                                                 >
-                                                  <X size={13} />
+                                                  <X size={12} />
                                                 </button>
                                               )}
                                             </td>
                                           </tr>
                                         ))}
                                         <tr>
-                                          <td colSpan={4} className="p-1.5">
+                                          <td colSpan={4} className="p-1">
                                             <button
                                               type="button"
                                               onClick={() => addProductVariant(p.product_id)}

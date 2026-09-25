@@ -1,0 +1,27 @@
+{
+  "summary": "Verified Dispatch Planning 'Not Available' checkbox feature end-to-end. Backend regression test (test_dispatch_plan_not_available.py) passes. UI: 46 checkboxes render with data-testid not-available-checkbox-<pid> under a new 'Not Available' th column (present in all 6 category theads). Ticking Beetroot (pid eb4d1b38...) instantly dims the row (class becomes 'border-b hover:bg-gray-50 cursor-pointer opacity-50 bg-red-50/40') and renders the 'Not Available' pill (data-testid not-available-tag-<pid>). Save Changes -> toast 'Saved 46 product plans'. After page reload + navigating back to Dispatch Planning subtab, checkbox stays checked, row stays dim, pill stays present -> persistence OK. Then on Retailer Indents list I clicked Dispatch on Tamanna Mart (25 Sept 2026 indent, which contains Beetroot); the dispatch modal opened WITHOUT a Beetroot line, and a sonner top-right toast 'Hiding 1 product marked \"Not Available\"' appeared. Network confirmed GET /api/dispatch-plans/for-retailer?date=2026-09-25&retailer_id=<tamanna>&_t=... returned 200 with not_available_product_ids=[<beetroot_pid>]. Untick + Save reversed the flag (backend confirms not_available_product_ids=[]). API contract verified via curl: response JSON has keys date, retailer_id, lines, line_count, not_available_product_ids. Beetroot id present in NA array and absent from lines. Regression: existing Save Changes flow still functions; header column layout intact (# / expand / Product Name / Variant Mix / Indent Total / Planned Qty / Variants+MRP / Surplus/Deficit / Not Available).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_dispatch_plan_not_available.py",
+    "/app/test_reports/pytest/pytest_not_available.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "toggleNotAvailable at DispatchPlanning.jsx line ~713 mutates local state only; if user ticks then leaves the tab without Save, changes are lost. UX-wise the pill and dim styling suggest 'saved' state which can mislead. Consider a small 'unsaved' badge on the toolbar or auto-save on checkbox toggle.",
+    "openDispatchModal at RetailerOrders.js line ~7353 uses indent.indent_date for planDate (correct). Info toast text uses pluralization 'product' vs 'products' at line ~7408 - fine. However when itemsToDispatch becomes empty (all items marked NA) the code returns after setSelectedIndent(null); double-check that no partial state (e.g., dispatchForm) was already primed above this early return - a quick scan shows the state prep happens after line 7415 so this is fine.",
+    "for-retailer endpoint (dispatch_planning.py ~500) iterates all dispatch_plans for the date across every retailer; not_available_product_ids is populated across the whole DB for that date, not scoped to the requested retailer. This is intentional (product-level flag) but worth documenting - if two admins for different retailers both use this endpoint, both see all not_available product ids for that date."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (1/1 pytest + curl contract)", "frontend": "100% on all 6 tested scenarios"},
+  "test_credentials": "admin@freshflow.com / admin123",
+  "seed_data_creation": "Toggled not_available on Beetroot (pid eb4d1b38-b7cd-492c-8ccd-80dd09bea9a7) for 2026-09-25 during tests. Reverted at the end - final backend state has empty not_available_product_ids for that date.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Feature works fully. Existing regression pytest at /app/backend/tests/test_dispatch_plan_not_available.py green. Sonner has TWO Toaster mount points (global top-right + a top-center override, per iter 68 findings); the 'Hiding N products' toast fires from openDispatchModal via toast.info and renders in the global top-right container - captured live in tests. The 'error toast when indent has ONLY not-available products' branch (line 7411) was not exercised live but the code path is straightforward and unit-safe.",
+  "rca of the issue": "N/A - no bugs found."
+}

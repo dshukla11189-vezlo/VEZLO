@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning: "Not Available" per-product flag (Feb 2026)**:
+  - Added a "Not Available" column and checkbox at the product-level row on Dispatch Planning. Ticking dims the row and shows a red pill next to the product name.
+  - Persisted on `dispatch_plans` (per plan_date + product_id). Save Changes includes it; loader returns it so the UI state is stable after reload.
+  - `GET /api/dispatch-plans/for-retailer` now returns `not_available_product_ids` alongside `lines`, and excludes those products from `lines`. The dispatch modal in RetailerOrders filters `itemsToDispatch` by this set (info toast lists how many were hidden; error toast + modal cancel when every indent item is marked not-available).
+  - Regression: `/app/backend/tests/test_dispatch_plan_not_available.py` seeds two products (hidden + visible) and asserts the API contract. Passes.
+  - Testing agent iter 69: 100% pass on all six scenarios (UI, save, reload, dispatch filter, untick, API contract).
 - **Dispatch Planning MRP: strict split of sticker vs formula (Feb 2026)**:
   - First variant row (Rule 1) is filled from the Stickers & MRP subtab (`sticker_mrp_overrides`) - blank if no override.
   - Every additional variant row (Rule 2) is filled by the proportional formula only: `ceil(newWeightGm * refMrp / refWeightGm)` using the first earlier row with (variant, mrp). If the weight cannot be parsed from either variant name, the MRP field stays blank so staff types it manually.

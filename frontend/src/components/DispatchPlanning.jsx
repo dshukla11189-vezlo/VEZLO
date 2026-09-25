@@ -91,7 +91,7 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
 
   const commit = (v) => {
     setText(v);
-    onChange(v);
+    onChange(v, { committed: true });
     setOpen(false);
   };
 
@@ -101,8 +101,12 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
         type="text"
         value={text}
         onFocus={() => setOpen(true)}
-        onChange={(e) => { setText(e.target.value); setOpen(true); onChange(e.target.value); }}
-        onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
+        onChange={(e) => { setText(e.target.value); setOpen(true); onChange(e.target.value, { committed: false }); }}
+        onBlur={() => { onChange(text, { committed: true }); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false);
+          if (e.key === 'Enter') { e.preventDefault(); commit(text); }
+        }}
         placeholder="e.g. 500g"
         className="w-full h-7 px-2 border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
         data-testid={testId}
@@ -311,14 +315,15 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   // -------- Product-level VARIANT helpers --------
 
-  const updateProductVariant = (pid, index, field, val) => {
+  const updateProductVariant = (pid, index, field, val, opts = {}) => {
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
-      // Prevent duplicate variant names
+      // Prevent duplicate variant names (guards on every keystroke so user
+      // can't create a dup even mid-typing).
       if (field === 'variant' && val) {
         const dup = (p.variants || []).some((v, i) => i !== index && (v.variant || '').trim().toLowerCase() === String(val).trim().toLowerCase());
         if (dup) {
-          toast.error(`Variant "${val}" is already added on this product.`);
+          if (opts.committed) toast.error(`Variant "${val}" is already added on this product.`);
           return p;
         }
       }
@@ -342,21 +347,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
     }));
     setDirty(true);
 
-    // RULE 2: When the user just picked a variant name on a NEW (non-first)
-    // row, compute MRP proportionally from any earlier row that already has a
-    // (variant, mrp) pair. Falls back to the last-MRP API when weights can't
-    // be parsed from names.
-    if (field === 'variant' && val) {
+    // RULE 2: Ratio-based MRP auto-fill. Only fire when the variant name is
+    // COMMITTED (user picked from dropdown, tabbed away, or pressed Enter).
+    // Firing per-keystroke would compute ceil(3*25/400)=1 while the user is
+    // still typing "300+ gm", freeze the field at 1, and never recover.
+    if (field === 'variant' && val && opts.committed) {
       setProducts(prev => prev.map(p => {
         if (p.product_id !== pid) return p;
         const current = p.variants || [];
         const target = current[index];
         if (!target) return p;
-        // Only fill when target MRP is blank/0 (never overwrite user input)
         const targetEmpty = target.mrp === '' || target.mrp == null || Number(target.mrp) === 0;
         if (!targetEmpty) return p;
 
-        // Find an earlier row (i < index) with both variant and mrp > 0
+        // Reference = first earlier row with both variant and mrp
         const ref = current.find((v, i) => i < index && (v.variant || '').trim() && Number(v.mrp) > 0);
         if (!ref) return p;
 
@@ -902,8 +906,11 @@ export default function DispatchPlanning({ dailyReqDate }) {
                               <tr className="bg-blue-50/40">
                                 <td colSpan={8} className="p-0">
                                   {/* Product-level VARIANT editor: enter planned qty + variant + MRP.
-                                      "Add another variant" creates additional rows. */}
+                                      "Add another variant" creates additional rows. Wrapped in
+                                      max-w-xl so the box stays compact on desktop while still
+                                      fitting inside a phone viewport. */}
                                   <div className="p-1.5 border-b bg-amber-50/40">
+                                    <div className="max-w-xl">
                                     <div className="flex items-center justify-between mb-1 px-1">
                                       <span className="text-[10px] font-semibold text-amber-800 uppercase tracking-wide">
                                         Product Pool - Qty, Variant, MRP
@@ -939,7 +946,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                                 value={v.variant}
                                                 options={p.variant_options || []}
                                                 recent={p.recent_variants || []}
-                                                onChange={(val) => updateProductVariant(p.product_id, vi, 'variant', val)}
+                                                onChange={(val, opts) => updateProductVariant(p.product_id, vi, 'variant', val, opts)}
                                                 testId={`variant-name-${p.product_id}-${vi}`}
                                               />
                                             </td>
@@ -981,6 +988,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                         </tr>
                                       </tbody>
                                     </table>
+                                    </div>
                                   </div>
 
                                   <table className="w-full text-xs">

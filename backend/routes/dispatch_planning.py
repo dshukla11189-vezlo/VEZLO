@@ -6,6 +6,7 @@ items so staff only editss deltas.
 
 Collection: `dispatch_plans` -- one doc per (plan_date, product_id).
 """
+import math
 from datetime import datetime, timezone
 from typing import Optional, List
 
@@ -711,7 +712,24 @@ def _run_auto_allocation(
     category_map: dict,
     rejection_pct_map: dict,
 ) -> list:
-    """Priority allocation algorithm (see product spec).
+    """Priority allocation algorithm.
+
+    Uniform for all retailers (Gold no longer gets special priority).
+
+    STEP 1 - "Fair 50% base": walk retailers in order of LOWEST rejection %
+      and give each `ceil(indent_qty / 2)` from the pool. If the pool runs
+      out mid-step, later retailers get 0 for this step (they'll compete in
+      step 2 with whatever is left, which is nothing here - so this is a
+      hard shortage case).
+
+    STEP 2 - "Waterfall by rejection %": with the pool still positive,
+      sort retailers by LOWEST rejection %. Top up each retailer all the
+      way to their FULL indent one at a time before moving to the next.
+
+    STEP 3 - "Surplus": if the pool still has stock after every retailer
+      reached their indent, round-robin the leftover 1 unit at a time in
+      order of lowest rejection %.
+
     variants:  [{variant, variant_id, mrp, planned_qty}]
     retailers: [{retailer_id, retailer_name, indent_qty}]
     Returns  : [{retailer_id, retailer_name, indent_qty, planned_qty, variant, variant_id, mrp}]
@@ -725,66 +743,47 @@ def _run_auto_allocation(
     if total_pool <= 0:
         return []
 
-    def cat(rid):
-        return (category_map.get(rid) or "").lower()
-
     def rej(rid):
         return float(rejection_pct_map.get(rid, 100.0))
-
-    gold = [r for r in eligible if cat(r["retailer_id"]) == "gold"]
-    non_gold = [r for r in eligible if cat(r["retailer_id"]) != "gold"]
 
     allocations = {r["retailer_id"]: 0.0 for r in eligible}
     pool = float(total_pool)
 
-    # STEP (b') "Nobody gets zero": reserve 1 unit for every non-Gold retailer
-    # UP FRONT. This runs BEFORE Gold indent so the tail retailers (like
-    # "Welcome Rajaram Bridge") are guaranteed 1 unit even when the pool is
-    # smaller than the sum of Gold indents + retailer count.
-    for r in non_gold:
-        if pool <= 0:
+    # Order everyone by lowest rejection % once - used by all 3 steps.
+    by_rej = sorted(eligible, key=lambda r: rej(r["retailer_id"]))
+
+    # STEP 1: 50% (ceil) of indent to each retailer, iterating in
+    # rejection-% order. Capped so we never overshoot the indent (e.g.
+    # indent=1 -> ceil(0.5)=1 which equals the indent).
+    for r in by_rej:
+        if pool <= 0.001:
             break
-        give = min(1.0, pool)
+        indent = float(r.get("indent_qty") or 0)
+        half = min(indent, float(math.ceil(indent / 2.0)))
+        give = min(half, pool)
+        if give <= 0:
+            continue
         allocations[r["retailer_id"]] += give
         pool -= give
 
-    # STEP (a) Gold gets indent_qty (proportional if the remaining pool
-    # cannot cover the sum of Gold indents).
-    gold_total_needed = sum(float(r.get("indent_qty") or 0) for r in gold)
-    if gold and gold_total_needed > 0 and pool > 0:
-        if pool >= gold_total_needed:
-            for r in gold:
-                give = float(r.get("indent_qty") or 0)
-                allocations[r["retailer_id"]] += give
-                pool -= give
-        else:
-            for r in gold:
-                share = float(r.get("indent_qty") or 0) / gold_total_needed * pool
-                allocations[r["retailer_id"]] += round(share, 3)
-            pool = 0.0
-
-    # STEP (c) Fill non-Gold up to indent, priority = LOWEST rejection %
-    if pool > 0:
-        non_gold_sorted = sorted(non_gold, key=lambda r: rej(r["retailer_id"]))
-        for r in non_gold_sorted:
-            if pool <= 0:
+    # STEP 2: waterfall by lowest rejection %. Fully top up each retailer
+    # to their FULL indent before moving to the next.
+    if pool > 0.001:
+        for r in by_rej:
+            if pool <= 0.001:
                 break
             need = float(r.get("indent_qty") or 0) - allocations[r["retailer_id"]]
-            if need <= 0:
+            if need <= 0.001:
                 continue
             give = min(need, pool)
             allocations[r["retailer_id"]] += give
             pool -= give
 
-    # STEP (d) Surplus (pool still positive after everyone reached indent):
-    # distribute among ALL eligible retailers ordered by lowest rejection %.
-    # (Gold retailers participate in surplus alongside non-Gold; no 50/50 split.)
+    # STEP 3: surplus. Round-robin 1 unit at a time in rejection-% order.
     if pool > 0.001:
-        all_by_rej = sorted(eligible, key=lambda r: rej(r["retailer_id"]))
-        # Distribute 1 unit at a time in rejection-% order (round-robin) until pool empties
         while pool > 0.001:
             distributed = False
-            for r in all_by_rej:
+            for r in by_rej:
                 if pool <= 0.001:
                     break
                 give = min(1.0, pool)

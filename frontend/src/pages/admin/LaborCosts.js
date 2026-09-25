@@ -832,10 +832,13 @@ export default function LaborCosts() {
   // Open Salary Revision Modal
   const openSalaryRevisionModal = (labour) => {
     setSalaryRevisionLabour(labour);
+    // Pre-fill with current rates so admin can correct one field (e.g. only OT)
+    // without re-entering the others. Backdating remains explicit via the
+    // Effective From date input.
     setSalaryRevisionForm({
-      monthly_salary: '',
-      daily_rate: '',
-      overtime_rate: '',
+      monthly_salary: labour.monthly_salary || '',
+      daily_rate: labour.default_daily_rate || '',
+      overtime_rate: labour.default_overtime_rate || '',
       effective_from: new Date().toISOString().split('T')[0]
     });
     setShowSalaryRevisionModal(true);
@@ -2158,7 +2161,17 @@ export default function LaborCosts() {
                       onChange={(e) => handleSalaryRevisionChange('effective_from', e.target.value)}
                       data-testid="salary-effective-from"
                     />
-                    <p className="text-xs text-gray-500 mt-1">Date from when new salary applies</p>
+                    <p className="text-xs text-gray-500 mt-1">Date from when new salary applies. Pick a past date to correct historical payroll.</p>
+                    {salaryRevisionForm.effective_from && salaryRevisionForm.effective_from < new Date().toISOString().split('T')[0] && (
+                      <div
+                        className="mt-2 p-2 rounded border border-amber-300 bg-amber-50 text-xs text-amber-800"
+                        data-testid="backdate-warning-banner"
+                      >
+                        <b>Backdating:</b> Payroll from{' '}
+                        {new Date(salaryRevisionForm.effective_from).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        {' '}onwards will be recalculated with these new rates. Any existing entries in that window will be replaced.
+                      </div>
+                    )}
                   </div>
                   
                   <div>

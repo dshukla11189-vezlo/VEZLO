@@ -276,56 +276,121 @@ async def revise_labour_salary(
             "salary_history": salary_history
         }
     else:
-        # Historical/backdated revision - insert into history maintaining chronological order
-        # Find where to insert this entry
-        inserted = False
-        for i, entry in enumerate(salary_history):
-            entry_from = entry.get("effective_from", "")
-            entry_to = entry.get("effective_to")
-            
-            # If the new effective_from falls within this entry's period
-            if entry_from <= effective_from and (entry_to is None or entry_to >= effective_from):
-                # Split this entry
-                if entry_from < effective_from:
-                    # Create a new entry for the period before
-                    new_entry_end = (datetime.strptime(effective_from, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-                    entry["effective_to"] = new_entry_end
-                
-                # Insert the new revision
-                new_revision_entry = {
+        # Historical/backdated revision. Semantic: "starting effective_from, the
+        # rate is (new_daily_rate, new_overtime_rate, new_monthly_salary)".
+        # We rewrite history so:
+        #  - Any entry entirely on-or-after effective_from -> replace rates.
+        #  - Any entry that spans effective_from (starts before, ends after) ->
+        #    split: keep original rates before, insert new entry from
+        #    effective_from with updated rates (taking the entry's effective_to).
+        #  - If no entry starts at or before effective_from with a matching
+        #    boundary, insert a fresh entry from effective_from up to the day
+        #    before the first later entry (or None if none later).
+        #  - Adjacent entries with identical rates are merged to keep the
+        #    history tidy.
+
+        def _entry_covers(e, date_str):
+            e_from = e.get("effective_from", "")
+            e_to = e.get("effective_to")
+            return e_from <= date_str and (e_to is None or e_to >= date_str)
+
+        # Sort ascending by effective_from
+        salary_history = sorted(salary_history, key=lambda x: x.get("effective_from", ""))
+
+        rewritten = []
+        span_split_done = False
+        for entry in salary_history:
+            e_from = entry.get("effective_from", "")
+            e_to = entry.get("effective_to")
+
+            if e_from >= effective_from:
+                # Entirely on-or-after -> replace rates, preserve dates
+                rewritten.append({
+                    **entry,
+                    "daily_rate": new_daily_rate,
+                    "overtime_rate": new_overtime_rate,
+                    "monthly_salary": new_monthly_salary,
+                    "changed_at": datetime.now(timezone.utc).isoformat(),
+                })
+            elif _entry_covers(entry, effective_from):
+                # Spans effective_from -> split into pre + post
+                pre_end = (datetime.strptime(effective_from, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+                if e_from <= pre_end:
+                    rewritten.append({**entry, "effective_to": pre_end})
+                rewritten.append({
                     "daily_rate": new_daily_rate,
                     "overtime_rate": new_overtime_rate,
                     "monthly_salary": new_monthly_salary,
                     "effective_from": effective_from,
-                    "effective_to": entry_to,  # Takes the original end date
-                    "changed_at": datetime.now(timezone.utc).isoformat()
-                }
-                salary_history.insert(i + 1, new_revision_entry)
-                inserted = True
-                break
-        
-        if not inserted:
-            # No existing history, just add it
-            salary_history.append({
+                    "effective_to": e_to,
+                    "changed_at": datetime.now(timezone.utc).isoformat(),
+                })
+                span_split_done = True
+            else:
+                # Entirely before effective_from -> untouched
+                rewritten.append(entry)
+
+        if not span_split_done:
+            # No entry spanned effective_from. Insert a fresh entry that runs
+            # from effective_from up to the day before the first later entry
+            # (or None when no later entry exists).
+            later = [e for e in rewritten if e.get("effective_from", "") > effective_from]
+            new_to = None
+            if later:
+                first_next = min(later, key=lambda e: e.get("effective_from", ""))
+                new_to = (datetime.strptime(first_next["effective_from"], "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+            rewritten.append({
                 "daily_rate": new_daily_rate,
                 "overtime_rate": new_overtime_rate,
                 "monthly_salary": new_monthly_salary,
                 "effective_from": effective_from,
-                "effective_to": None,
-                "changed_at": datetime.now(timezone.utc).isoformat()
+                "effective_to": new_to,
+                "changed_at": datetime.now(timezone.utc).isoformat(),
             })
-        
-        # Sort salary history by effective_from date
-        salary_history = sorted(salary_history, key=lambda x: x.get("effective_from", ""))
-        
-        # Don't update current rates for historical revisions unless it's the latest
-        latest_entry = max(salary_history, key=lambda x: x.get("effective_from", ""))
-        if latest_entry.get("effective_to") is None:
+
+        # Sort and merge adjacent entries that carry identical rates
+        rewritten = sorted(rewritten, key=lambda x: x.get("effective_from", ""))
+        merged = []
+        for entry in rewritten:
+            if merged:
+                prev = merged[-1]
+                same_rates = (
+                    float(prev.get("daily_rate", 0)) == float(entry.get("daily_rate", 0))
+                    and float(prev.get("overtime_rate", 0)) == float(entry.get("overtime_rate", 0))
+                    and float(prev.get("monthly_salary", 0)) == float(entry.get("monthly_salary", 0))
+                )
+                # Adjacency: prev.effective_to must be exactly one day before entry.effective_from
+                prev_to = prev.get("effective_to")
+                if same_rates and prev_to is not None:
+                    expected_next = (
+                        datetime.strptime(prev_to, "%Y-%m-%d") + timedelta(days=1)
+                    ).strftime("%Y-%m-%d")
+                    if expected_next == entry.get("effective_from"):
+                        prev["effective_to"] = entry.get("effective_to")
+                        continue
+                elif same_rates and prev_to is None:
+                    # prev is open-ended and matches rates; drop the later entry
+                    continue
+            merged.append(entry)
+
+        salary_history = merged
+
+        # Update the labourer's current default rates from the latest (open-ended)
+        # or most recent entry.
+        latest = None
+        for e in salary_history:
+            if e.get("effective_to") is None:
+                latest = e
+                break
+        if not latest and salary_history:
+            latest = max(salary_history, key=lambda x: x.get("effective_from", ""))
+
+        if latest:
             update_data = {
-                "default_daily_rate": latest_entry["daily_rate"],
-                "default_overtime_rate": latest_entry["overtime_rate"],
-                "monthly_salary": latest_entry.get("monthly_salary", 0),
-                "salary_history": salary_history
+                "default_daily_rate": latest["daily_rate"],
+                "default_overtime_rate": latest["overtime_rate"],
+                "monthly_salary": latest.get("monthly_salary", 0),
+                "salary_history": salary_history,
             }
         else:
             update_data = {"salary_history": salary_history}

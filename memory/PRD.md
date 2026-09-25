@@ -12,6 +12,25 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Auto-Allocation refined: 50% base + waterfall by lowest rejection (Feb 2026)**:
+  - Old algorithm gave 1 unit to every non-Gold retailer, then Gold retailers got their full indent, then non-Gold filled by rejection %. This over-favoured Gold when the pool was tight and under-served retailers with a large indent + good history.
+  - New algorithm (uniform for everyone - no Gold priority):
+    1. Sort retailers by LOWEST rejection %.
+    2. Step 1: give each retailer `ceil(indent_qty / 2)` from the pool in that order until the pool runs out.
+    3. Step 2: waterfall - top up each retailer all the way to their FULL indent, one at a time, again in lowest-rejection order.
+    4. Step 3 (surplus, unchanged): round-robin 1 unit at a time in lowest-rejection order.
+  - Rounding for the 50% step is `ceil`, and capped at each retailer's indent so `indent=1 -> ceil(0.5)=1` doesn't overshoot.
+  - Regression: `/app/backend/tests/test_auto_allocation_50pct.py` (6 unit tests covering shortage, Gold-no-priority, ceil rounding, hard shortage where the pool can't even cover step 1 for all, surplus, and zero-indent exclusion). All pass.
+- **Labour salary revision: retroactive backdating heals payroll (Feb 2026)**:
+  - Bug reported: user updated Kanta's OT rate from 37 to 50 via the pencil edit but her August payroll still showed OT at the old rate. Root cause: the pencil edit only accepts non-salary fields (correctly), while the Salary Revision (clock icon) defaults `effective_from` to today so rates apply forward. Any prior period keeps the older salary_history entry. Even when a past `effective_from` was used, the old backdating code just inserted a new entry with `effective_to` copied from the entry it "split", leaving overlapping/broken periods.
+  - Backend fix: rewrote the backdated branch of `POST /api/labours/{id}/salary-revision` with a clean semantic:
+    - Any entry entirely on-or-after `effective_from` has its rates replaced.
+    - Any entry spanning `effective_from` is split (old rates before, new rates after with the original `effective_to`).
+    - Adjacent entries with identical rates are merged.
+    - Labourer's `default_*` rates always mirror the latest open-ended entry.
+  - Frontend: Salary Revision modal now prefills the current rates so admin can correct one field (e.g. only OT) without re-typing the others. A prominent amber banner appears whenever `effective_from` is a past date, telling the admin that payroll from that date onwards will be recalculated.
+  - Verified end-to-end: applying `ot=50, effective_from=2026-08-01` on Kanta collapsed her 2-entry history into a single clean `from=2026-08-01 to=None ot=50` row; her August payroll now shows `total_overtime_payment=150.0` (was ~110) and `final_payable=9060.0`.
+  - Regression: `/app/backend/tests/test_labour_salary_revision_backdate.py` (2 tests - merge case + span-split case).
 - **Dispatch Planning MRP: recency + sticker-preferred variant (Feb 2026)**:
   - Two chained bugs surfaced when user tested 26 Sep: (a) MRP was scoped to exact plan_date only so a Sticker saved on 20 Sep didn't apply to 25/26 Sep planning; (b) even when Sticker had a variant with a valid MRP, the loader still surfaced yesterday's dispatch variant (e.g. "600 gm") which didn't match any Sticker entry ("Pieces of 500+ gm").
   - Fix (a): `_get_mrp_for` and `/api/dispatch-plans/last-mrp` now return the MOST RECENT `daily_mrp` entry `date <= plan_date`. A Sticker MRP saved a few days ago stays effective until the admin updates it. Rows dated AFTER plan_date are still ignored.

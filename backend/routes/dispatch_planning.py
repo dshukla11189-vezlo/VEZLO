@@ -69,22 +69,28 @@ class AutoAllocateRequest(BaseModel):
 
 # ================= Helpers =================
 
-async def _get_mrp_for(product_id: str, variant_id: str = "", variant_name: str = "") -> float:
-    """Look up MRP from the Stickers & MRP subtab (sticker_mrp_overrides).
-    Matches by (product_id, variant_id) first, else (product_id, variant_name).
-    Returns 0 when nothing is found - Dispatch Planning shows the field blank
-    per staff workflow (previously this cascaded through daily_mrp and past
-    dispatch history, which produced stale MRPs)."""
-    if not product_id:
+async def _get_mrp_for(product_id: str, variant_id: str = "", variant_name: str = "", plan_date: str = "") -> float:
+    """Look up MRP from the Stickers & MRP subtab.
+
+    The Stickers & MRP subtab writes to the `daily_mrp` collection keyed by
+    `date`. So Dispatch Planning for plan_date=YYYY-MM-DD reads today's MRPs
+    from daily_mrp where date=YYYY-MM-DD. If no exact match exists for that
+    date, the MRP is left blank so staff enters it manually (previously this
+    cascaded through older daily_mrp rows and past dispatch history, which
+    produced stale MRPs).
+
+    Matches on (product_id, variant_id) first, else (product_id, variant_name).
+    Returns 0 when nothing found."""
+    if not product_id or not plan_date:
         return 0
-    query = {"product_id": product_id}
+    query = {"product_id": product_id, "date": plan_date}
     if variant_id:
         query["variant_id"] = variant_id
     elif variant_name:
         query["variant_name"] = variant_name
     else:
         return 0
-    doc = await db.sticker_mrp_overrides.find_one(query, {"_id": 0, "mrp": 1})
+    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1})
     return float(doc.get("mrp", 0)) if doc else 0
 
 
@@ -183,26 +189,28 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     default_variant_by_p = {}  # product_id -> most-used variant yesterday
     default_mrp_by_p = {}      # product_id -> MRP from Stickers & MRP subtab for that variant
 
-    # Load ALL sticker overrides once so we can pair the most-used-yesterday
-    # variant with today's admin-entered MRP without one DB round-trip per product.
-    sticker_docs = await db.sticker_mrp_overrides.find(
-        {}, {"_id": 0, "product_id": 1, "variant_id": 1, "variant_name": 1, "mrp": 1},
+    # Load daily_mrp rows for the PLAN DATE only. The Stickers & MRP subtab
+    # writes MRPs to daily_mrp keyed by date; we scope strictly to plan_date
+    # so an entry saved on a prior date does NOT bleed into today's plan.
+    # If no entry exists, Rule 1 leaves MRP blank.
+    daily_mrp_docs = await db.daily_mrp.find(
+        {"date": date}, {"_id": 0, "product_id": 1, "variant_id": 1, "variant_name": 1, "mrp": 1},
     ).to_list(5000)
-    sticker_mrp_by_pv = {}  # (product_id, variant_name.lower()) -> mrp
-    sticker_mrp_by_pvid = {}  # (product_id, variant_id) -> mrp
-    for s in sticker_docs:
-        pid_s = s.get("product_id")
-        if not pid_s:
+    dmrp_by_pv = {}     # (product_id, variant_name.lower()) -> mrp
+    dmrp_by_pvid = {}   # (product_id, variant_id) -> mrp
+    for m in daily_mrp_docs:
+        pid_m = m.get("product_id")
+        if not pid_m:
             continue
-        mrp_s = float(s.get("mrp") or 0)
-        if mrp_s <= 0:
+        mrp_m = float(m.get("mrp") or 0)
+        if mrp_m <= 0:
             continue
-        vname_s = (s.get("variant_name") or "").strip().lower()
-        vid_s = s.get("variant_id") or ""
-        if vname_s:
-            sticker_mrp_by_pv[(pid_s, vname_s)] = mrp_s
-        if vid_s:
-            sticker_mrp_by_pvid[(pid_s, vid_s)] = mrp_s
+        vname_m = (m.get("variant_name") or "").strip().lower()
+        vid_m = m.get("variant_id") or ""
+        if vname_m:
+            dmrp_by_pv[(pid_m, vname_m)] = mrp_m
+        if vid_m:
+            dmrp_by_pvid[(pid_m, vid_m)] = mrp_m
 
     async def _fill_defaults_from(source_date: str, fill_only_missing: bool):
         """Scan retailer_dispatches on source_date and populate recent/default maps.
@@ -210,9 +218,9 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         default_variant_by_p (used for the D-2 fallback pass).
 
         MRP for the default variant is fetched from the Stickers & MRP subtab
-        (sticker_mrp_overrides) - NOT from yesterday's invoice. If no sticker
-        override exists for the (product, variant) pair, the MRP is left unset
-        so the frontend renders it as blank."""
+        entry for the PLAN date (daily_mrp where date=plan_date) - NOT from
+        the source_date dispatch. If no daily_mrp row exists for the pair on
+        the plan date, MRP is left unset so the frontend renders it blank."""
         if not source_date:
             return
         rows = await db.retailer_dispatches.find(
@@ -241,10 +249,10 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 recent_by_p[pid] = ordered
             if ordered:
                 default_variant_by_p[pid] = ordered[0]
-                # MRP source: Stickers & MRP subtab. Blank if no override set.
-                sticker_mrp = sticker_mrp_by_pv.get((pid, ordered[0].strip().lower()))
-                if sticker_mrp and sticker_mrp > 0:
-                    default_mrp_by_p[pid] = sticker_mrp
+                # MRP source: daily_mrp for the plan date. Blank if no entry.
+                dmrp = dmrp_by_pv.get((pid, ordered[0].strip().lower()))
+                if dmrp and dmrp > 0:
+                    default_mrp_by_p[pid] = dmrp
 
     await _fill_defaults_from(yday, fill_only_missing=False)
     # Day-before-yesterday fallback for products that had no yesterday dispatch
@@ -302,7 +310,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     variant_name = saved_r.get("variant") or variant_name_map.get(variant_id, "")
                     mrp = saved_r.get("mrp")
                     if mrp is None:
-                        mrp = await _get_mrp_for(pid, variant_id, variant_name)
+                        mrp = await _get_mrp_for(pid, variant_id, variant_name, date)
                     retailer_rows.append({
                         "line_id": f"{rid}-{i}",
                         "retailer_id": rid,
@@ -321,7 +329,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 # Prefer yesterday's variant for this retailer+product if available
                 if not variant_name:
                     variant_name = recent_by_pr.get((pid, rid), "")
-                mrp = await _get_mrp_for(pid, variant_id, variant_name)
+                mrp = await _get_mrp_for(pid, variant_id, variant_name, date)
                 retailer_rows.append({
                     "line_id": f"{rid}-0",
                     "retailer_id": rid,
@@ -554,28 +562,29 @@ async def get_last_mrp_for_variant(
     product_id: str,
     variant: str = "",
     variant_id: str = "",
+    date: str = "",
     current_user: dict = Depends(get_current_user),
 ):
-    """Return the MRP recorded in the Stickers & MRP subtab (sticker_mrp_overrides)
-    for a (product, variant) pair. Returns 0 if no override is set - Dispatch
-    Planning then renders the MRP field blank, prompting staff to fill it manually
-    (previously this cascaded through daily_mrp and past dispatch history, which
-    surfaced stale MRPs)."""
+    """Return the MRP recorded in the Stickers & MRP subtab (daily_mrp) for a
+    (product, variant) pair on the given plan date. Returns 0 if no entry exists
+    - Dispatch Planning then renders the MRP field blank, prompting staff to fill
+    it manually (previously this cascaded through older daily_mrp rows and past
+    dispatch history, which produced stale MRPs)."""
     if current_user.get("role") not in ("admin", "staff"):
         raise HTTPException(status_code=403, detail="Admin/staff only")
 
-    if not product_id or (not variant and not variant_id):
+    if not product_id or not date or (not variant and not variant_id):
         return {"mrp": 0, "source": "none"}
 
-    query = {"product_id": product_id}
+    query = {"product_id": product_id, "date": date}
     if variant_id:
         query["variant_id"] = variant_id
     else:
         query["variant_name"] = variant
 
-    doc = await db.sticker_mrp_overrides.find_one(query, {"_id": 0, "mrp": 1})
+    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1})
     if doc and float(doc.get("mrp") or 0) > 0:
-        return {"mrp": round(float(doc["mrp"]), 2), "source": "sticker_override"}
+        return {"mrp": round(float(doc["mrp"]), 2), "source": "daily_mrp"}
 
     return {"mrp": 0, "source": "none"}
 

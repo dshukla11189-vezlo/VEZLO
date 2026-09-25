@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP: correct Stickers source is `daily_mrp` for plan date (Feb 2026)**:
+  - Bug: previous fix pointed MRP lookup at `sticker_mrp_overrides` but the Stickers & MRP subtab actually writes to `daily_mrp` (keyed by `date`). Result: MRP came up blank even when the tab had valid entries (user reported Bottle Gourd on 26 Sep).
+  - Fix: `_get_mrp_for(product_id, variant_id, variant_name, plan_date)` now queries `daily_mrp` with `date = plan_date`. Match order: (product_id, variant_id) -> (product_id, variant_name). Returns 0 (blank) if nothing exists for that exact date - no fallback to older daily_mrp rows, past dispatches, or sticker_mrp_overrides.
+  - `_fill_defaults_from` preloads `daily_mrp` for the plan date so Rule 1 auto-fill on planned_qty entry uses the correct source.
+  - `/api/dispatch-plans/last-mrp` now takes a `date` query param and reads `daily_mrp` scoped to that date.
+  - Regression: `/app/backend/tests/test_dispatch_plan_mrp_from_stickers.py` seeds daily_mrp for the plan date (42), an older daily_mrp (99), a dispatch (77), and a sticker override (55). Asserts the endpoint returns 42 with `source=daily_mrp` on the plan date, 99 on the older date, 0 when the plan-date row is deleted (confirms no fallback), and 0 when the `date` param is missing. Passes.
 - **Dispatch Planning: "Not Available" per-product flag (Feb 2026)**:
   - Added a "Not Available" column and checkbox at the product-level row on Dispatch Planning. Ticking dims the row and shows a red pill next to the product name.
   - Persisted on `dispatch_plans` (per plan_date + product_id). Save Changes includes it; loader returns it so the UI state is stable after reload.

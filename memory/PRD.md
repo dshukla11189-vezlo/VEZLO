@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP auto-fill v3 (Feb 2026)**:
+  - Rule 1: When user types planned_qty>0 on the FIRST empty variant row, the row auto-fills variant name from yesterday's most-used variant and MRP from yesterday's most-common MRP for that product. Backend `_fill_defaults_from` now runs a D-1 pass then a D-2 pass with `fill_only_missing=True` so products with no yesterday history still get a helpful default from the day before.
+  - Rule 2: When user picks a variant name on a NEW row (index>0), MRP is computed proportionally from the first earlier row that has both variant + mrp: `mrp = ceil(newWeightGm * refMrp / refWeightGm)`. Rounds UP (e.g. 23.2 -> 24). Falls back to the existing `/api/dispatch-plans/last-mrp` when weight cannot be parsed from the variant name. Never overwrites what the user has already typed.
+  - Rule 3: Variant editor compacted for phone use - Qty/MRP columns w-20, inputs w-16 h-7 text-xs, padding tightened to p-1, X icon 12. Fits inside iPhone-portrait width without horizontal scroll.
+  - Helpers `extractWeightGm(name)` and `computeRatioMrp(newName, refName, refMrp)` at top of `DispatchPlanning.jsx`.
+  - Testing agent iter 66: 100% pass on both surfaces; regression test at `/app/backend/tests/test_dispatch_plan_defaults.py`.
 - **Procurement DELETE now real-time recomputes + forward-chains (Feb 2026)**:
   - Root cause found after production data sync: prior fix only decremented purchase_qty using stale values; the recalc-from-procurement endpoint had a `.items` vs `.products` bug (never found any items), and neither flow forward-chained the next day's opening_qty. So on the 22-Sep Cauliflower case: after deleting the duplicate, `purchase_qty` never refreshed from live procurements, and 23-Sep opening stayed at the pre-delete closing.
   - Fix: New shared helper `recompute_purchase_wastage_and_chain(db, date, product_ids)` in `dashboard_analytics.py`:

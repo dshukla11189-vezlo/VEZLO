@@ -12,6 +12,14 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP now sourced from Stickers & MRP subtab (Feb 2026)**:
+  - Previously the auto-fill MRP cascaded through `daily_mrp` -> yesterday's `retailer_dispatches` -> sticker overrides, which surfaced stale MRPs.
+  - New rule: MRP is fetched ONLY from `sticker_mrp_overrides` (populated by the Stickers & MRP subtab that sits directly before Dispatch Planning). No fallback to invoices/daily_mrp. If no sticker override exists for the (product, variant) pair, MRP is left blank so staff enters it manually.
+  - Changes:
+    - `_get_mrp_for(product_id, variant_id, variant_name)` now hits `sticker_mrp_overrides` only.
+    - `_fill_defaults_from` (used for Rule 1 auto-fill on planned_qty entry) pre-loads all sticker overrides once and matches the yesterday-most-used variant against them. Blank when no match.
+    - `/api/dispatch-plans/last-mrp` (used by Rule 2 API fallback on new variant commit) reads sticker overrides only.
+  - Regression: `/app/backend/tests/test_dispatch_plan_mrp_from_stickers.py` seeds daily_mrp=99 and dispatch=77 for a test variant plus a sticker=42, verifies the endpoint returns 42 with source `sticker_override`; after deleting the sticker override, verifies the endpoint returns 0 (blank), confirming daily_mrp and dispatch history are truly ignored.
 - **Dispatch Planning UX polish (Feb 2026)**:
   - Blank defaults: `BlankableNumberInput` and the outer-row "Planned Qty" span now show empty when value is 0 so staff no longer have to select-and-delete the placeholder zero on every field (big win on phones).
   - Toolbar centered: Save / Auto-Allocate All / Refresh buttons are now `justify-center flex-wrap` so they stack neatly on phone width with no horizontal scroll.

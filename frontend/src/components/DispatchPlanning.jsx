@@ -137,10 +137,13 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
 // while user types; parent gets the numeric-or-blank string via onChange.
 // Selects existing content on focus so typing replaces the pre-filled "0"
 // (fixes "020" prefix issue).
+// Treats an incoming value of 0 as an empty display so staff don't have to
+// select-and-delete the placeholder zero on every field on phones.
 function BlankableNumberInput({ value, onChange, className, testId, step = '0.1', min = '0' }) {
-  const [text, setText] = useState(value === '' || value == null ? '' : String(value));
+  const isBlankish = (v) => v === '' || v == null || Number(v) === 0;
+  const [text, setText] = useState(isBlankish(value) ? '' : String(value));
   useEffect(() => {
-    setText(value === '' || value == null ? '' : String(value));
+    setText(isBlankish(value) ? '' : String(value));
   }, [value]);
   const stripLeadingZeros = (v) => {
     // "020" -> "20", "0.5" stays, "0" stays, "" stays
@@ -461,7 +464,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
     if (!p) return;
     const payload = buildAllocPayload(p);
     if (!payload) {
-      toast.error('Enter planned qty in at least one variant before allocating.');
+      toast.error('Enter planned qty in at least one variant before allocating.', { position: 'top-center' });
       return;
     }
     try {
@@ -472,11 +475,14 @@ export default function DispatchPlanning({ dailyReqDate }) {
           : x
       )));
       setDirty(true);
-      // Auto-expand so staff can see the result
-      setExpanded(prev => ({ ...prev, [pid]: true }));
-      toast.success(`Allocated ${res.data?.total_allocated || 0} across ${res.data?.retailer_count || 0} retailers`);
+      // Collapse the row after allocation so the list stays scannable on phones.
+      setExpanded(prev => ({ ...prev, [pid]: false }));
+      toast.success(
+        `Allocated ${res.data?.total_allocated || 0} across ${res.data?.retailer_count || 0} retailers`,
+        { position: 'top-center' },
+      );
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Auto-allocation failed');
+      toast.error(e.response?.data?.detail || 'Auto-allocation failed', { position: 'top-center' });
     }
   };
 
@@ -488,10 +494,10 @@ export default function DispatchPlanning({ dailyReqDate }) {
       .map(p => ({ pid: p.product_id, payload: buildAllocPayload(p) }))
       .filter(x => !!x.payload);
     if (targets.length === 0) {
-      toast.error('Enter Planned Qty in at least one product variant first.');
+      toast.error('Enter Planned Qty in at least one product variant first.', { position: 'top-center' });
       return;
     }
-    const toastId = toast.loading(`Allocating ${targets.length} product${targets.length > 1 ? 's' : ''}...`);
+    const toastId = toast.loading(`Allocating ${targets.length} product${targets.length > 1 ? 's' : ''}...`, { position: 'top-center' });
     try {
       const results = await Promise.all(
         targets.map(t => api.post('/api/dispatch-plans/auto-allocate', t.payload)
@@ -505,14 +511,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
           : p
       )));
       setDirty(true);
+      // Collapse every product that got allocated so the list is scannable again.
+      setExpanded(prev => {
+        const next = { ...prev };
+        Object.keys(okMap).forEach(pid => { next[pid] = false; });
+        return next;
+      });
       const failed = results.filter(r => !r.ok).length;
       if (failed > 0) {
-        toast.error(`${failed} product${failed > 1 ? 's' : ''} failed to allocate`, { id: toastId });
+        toast.error(`${failed} product${failed > 1 ? 's' : ''} failed to allocate`, { id: toastId, position: 'top-center' });
       } else {
-        toast.success(`Auto-allocated ${targets.length} product${targets.length > 1 ? 's' : ''}`, { id: toastId });
+        toast.success(`Auto-allocated ${targets.length} product${targets.length > 1 ? 's' : ''}`, { id: toastId, position: 'top-center' });
       }
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Bulk allocation failed', { id: toastId });
+      toast.error(e.response?.data?.detail || 'Bulk allocation failed', { id: toastId, position: 'top-center' });
     }
   };
 
@@ -727,8 +739,8 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
   return (
     <div data-testid="dispatch-planning-tab" className="space-y-3">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b">
+      {/* Toolbar - centered so Save / Auto-Allocate stay above the fold on phones (no horizontal scroll) */}
+      <div className="flex flex-wrap items-center justify-center gap-2 pb-2 border-b">
         <div className="flex items-center gap-2">
           <div className="relative">
             <input

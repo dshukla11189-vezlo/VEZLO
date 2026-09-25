@@ -7349,8 +7349,10 @@ export default function RetailerOrders() {
     // plans saved a day in advance still auto-fill correctly.
     const planDate = (indent.indent_date ? String(indent.indent_date).slice(0, 10) : dispatchDate);
     let planByProduct = {};
+    let notAvailableProductIds = new Set();  // products marked "Not Available" on Dispatch Planning are hidden from this modal
     try {
       const planRes = await api.get(`/api/dispatch-plans/for-retailer?date=${planDate}&retailer_id=${indent.retailer_id}`);
+      notAvailableProductIds = new Set(planRes.data?.not_available_product_ids || []);
       (planRes.data?.lines || []).forEach(line => {
         if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
         (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);
@@ -7393,6 +7395,23 @@ export default function RetailerOrders() {
         ...item,
         quantity: item.remaining_qty  // Use remaining as the indent quantity
       }));
+    }
+
+    // Filter out products flagged "Not Available" in Dispatch Planning for this date.
+    // Applied AFTER remaining-qty filtering so we honor the flag on both fresh and
+    // partial dispatches.
+    if (notAvailableProductIds.size > 0) {
+      const beforeCount = itemsToDispatch.length;
+      itemsToDispatch = itemsToDispatch.filter(item => !notAvailableProductIds.has(item.product_id));
+      const skippedCount = beforeCount - itemsToDispatch.length;
+      if (skippedCount > 0) {
+        toast.info(`Hiding ${skippedCount} product${skippedCount > 1 ? 's' : ''} marked "Not Available"`);
+      }
+      if (itemsToDispatch.length === 0) {
+        toast.error('All indent items are marked "Not Available" today - nothing to dispatch.');
+        setSelectedIndent(null);
+        return;
+      }
     }
     
     // Sort items by category, product_type (for vegetables), and product name to match the print order.

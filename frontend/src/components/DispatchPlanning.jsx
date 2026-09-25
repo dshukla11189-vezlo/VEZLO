@@ -658,6 +658,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
             planned_total_qty: parseNum(p.planned_total_qty),
             default_variant: p.default_variant || '',
             default_mrp: parseNum(p.default_mrp),
+            not_available: !!p.not_available,
             variants: (p.variants || []).map(v => ({
               variant: v.variant || '',
               variant_id: v.variant_id || '',
@@ -705,6 +706,17 @@ export default function DispatchPlanning({ dailyReqDate }) {
   }, [products, search]);
 
   const toggleExpand = (pid) => setExpanded(prev => ({ ...prev, [pid]: !prev[pid] }));
+
+  // Toggle the "Not Available" flag on a product. When true, the product is
+  // hidden from the dispatch pop-up for the plan date. This is persisted on
+  // the dispatch_plans document and enforced server-side by
+  // /api/dispatch-plans/for-retailer (which excludes not-available product ids).
+  const toggleNotAvailable = (pid) => {
+    setProducts(prev => prev.map(p => (
+      p.product_id === pid ? { ...p, not_available: !p.not_available } : p
+    )));
+    setDirty(true);
+  };
 
   if (!dailyReqDate) {
     return (
@@ -811,6 +823,12 @@ export default function DispatchPlanning({ dailyReqDate }) {
                         <th className="p-2 text-center w-28">Planned Qty</th>
                         <th className="p-2 text-center w-40">Variants / MRP</th>
                         <th className="p-2 text-center w-32">Surplus / Deficit</th>
+                        <th
+                          className="p-2 text-center w-24"
+                          title="Tick to hide this product from the dispatch pop-up for this date"
+                        >
+                          Not Available
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -843,7 +861,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                         return (
                           <React.Fragment key={p.product_id}>
                             <tr
-                              className="border-b hover:bg-gray-50 cursor-pointer"
+                              className={`border-b hover:bg-gray-50 cursor-pointer ${p.not_available ? 'opacity-50 bg-red-50/40' : ''}`}
                               onClick={() => toggleExpand(p.product_id)}
                               data-testid={`dispatch-planning-row-${p.product_id}`}
                             >
@@ -851,7 +869,17 @@ export default function DispatchPlanning({ dailyReqDate }) {
                               <td className="p-2">
                                 {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                               </td>
-                              <td className="p-2 font-medium">{p.product_name}</td>
+                              <td className="p-2 font-medium">
+                                {p.product_name}
+                                {p.not_available && (
+                                  <span
+                                    className="ml-2 inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-100 text-red-700 border border-red-300 align-middle"
+                                    data-testid={`not-available-tag-${p.product_id}`}
+                                  >
+                                    Not Available
+                                  </span>
+                                )}
+                              </td>
                               <td className="p-2 text-xs text-gray-600">{p.variant_mix || '-'}</td>
                               <td className="p-2 text-center font-semibold">{p.indent_total_qty}</td>
                               <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
@@ -891,10 +919,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                   {sdLabel}
                                 </span>
                               </td>
+                              <td className="p-2 text-center" onClick={e => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={!!p.not_available}
+                                  onChange={() => toggleNotAvailable(p.product_id)}
+                                  className="w-4 h-4 accent-red-600 cursor-pointer"
+                                  title="Tick to hide this product from the dispatch pop-up"
+                                  data-testid={`not-available-checkbox-${p.product_id}`}
+                                />
+                              </td>
                             </tr>
                             {isOpen && (
                               <tr className="bg-blue-50/40">
-                                <td colSpan={8} className="p-0">
+                                <td colSpan={9} className="p-0">
                                   {/* Product-level VARIANT editor: enter planned qty + variant + MRP.
                                       "Add another variant" creates additional rows. Wrapped in
                                       max-w-xl so the box stays compact on desktop while still

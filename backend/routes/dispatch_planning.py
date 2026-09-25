@@ -46,6 +46,7 @@ class DispatchPlanProduct(BaseModel):
     planned_total_qty: float = 0  # derived from variants (kept for backwards compat)
     default_variant: Optional[str] = ""  # legacy, retained for read-time back-fill
     default_mrp: Optional[float] = 0     # legacy
+    not_available: bool = False          # when true, this product is HIDDEN from the dispatch modal for the date
     variants: List[ProductVariantEntry] = []
     retailers: List[RetailerAllocation] = []
 
@@ -425,6 +426,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "planned_total_qty": round(float(planned_total_qty), 3),
             "default_variant": default_variant or "",
             "default_mrp": round(float(default_mrp or 0), 2),
+            "not_available": bool(saved.get("not_available", False)),  # persisted flag - hides product from dispatch modal
             "variants": variants_out,                     # NEW: product-level variant pool
             "variant_mix": variant_mix,
             "variant_options": variant_options,           # for autocomplete dropdown
@@ -477,6 +479,7 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
             "planned_total_qty": planned_total,
             "default_variant": p.default_variant or "",
             "default_mrp": float(p.default_mrp or 0),
+            "not_available": bool(p.not_available),
             "variants": variants,
             "retailers": retailers,
             "indent_snapshot": indent_snapshot,
@@ -503,7 +506,16 @@ async def get_plan_for_retailer(date: str, retailer_id: str, current_user: dict 
 
     plans = await db.dispatch_plans.find({"plan_date": date}, {"_id": 0}).to_list(5000)
     lines = []
+    not_available_product_ids = []
     for p in plans:
+        # Products marked "Not Available" on Dispatch Planning are hidden
+        # from the dispatch modal for that date. Skip their plan lines here
+        # and surface the ids separately so the frontend can also filter
+        # indent-only items (products with no dispatch plan lines).
+        if p.get("not_available"):
+            if p.get("product_id"):
+                not_available_product_ids.append(p["product_id"])
+            continue
         for r in (p.get("retailers") or []):
             if r.get("retailer_id") != retailer_id:
                 continue
@@ -517,7 +529,13 @@ async def get_plan_for_retailer(date: str, retailer_id: str, current_user: dict 
                 "planned_qty": float(r.get("planned_qty") or 0),
                 "mrp": float(r.get("mrp") or 0),
             })
-    return {"date": date, "retailer_id": retailer_id, "lines": lines, "line_count": len(lines)}
+    return {
+        "date": date,
+        "retailer_id": retailer_id,
+        "lines": lines,
+        "line_count": len(lines),
+        "not_available_product_ids": not_available_product_ids,
+    }
 
 
 @router.get("/dispatch-plans/retailer-categories")

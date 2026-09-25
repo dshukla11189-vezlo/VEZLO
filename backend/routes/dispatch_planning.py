@@ -70,27 +70,25 @@ class AutoAllocateRequest(BaseModel):
 # ================= Helpers =================
 
 async def _get_mrp_for(product_id: str, variant_id: str = "", variant_name: str = "", plan_date: str = "") -> float:
-    """Look up MRP from the Stickers & MRP subtab.
+    """Look up MRP from the Stickers & MRP subtab (`daily_mrp` collection).
 
-    The Stickers & MRP subtab writes to the `daily_mrp` collection keyed by
-    `date`. So Dispatch Planning for plan_date=YYYY-MM-DD reads today's MRPs
-    from daily_mrp where date=YYYY-MM-DD. If no exact match exists for that
-    date, the MRP is left blank so staff enters it manually (previously this
-    cascaded through older daily_mrp rows and past dispatch history, which
-    produced stale MRPs).
-
-    Matches on (product_id, variant_id) first, else (product_id, variant_name).
-    Returns 0 when nothing found."""
-    if not product_id or not plan_date:
+    Returns the most recent MRP recorded for the (product, variant) pair on or
+    before plan_date. This way an MRP saved a few days ago in Stickers & MRP
+    stays effective for today's plan until the admin updates it. Match order:
+    (product_id, variant_id) first, else (product_id, variant_name). Returns 0
+    when nothing found."""
+    if not product_id or (not variant_id and not variant_name):
         return 0
-    query = {"product_id": product_id, "date": plan_date}
+    query = {"product_id": product_id}
     if variant_id:
         query["variant_id"] = variant_id
-    elif variant_name:
-        query["variant_name"] = variant_name
     else:
-        return 0
-    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1})
+        query["variant_name"] = variant_name
+    if plan_date:
+        query["date"] = {"$lte": plan_date}
+    doc = await db.daily_mrp.find_one(
+        query, {"_id": 0, "mrp": 1}, sort=[("date", -1)],
+    )
     return float(doc.get("mrp", 0)) if doc else 0
 
 
@@ -186,18 +184,23 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
 
     recent_by_pr = {}    # (product_id, retailer_id) -> variant name
     recent_by_p = {}     # product_id -> [variant names] most-used first
-    default_variant_by_p = {}  # product_id -> most-used variant yesterday
+    default_variant_by_p = {}  # product_id -> auto-fill variant name
     default_mrp_by_p = {}      # product_id -> MRP from Stickers & MRP subtab for that variant
 
-    # Load daily_mrp rows for the PLAN DATE only. The Stickers & MRP subtab
-    # writes MRPs to daily_mrp keyed by date; we scope strictly to plan_date
-    # so an entry saved on a prior date does NOT bleed into today's plan.
-    # If no entry exists, Rule 1 leaves MRP blank.
+    # Load daily_mrp rows dated on-or-before the plan date. The Stickers & MRP
+    # subtab writes MRPs keyed by date. For each (product, variant) pair we
+    # keep the MOST RECENT entry - so an MRP saved a few days ago stays
+    # effective today until the admin updates it. If no historical entry
+    # exists, MRP stays blank in Rule 1.
     daily_mrp_docs = await db.daily_mrp.find(
-        {"date": date}, {"_id": 0, "product_id": 1, "variant_id": 1, "variant_name": 1, "mrp": 1},
-    ).to_list(5000)
-    dmrp_by_pv = {}     # (product_id, variant_name.lower()) -> mrp
-    dmrp_by_pvid = {}   # (product_id, variant_id) -> mrp
+        {"date": {"$lte": date}} if date else {},
+        {"_id": 0, "product_id": 1, "variant_id": 1, "variant_name": 1, "mrp": 1, "date": 1},
+        sort=[("date", -1)],
+    ).to_list(20000)
+    dmrp_by_pv = {}     # (product_id, variant_name.lower()) -> mrp (latest)
+    dmrp_by_pvid = {}   # (product_id, variant_id) -> mrp (latest)
+    stickers_by_pid = {}  # product_id -> [{variant_name, variant_id, mrp}] latest per variant, insertion order = recency
+    seen_pv = set()
     for m in daily_mrp_docs:
         pid_m = m.get("product_id")
         if not pid_m:
@@ -205,12 +208,43 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         mrp_m = float(m.get("mrp") or 0)
         if mrp_m <= 0:
             continue
-        vname_m = (m.get("variant_name") or "").strip().lower()
+        vname_m = (m.get("variant_name") or "").strip()
         vid_m = m.get("variant_id") or ""
+        # De-dupe on (product_id, lower(variant_name)) since docs are sorted desc by date
+        pv_key = (pid_m, vname_m.lower())
+        if pv_key in seen_pv:
+            continue
+        seen_pv.add(pv_key)
         if vname_m:
-            dmrp_by_pv[(pid_m, vname_m)] = mrp_m
-        if vid_m:
+            dmrp_by_pv[pv_key] = mrp_m
+        if vid_m and (pid_m, vid_m) not in dmrp_by_pvid:
             dmrp_by_pvid[(pid_m, vid_m)] = mrp_m
+        stickers_by_pid.setdefault(pid_m, []).append({
+            "variant_name": vname_m,
+            "variant_id": vid_m,
+            "mrp": mrp_m,
+        })
+
+    # Weight parser (mirrors the frontend extractWeightGm helper) so we can
+    # weight-match yesterday's most-used variant against a Sticker entry when
+    # variant naming differs (e.g. "600 gm" from yesterday's dispatch vs
+    # "600+ gm" in Stickers & MRP).
+    import re as _re
+
+    def _weight_gm(name: str):
+        if not name:
+            return None
+        m = _re.match(r"\s*(\d+(?:\.\d+)?)\s*(kg|gm|g)?", str(name), flags=_re.I)
+        if not m:
+            return None
+        try:
+            num = float(m.group(1))
+        except ValueError:
+            return None
+        if num <= 0:
+            return None
+        unit = (m.group(2) or "g").lower()
+        return num * 1000 if unit == "kg" else num
 
     async def _fill_defaults_from(source_date: str, fill_only_missing: bool):
         """Scan retailer_dispatches on source_date and populate recent/default maps.
@@ -247,16 +281,54 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             ordered = [v for v, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
             if not fill_only_missing:
                 recent_by_p[pid] = ordered
-            if ordered:
-                default_variant_by_p[pid] = ordered[0]
-                # MRP source: daily_mrp for the plan date. Blank if no entry.
-                dmrp = dmrp_by_pv.get((pid, ordered[0].strip().lower()))
-                if dmrp and dmrp > 0:
-                    default_mrp_by_p[pid] = dmrp
+            if not ordered:
+                continue
+            yday_variant = ordered[0]
+
+            # PREFERRED SOURCE: Stickers & MRP entries for this product on the
+            # plan date. Try to weight-match yesterday's most-used variant with
+            # a sticker entry (handles naming differences like "600 gm" vs
+            # "600+ gm"). If nothing weight-matches, use the FIRST sticker
+            # entry so the variant we surface always has an MRP.
+            sticker_choice = None
+            sticker_list = stickers_by_pid.get(pid, [])
+            if sticker_list:
+                yday_wt = _weight_gm(yday_variant)
+                # 1. exact case-insensitive match
+                for s in sticker_list:
+                    if s["variant_name"].strip().lower() == yday_variant.strip().lower():
+                        sticker_choice = s
+                        break
+                # 2. weight-normalized match
+                if not sticker_choice and yday_wt is not None:
+                    for s in sticker_list:
+                        if _weight_gm(s["variant_name"]) == yday_wt:
+                            sticker_choice = s
+                            break
+                # 3. fallback - first sticker entry
+                if not sticker_choice:
+                    sticker_choice = sticker_list[0]
+
+            if sticker_choice:
+                default_variant_by_p[pid] = sticker_choice["variant_name"]
+                default_mrp_by_p[pid] = sticker_choice["mrp"]
+            else:
+                # No sticker entry for this product - keep yesterday's variant
+                # so the combobox still surfaces something, but leave MRP blank.
+                default_variant_by_p[pid] = yday_variant
 
     await _fill_defaults_from(yday, fill_only_missing=False)
     # Day-before-yesterday fallback for products that had no yesterday dispatch
     await _fill_defaults_from(dby, fill_only_missing=True)
+
+    # Final sweep: products with a Sticker entry today but NO recent dispatch
+    # history (fresh product line, first-of-season, etc.). Surface the first
+    # sticker variant + MRP so Rule 1 still auto-fills.
+    for pid_s, sticker_list_s in stickers_by_pid.items():
+        if pid_s in default_variant_by_p or not sticker_list_s:
+            continue
+        default_variant_by_p[pid_s] = sticker_list_s[0]["variant_name"]
+        default_mrp_by_p[pid_s] = sticker_list_s[0]["mrp"]
 
     # 2. Aggregate per product_id -> retailer_id -> indent_qty (+ variant_id observed)
     product_agg = {}
@@ -378,15 +450,16 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
 
         planned_total_qty = round(sum(float(v.get("planned_qty") or 0) for v in variants_out), 3)
 
-        # Default variant + MRP at PRODUCT level: prefer explicitly saved value,
-        # else yesterday's most-used variant + its most-common MRP. Cascades to
-        # retailer sub-lines when unset.
-        default_variant = saved.get("default_variant")
-        if default_variant is None:
-            default_variant = default_variant_by_p.get(pid, "")
-        default_mrp = saved.get("default_mrp")
-        if default_mrp is None:
-            default_mrp = default_mrp_by_p.get(pid, 0)
+        # Default variant + MRP at PRODUCT level: prefer the FRESH sticker-based
+        # default (auto-refreshes when admin updates Stickers & MRP). Only fall
+        # back to the value stored on the saved plan when we have no fresh
+        # sticker for that product. This is only used for Rule 1 auto-fill on
+        # an empty first row; user-entered variants live in `variants[]` and
+        # are unaffected.
+        default_variant = default_variant_by_p.get(pid, "") or (saved.get("default_variant") or "")
+        default_mrp = default_mrp_by_p.get(pid, 0)
+        if not default_mrp:
+            default_mrp = float(saved.get("default_mrp") or 0)
 
         # Variant mix summary: "500g x 8, 1kg x 4"
         variant_counts = {}
@@ -566,25 +639,26 @@ async def get_last_mrp_for_variant(
     current_user: dict = Depends(get_current_user),
 ):
     """Return the MRP recorded in the Stickers & MRP subtab (daily_mrp) for a
-    (product, variant) pair on the given plan date. Returns 0 if no entry exists
-    - Dispatch Planning then renders the MRP field blank, prompting staff to fill
-    it manually (previously this cascaded through older daily_mrp rows and past
-    dispatch history, which produced stale MRPs)."""
+    (product, variant) pair. Returns the most recent entry on or before the
+    given plan date - so an MRP saved a few days ago stays effective today
+    until the admin updates it. Returns 0 when no historical entry exists."""
     if current_user.get("role") not in ("admin", "staff"):
         raise HTTPException(status_code=403, detail="Admin/staff only")
 
-    if not product_id or not date or (not variant and not variant_id):
+    if not product_id or (not variant and not variant_id):
         return {"mrp": 0, "source": "none"}
 
-    query = {"product_id": product_id, "date": date}
+    query = {"product_id": product_id}
     if variant_id:
         query["variant_id"] = variant_id
     else:
         query["variant_name"] = variant
+    if date:
+        query["date"] = {"$lte": date}
 
-    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1})
+    doc = await db.daily_mrp.find_one(query, {"_id": 0, "mrp": 1, "date": 1}, sort=[("date", -1)])
     if doc and float(doc.get("mrp") or 0) > 0:
-        return {"mrp": round(float(doc["mrp"]), 2), "source": "daily_mrp"}
+        return {"mrp": round(float(doc["mrp"]), 2), "source": "daily_mrp", "date": doc.get("date")}
 
     return {"mrp": 0, "source": "none"}
 

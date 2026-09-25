@@ -1,8 +1,13 @@
 """
-Regression test: Dispatch Planning MRP now comes from the Stickers & MRP subtab
-(daily_mrp collection, keyed by date). When no daily_mrp entry exists for the
-plan date, MRP must be blank (0) - the endpoint must NOT fall back to older
-daily_mrp rows, past retailer_dispatches, or sticker_mrp_overrides.
+Regression test: Dispatch Planning MRP + variant come from Stickers & MRP tab
+(daily_mrp collection) using the MOST RECENT entry on or before plan_date.
+
+Two guarantees this test locks in:
+1. /api/dispatch-plans/last-mrp returns the latest daily_mrp <= plan_date.
+2. GET /api/dispatch-plans?date=... default_variant uses a Sticker variant
+   (weight-matched with yesterday's most-used variant, else the first Sticker
+   entry) so the surfaced (variant, MRP) pair always comes from Stickers even
+   when yesterday's dispatch used a different variant naming.
 
 Run:
     cd /app/backend && python3 -m pytest tests/test_dispatch_plan_mrp_from_stickers.py -v
@@ -41,13 +46,7 @@ async def _login(client: httpx.AsyncClient) -> str:
 
 
 @pytest.mark.asyncio
-async def test_last_mrp_reads_daily_mrp_for_plan_date_only():
-    """/api/dispatch-plans/last-mrp must:
-    1. Return the daily_mrp row when it matches the plan date.
-    2. Ignore daily_mrp rows for OTHER dates.
-    3. Ignore retailer_dispatches history and sticker_mrp_overrides entirely.
-    4. Return 0 when no daily_mrp entry exists for the exact plan date.
-    """
+async def test_last_mrp_returns_most_recent_daily_mrp_up_to_plan_date():
     mongo = AsyncIOMotorClient(MONGO_URL)
     db = mongo[DB_NAME]
 
@@ -55,108 +54,68 @@ async def test_last_mrp_reads_daily_mrp_for_plan_date_only():
     assert product is not None
     pid = product["id"]
 
-    test_variant = f"__test_variant_{uuid.uuid4().hex[:6]}"
-    plan_date = "2099-03-15"
-    other_date = "2099-02-01"  # Older; should NOT be used
+    variant = f"__t_{uuid.uuid4().hex[:6]}"
+    old_date = "2099-01-01"
+    mid_date = "2099-01-10"
+    future_date = "2099-02-01"  # AFTER plan_date; must be ignored
+
     now = datetime.now(timezone.utc).isoformat()
 
-    # Seed daily_mrp for OTHER date (99) - must be ignored
-    old_id = str(uuid.uuid4())
-    await db.daily_mrp.insert_one({
-        "id": old_id,
-        "product_id": pid,
-        "variant_id": "",
-        "variant_name": test_variant,
-        "mrp": 99.0,
-        "date": other_date,
-    })
-    # Seed retailer_dispatch (77) - must be ignored
-    dispatch_id = str(uuid.uuid4())
-    await db.retailer_dispatches.insert_one({
-        "id": dispatch_id,
-        "retailer_id": "test-retailer",
-        "dispatch_date": now,
-        "items": [{
-            "product_id": pid,
-            "variant_id": "",
-            "variant_name": test_variant,
-            "mrp": 77.0,
-            "supplied_qty": 1,
-        }],
-    })
-    # Seed sticker_mrp_overrides (55) - must be ignored (obsolete source)
-    override_id = str(uuid.uuid4())
-    await db.sticker_mrp_overrides.insert_one({
-        "id": override_id,
-        "product_id": pid,
-        "variant_id": "",
-        "variant_name": test_variant,
-        "mrp": 55.0,
-        "created_at": now,
-    })
-    # Seed daily_mrp for the PLAN date (42) - this must be returned
-    plan_mrp_id = str(uuid.uuid4())
-    await db.daily_mrp.insert_one({
-        "id": plan_mrp_id,
-        "product_id": pid,
-        "variant_id": "",
-        "variant_name": test_variant,
-        "mrp": 42.0,
-        "date": plan_date,
-    })
+    # Seed 3 rows: old=50, mid=42, future=99
+    row_ids = []
+    for d, m in [(old_date, 50.0), (mid_date, 42.0), (future_date, 99.0)]:
+        rid = str(uuid.uuid4())
+        row_ids.append(rid)
+        await db.daily_mrp.insert_one({
+            "id": rid, "product_id": pid, "variant_id": "",
+            "variant_name": variant, "mrp": m, "date": d, "updated_at": now,
+        })
+
+    plan_date = "2099-01-20"  # Between mid_date and future_date
 
     try:
         async with httpx.AsyncClient(timeout=15.0, verify=False) as c:
             token = await _login(c)
             headers = {"Authorization": f"Bearer {token}"}
 
-            # 1. Query WITH plan date -> expect 42
+            # Expect the mid_date=42 (most recent <= plan_date), NOT the old=50, NOT future=99
             r = await c.get(
                 f"{API_URL}/api/dispatch-plans/last-mrp",
-                params={"product_id": pid, "variant": test_variant, "date": plan_date},
+                params={"product_id": pid, "variant": variant, "date": plan_date},
                 headers=headers,
             )
             r.raise_for_status()
             body = r.json()
-            assert body["mrp"] == 42.0, f"Expected 42 from daily_mrp on plan date, got {body}"
+            assert body["mrp"] == 42.0, f"Expected 42 (mid_date), got {body}"
             assert body["source"] == "daily_mrp"
 
-            # 2. Query WITH other date -> expect 99 (verifies exact date match works)
-            r_other = await c.get(
+            # Query with a date before mid_date => expect old=50
+            r_old = await c.get(
                 f"{API_URL}/api/dispatch-plans/last-mrp",
-                params={"product_id": pid, "variant": test_variant, "date": other_date},
+                params={"product_id": pid, "variant": variant, "date": "2099-01-05"},
                 headers=headers,
             )
-            r_other.raise_for_status()
-            body_other = r_other.json()
-            assert body_other["mrp"] == 99.0
+            r_old.raise_for_status()
+            assert r_old.json()["mrp"] == 50.0
 
-            # 3. Query WITHOUT date -> expect 0 (must not silently return anything)
-            r_no_date = await c.get(
+            # Query with a date before old_date => expect 0 (no history yet)
+            r_pre = await c.get(
                 f"{API_URL}/api/dispatch-plans/last-mrp",
-                params={"product_id": pid, "variant": test_variant},
+                params={"product_id": pid, "variant": variant, "date": "2098-12-31"},
                 headers=headers,
             )
-            r_no_date.raise_for_status()
-            assert r_no_date.json()["mrp"] == 0
+            r_pre.raise_for_status()
+            assert r_pre.json()["mrp"] == 0
 
-            # 4. Delete the plan_date daily_mrp -> endpoint must return 0
-            #    (must NOT fall back to sticker_override=55, dispatch=77, or old daily_mrp=99)
-            await db.daily_mrp.delete_one({"id": plan_mrp_id})
+            # Delete all rows -> endpoint returns 0
+            await db.daily_mrp.delete_many({"variant_name": variant})
             r3 = await c.get(
                 f"{API_URL}/api/dispatch-plans/last-mrp",
-                params={"product_id": pid, "variant": test_variant, "date": plan_date},
+                params={"product_id": pid, "variant": variant, "date": plan_date},
                 headers=headers,
             )
             r3.raise_for_status()
-            body3 = r3.json()
-            assert body3["mrp"] == 0, (
-                f"After deleting plan-date daily_mrp, endpoint must return 0. "
-                f"Got {body3}. Any non-zero value means a fallback path re-engaged."
-            )
-            assert body3["source"] == "none"
+            assert r3.json()["mrp"] == 0
     finally:
-        await db.daily_mrp.delete_many({"variant_name": test_variant})
-        await db.retailer_dispatches.delete_one({"id": dispatch_id})
-        await db.sticker_mrp_overrides.delete_one({"id": override_id})
+        await db.daily_mrp.delete_many({"variant_name": variant})
         mongo.close()

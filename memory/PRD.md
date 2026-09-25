@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP: recency + sticker-preferred variant (Feb 2026)**:
+  - Two chained bugs surfaced when user tested 26 Sep: (a) MRP was scoped to exact plan_date only so a Sticker saved on 20 Sep didn't apply to 25/26 Sep planning; (b) even when Sticker had a variant with a valid MRP, the loader still surfaced yesterday's dispatch variant (e.g. "600 gm") which didn't match any Sticker entry ("Pieces of 500+ gm").
+  - Fix (a): `_get_mrp_for` and `/api/dispatch-plans/last-mrp` now return the MOST RECENT `daily_mrp` entry `date <= plan_date`. A Sticker MRP saved a few days ago stays effective until the admin updates it. Rows dated AFTER plan_date are still ignored.
+  - Fix (b): default variant per product is chosen from Sticker entries first. Match order: 1) exact case-insensitive match with yesterday's most-used, 2) weight-normalized match (`_weight_gm` regex handles "600 gm" vs "600+ gm", "1kg", "500g" etc.), 3) first Sticker entry as fallback. Products with no yesterday dispatch but with a Sticker are covered by a final sweep so Rule 1 auto-fill still works.
+  - Loader now prefers the fresh sticker-based `default_variant`/`default_mrp` over stale values persisted on a saved plan doc.
+  - Verified on prod-synced data: Bottle Gourd (previously default_variant "400+ gm" / MRP 0) now correctly surfaces "Pieces of 500+ gm" @ 25 from 20 Sep Stickers; same for Cauliflower.
+  - Regression test at `/app/backend/tests/test_dispatch_plan_mrp_from_stickers.py` seeds old/mid/future daily_mrp rows and asserts recency semantics + zero-fallback when history is deleted. Passes.
 - **Dispatch Planning MRP: correct Stickers source is `daily_mrp` for plan date (Feb 2026)**:
   - Bug: previous fix pointed MRP lookup at `sticker_mrp_overrides` but the Stickers & MRP subtab actually writes to `daily_mrp` (keyed by `date`). Result: MRP came up blank even when the tab had valid entries (user reported Bottle Gourd on 26 Sep).
   - Fix: `_get_mrp_for(product_id, variant_id, variant_name, plan_date)` now queries `daily_mrp` with `date = plan_date`. Match order: (product_id, variant_id) -> (product_id, variant_name). Returns 0 (blank) if nothing exists for that exact date - no fallback to older daily_mrp rows, past dispatches, or sticker_mrp_overrides.

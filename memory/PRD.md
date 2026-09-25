@@ -12,6 +12,10 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP: strict split of sticker vs formula (Feb 2026)**:
+  - First variant row (Rule 1) is filled from the Stickers & MRP subtab (`sticker_mrp_overrides`) - blank if no override.
+  - Every additional variant row (Rule 2) is filled by the proportional formula only: `ceil(newWeightGm * refMrp / refWeightGm)` using the first earlier row with (variant, mrp). If the weight cannot be parsed from either variant name, the MRP field stays blank so staff types it manually.
+  - No API fallback for Rule 2 anymore - the sticker override is reserved strictly for Row 1. Backend `/api/dispatch-plans/last-mrp` still exists (unchanged) but Dispatch Planning no longer calls it.
 - **Dispatch Planning MRP now sourced from Stickers & MRP subtab (Feb 2026)**:
   - Previously the auto-fill MRP cascaded through `daily_mrp` -> yesterday's `retailer_dispatches` -> sticker overrides, which surfaced stale MRPs.
   - New rule: MRP is fetched ONLY from `sticker_mrp_overrides` (populated by the Stickers & MRP subtab that sits directly before Dispatch Planning). No fallback to invoices/daily_mrp. If no sticker override exists for the (product, variant) pair, MRP is left blank so staff enters it manually.

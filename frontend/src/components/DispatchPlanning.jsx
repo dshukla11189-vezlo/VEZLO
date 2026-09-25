@@ -350,10 +350,17 @@ export default function DispatchPlanning({ dailyReqDate }) {
     }));
     setDirty(true);
 
-    // RULE 2: Ratio-based MRP auto-fill. Only fire when the variant name is
-    // COMMITTED (user picked from dropdown, tabbed away, or pressed Enter).
-    // Firing per-keystroke would compute ceil(3*25/400)=1 while the user is
-    // still typing "300+ gm", freeze the field at 1, and never recover.
+    // RULE 2: Ratio-based MRP auto-fill for additional variant rows. Only
+    // fire when the variant name is COMMITTED (user picked from dropdown,
+    // tabbed away, or pressed Enter). Firing per-keystroke would compute
+    // ceil(3*25/400)=1 while the user is still typing "300+ gm", freeze the
+    // field at 1, and never recover.
+    //
+    // MRP source is the FORMULA only (proportional to first earlier row that
+    // has both variant + MRP). If the weight can't be parsed from either
+    // variant name, we leave the MRP field blank so staff enters it manually.
+    // No fallback to the Stickers & MRP subtab here - that is reserved for
+    // the FIRST variant row (Rule 1) per user spec.
     if (field === 'variant' && val && opts.committed) {
       setProducts(prev => prev.map(p => {
         if (p.product_id !== pid) return p;
@@ -368,40 +375,11 @@ export default function DispatchPlanning({ dailyReqDate }) {
         if (!ref) return p;
 
         const ratio = computeRatioMrp(val, ref.variant, ref.mrp);
-        if (ratio == null) return p; // parse failed - API fallback handles this
+        if (ratio == null) return p; // parse failed -> leave blank
 
         const newVariants = current.map((v, i) => (i === index ? { ...v, mrp: ratio } : v));
         return recomputeProduct({ ...p, variants: newVariants });
       }));
-
-      // API fallback: only when ratio-based fill didn't apply (row still empty)
-      (async () => {
-        try {
-          const currentProduct = productsRef.current?.find(pp => pp.product_id === pid);
-          const currentRow = currentProduct?.variants?.[index];
-          const stillEmpty = currentRow
-            && (currentRow.mrp === '' || currentRow.mrp == null || Number(currentRow.mrp) === 0);
-          if (!stillEmpty) return;
-
-          const res = await api.get(
-            `/api/dispatch-plans/last-mrp?product_id=${encodeURIComponent(pid)}&variant=${encodeURIComponent(val)}`,
-          );
-          const mrp = Number(res.data?.mrp || 0);
-          if (mrp > 0) {
-            setProducts(prev => prev.map(p => {
-              if (p.product_id !== pid) return p;
-              const newVariants = (p.variants || []).map((v, i) => {
-                if (i !== index) return v;
-                if (v.mrp === '' || v.mrp == null || Number(v.mrp) === 0) {
-                  return { ...v, mrp };
-                }
-                return v;
-              });
-              return recomputeProduct({ ...p, variants: newVariants });
-            }));
-          }
-        } catch (_) { /* silent - keep MRP as-is */ }
-      })();
     }
   };
 

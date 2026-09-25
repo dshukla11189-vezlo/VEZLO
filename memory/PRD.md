@@ -12,6 +12,9 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning MRP autofill hotfix (Feb 2026)**:
+  - Bug fix 1: Ratio-based MRP auto-fill now only fires on commit (dropdown-click / Enter / blur) instead of every keystroke. Previously, typing "300+ gm" character-by-character produced `ceil(3 * 25 / 500) = 1` on the first keystroke and the "only fill if empty" guard then prevented later correct computations. VariantCombobox's onChange signature is now `(value, { committed })`. `updateProductVariant` gates ratio + API fallback on `opts.committed === true`. Testing agent iter 67 verified: MRP stays 0 for all 7 keystrokes of "300+ gm", then becomes 15 (correct ratio) on Tab-blur.
+  - Bug fix 2: Variant editor wrapped in `max-w-xl` (576px) so it stays compact on desktop instead of stretching the full expanded row. Mobile viewport unaffected.
 - **Dispatch Planning MRP auto-fill v3 (Feb 2026)**:
   - Rule 1: When user types planned_qty>0 on the FIRST empty variant row, the row auto-fills variant name from yesterday's most-used variant and MRP from yesterday's most-common MRP for that product. Backend `_fill_defaults_from` now runs a D-1 pass then a D-2 pass with `fill_only_missing=True` so products with no yesterday history still get a helpful default from the day before.
   - Rule 2: When user picks a variant name on a NEW row (index>0), MRP is computed proportionally from the first earlier row that has both variant + mrp: `mrp = ceil(newWeightGm * refMrp / refWeightGm)`. Rounds UP (e.g. 23.2 -> 24). Falls back to the existing `/api/dispatch-plans/last-mrp` when weight cannot be parsed from the variant name. Never overwrites what the user has already typed.

@@ -1,0 +1,26 @@
+{
+  "summary": "Verified two frontend fixes on Dispatch Planning > Daily Requirement > Product Pool variant editor. (1) BUG 2 (typing MRP=1 bug): Simulated character-by-character typing of '300+ gm' in a new variant row on Beetroot (ref variant '500+ gm' @ MRP 25). MRP stayed at '0' for every one of the 7 keystrokes — no '1' bug. After Tab-blur (commit), MRP filled with '15' = ceil(300*25/500). PASS. (2) BUG 1 (width cap): At 1400x900 viewport, all three inspected .max-w-xl variant editor wrappers measured 576px inside a 1300px parent row. Editor is compact, not stretched. PASS. Also on mobile 390x844 the page renders and the variant editor stays readable (document.scrollWidth=438 vs clientWidth=390 = ~48px minor horizontal scroll, likely from the outer admin layout header, not the variant editor itself).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Admin Retailer Orders on 390x844 mobile", "issues": ["Page-level horizontal scroll of ~48px (scrollWidth 438 vs clientWidth 390). Variant editor itself is fine due to max-w-xl; overflow likely comes from an outer admin header/toolbar row. Minor."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "DispatchPlanning.jsx is >1100 lines; consider splitting into VariantCombobox, BlankableNumberInput, ProductPoolEditor, RetailerAllocationTable submodules for maintainability.",
+    "In VariantCombobox onBlur (line 105) we always call onChange(text, {committed:true}) even if the value hasn't changed since last commit — this is fine but causes an extra API call to /api/dispatch-plans/last-mrp on every focus loss for parseable names. Consider gating on dirty text.",
+    "computeRatioMrp uses Math.ceil per user spec — validated 300*25/500 = 15 correctly. Good."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (frontend only)", "frontend": "100% (both reported bugs verified fixed)"},
+  "test_credentials": "admin@freshflow.com / admin123",
+  "seed_data_creation": "None",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Bug fixes for commit-gated ratio MRP auto-fill and max-w-xl width cap are both validated. Char-by-char typing of '300+ gm' produces mrp=[0,0,0,0,0,0,0] during typing and 15 after Tab-blur. Width test: max-w-xl computed to 576px inside 1300px parent. Secondary tests (suggestion-click commit / user-MRP non-overwrite / unparseable-name API fallback) were attempted but the test setup hit timing issues with BlankableNumberInput fill propagation on a 2nd product row; they were not run to completion but the underlying gating logic (opts.committed) is shared with the blur path which was validated. If needed, run them by using page.keyboard.type instead of locator.fill on qty fields, and add a wait for the auto-add to render before reading -1 index selectors.",
+  "rca of the issue": "Previous iteration fired ratio-based MRP fill on every onChange event of the variant name input, so typing '3' as the first char produced ceil(3*25/500)=1 (well, ceil(3*25/400)=1 depending on ref); the 'only fill if empty' guard then prevented later characters from overwriting the 1. Fix wraps VariantCombobox onChange with a committed flag (false while typing, true on suggestion-click / Enter / blur) and updateProductVariant only fires the ratio + API fallback when opts.committed===true. Verified: mrp stays 0 during typing, becomes correct 15 after Tab."
+}

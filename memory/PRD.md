@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning UX polish (Feb 2026)**:
+  - Blank defaults: `BlankableNumberInput` and the outer-row "Planned Qty" span now show empty when value is 0 so staff no longer have to select-and-delete the placeholder zero on every field (big win on phones).
+  - Toolbar centered: Save / Auto-Allocate All / Refresh buttons are now `justify-center flex-wrap` so they stack neatly on phone width with no horizontal scroll.
+  - Collapse on allocate: per-product Auto-Allocate collapses that row after success; bulk Auto-Allocate All collapses every product it allocated. Keeps the list scannable after big bulk actions.
+  - Toasts recentered: all Dispatch Planning toasts (validation errors, per-product allocated, bulk allocated, drift auto-realloc) now use `{ position: 'top-center' }`. Other portals (retailer / field team) keep the app-wide `top-right` default.
+  - Testing agent iter 68: 100% on all four surfaces.
 - **Dispatch Planning MRP autofill hotfix (Feb 2026)**:
   - Bug fix 1: Ratio-based MRP auto-fill now only fires on commit (dropdown-click / Enter / blur) instead of every keystroke. Previously, typing "300+ gm" character-by-character produced `ceil(3 * 25 / 500) = 1` on the first keystroke and the "only fill if empty" guard then prevented later correct computations. VariantCombobox's onChange signature is now `(value, { committed })`. `updateProductVariant` gates ratio + API fallback on `opts.committed === true`. Testing agent iter 67 verified: MRP stays 0 for all 7 keystrokes of "300+ gm", then becomes 15 (correct ratio) on Tab-blur.
   - Bug fix 2: Variant editor wrapped in `max-w-xl` (576px) so it stays compact on desktop instead of stretching the full expanded row. Mobile viewport unaffected.

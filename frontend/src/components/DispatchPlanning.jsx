@@ -885,11 +885,11 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                   data-testid={`planned-total-${p.product_id}`}
                                   title="Sum of retailer Planned Qty (auto-updated)"
                                 >
-                                  {Number.isFinite(Number(p.planned_total_qty))
+                                  {Number(p.planned_total_qty) > 0
                                     ? (Number.isInteger(Number(p.planned_total_qty))
                                         ? Number(p.planned_total_qty)
                                         : Number(p.planned_total_qty).toFixed(2))
-                                    : 0}
+                                    : ''}
                                 </span>
                               </td>
                               <td className="p-2" onClick={e => e.stopPropagation()}>

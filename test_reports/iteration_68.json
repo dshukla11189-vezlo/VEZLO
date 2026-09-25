@@ -1,0 +1,28 @@
+{
+  "summary": "Verified all 4 UX changes in Dispatch Planning tab. (1) BLANK DEFAULTS: BlankableNumberInput shows empty string for qty when saved value is 0 (variant-qty-0 = ''; retailer-planned = ''). MRP fields showed 25/20 because product row already had non-zero default_mrp - which is expected (blank rule fires only when value is 0). (2) CENTERED TOOLBAR: Outer toolbar div carries 'flex flex-wrap items-center justify-center gap-2 pb-2 border-b' on both 1400x900 and 390x844. On 390x844 iPhone viewport documentElement scrollWidth==clientWidth==390 -> NO horizontal scroll. Toolbar box centered (x=29, width=332 in 390 viewport). (3) AUTO-ALLOCATE COLLAPSE: Per-product auto-allocate on pid eb4d1b38 with qty=5 succeeded and variant-qty input was gone from DOM after response (row collapsed). Row re-opens on click. Bulk Auto-Allocate All also collapsed the expanded row (pid b7663ac4). (4) TOAST POSITIONS: Confirmed TWO sonner Toaster containers now exist in DOM - the global one (y=top x=right) and a per-toast override container (y=top x=center). All Dispatch Planning toasts (validation error 'Enter planned qty...', per-product success 'Allocated N across N retailers', bulk success 'Auto-allocated N products') rendered in the top-center container, count=1 in x=center and 0 in x=right after each trigger. Regression (ratio MRP rules 1/2) not re-verified per iteration note - iter 67 already validated and this iteration did not touch that code path.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Dispatch Planning outer row - Planned Qty cell", "issues": ["Product-level Planned Qty display (data-testid planned-total-<pid>) is a read-only <span>, and it renders literal '0' when the pool total is 0. The problem statement asks the product-level Planned Qty in the outer row to 'also show blank when total pool is 0'. Since this element is a computed <span> not an input, the BlankableNumberInput isBlankish rule does not apply. Minor - low impact because it is not an input field the user has to select-and-delete on mobile. If parity is required, render an empty string (or '-') when planned_total_qty is 0 in DispatchPlanning.jsx line ~888."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: If strict blank parity is wanted for the outer-row Planned Qty span, replace the {Number.isFinite(...) ? ... : 0} branch at DispatchPlanning.jsx line 888 with a '' fallback when planned_total_qty is 0."
+  ],
+  "critical_code_review_comments": [
+    "Two sonner <Toaster> instances now co-exist in DOM (global top-right + per-toast top-center override). Sonner does not strictly need two containers - passing {position: 'top-center'} on a single global Toaster works, but multiple positions require multiple mount points, so current implementation is acceptable. Just confirm no duplicated toasts across the two containers under stress (single toast observed in tests, no duplication).",
+    "DispatchPlanning.jsx has grown to ~1123 lines. Prior review still applies: split into VariantCombobox, BlankableNumberInput, ProductPoolEditor, RetailerAllocationTable submodules.",
+    "BlankableNumberInput.isBlankish treats Number(value) === 0 as blank; this also blanks freshly-typed '0' after a re-render round-trip. Not a bug for current flow (validation treats blank as 0 anyway) but worth noting for future flows that need to distinguish 'unset' from 'explicit 0'."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (frontend only)", "frontend": "100% on the 4 requested UX changes; 1 minor gap (outer-row product Planned Qty span still shows literal '0')."},
+  "test_credentials": "admin@freshflow.com / admin123",
+  "seed_data_creation": "None. Test filled qty=5 on one product and qty=3 on a second product to trigger per-product and bulk auto-allocate; changes were not saved.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 4 UX polish changes for iteration 68 verified live on preview. Per-product Auto-Allocate collapses the row on success (setExpanded(false) took effect - variant-qty-<pid>-0 vanished from DOM). Auto-Allocate All also collapses every allocated product. Sonner mounted with two <Toaster> containers (top-right global from App.js:257, plus per-toast override to top-center via {position:'top-center'} in DispatchPlanning). If regression on Save toast position is needed later, note that Save currently uses default global toaster (top-right), not overridden - matches spec which said 'Save toasts are unchanged'.",
+  "rca of the issue": "N/A - no bugs found for the 4 requested UX items."
+}

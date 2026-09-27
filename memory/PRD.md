@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Pending Payments popup: count only invoices with real balance (Feb 2026)**:
+  - Bug reported for retailer Anjali: the "Pending Payments — By Retailer" modal showed 7 invoices under her name but the Invoices tab showed fewer. Root cause: `GET /api/retailer-invoices/pending-breakdown` counted every doc with `status in [pending, partial]`, even ones already fully covered by payments + credit-note adjustments (`net_payable - paid - total_credit_adjusted <= 0`) but still carrying the stale status. `pending_amount` correctly filtered those out with a post-group `$match > 0.5` but the count kept summing them.
+  - Fix: rewrote the aggregation in `/app/backend/routes/retailer_portal.py` to compute `_remaining` per invoice inside `$addFields` and drop rows where `_remaining <= 0.5` BEFORE the `$group`. Both amount and count now line up, using the same set of docs.
+  - Verified live: Anjali went from 6 counted (screenshot showed 7 under a slightly different snapshot) down to 2, which matches her true real-balance invoices (241.40 + 711.45 = 952.85).
+  - Regression: `/app/backend/tests/test_pending_breakdown_zombie_invoices.py` seeds 3 invoices (2 real-balance + 1 zombie fully covered by CN) and asserts the endpoint returns `pending_invoice_count=2` and `pending_amount=1000`. Passes.
 - **Rejection Details modal: categorized, collapsible view (Feb 2026)**:
   - The admin's "Rejection Details" modal (opened from Retailer Orders -> Weekly Rejections chart -> View Details) was a flat table of 100+ products, hard to scan.
   - New behavior: L1 is now grouped by product `category` (Fruits, Exotic, Vegetables, Sprouts, Flowers, Others, Uncategorized) with a nested collapsible for `product_type` (Hard, Semi Hard, Leafy, Other) so Vegetables specifically bifurcates as the admin requested. Categories are collapsed by default; each header shows product count, total rejected qty, supplied qty, rejection %, and value.

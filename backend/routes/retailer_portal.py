@@ -5340,10 +5340,12 @@ async def get_retailer_invoices_pending_breakdown(
 
     pipeline = [
         {"$match": match},
-        {"$group": {
-            "_id": "$retailer_id",
-            "retailer_name": {"$first": "$retailer_name"},
-            "pending_amount": {"$sum": {
+        # Compute per-invoice remaining once, then aggregate. This keeps the
+        # count in sync with the amount: an invoice that is fully covered by
+        # payments + credit-note adjustments (remaining <= 0) but still
+        # carries a stale `status: pending/partial` MUST NOT be counted.
+        {"$addFields": {
+            "_remaining": {
                 "$max": [
                     0,
                     {"$subtract": [
@@ -5354,10 +5356,17 @@ async def get_retailer_invoices_pending_breakdown(
                         {"$ifNull": ["$total_credit_adjusted", 0]},
                     ]}
                 ]
-            }},
+            }
+        }},
+        # Drop rounding fuzz at the invoice level so both amount and count
+        # exclude the same set of docs.
+        {"$match": {"_remaining": {"$gt": 0.5}}},
+        {"$group": {
+            "_id": "$retailer_id",
+            "retailer_name": {"$first": "$retailer_name"},
+            "pending_amount": {"$sum": "$_remaining"},
             "pending_invoice_count": {"$sum": 1},
         }},
-        {"$match": {"pending_amount": {"$gt": 0.5}}},  # drop rounding fuzz
         {"$sort": {"pending_amount": -1}},
     ]
 

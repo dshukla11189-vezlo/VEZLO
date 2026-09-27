@@ -411,6 +411,23 @@ export default function DispatchPlanning({ dailyReqDate }) {
   const buildAllocPayload = (p) => {
     const variants = (p.variants || []).filter(v => parseNum(v.planned_qty) > 0);
     if (!variants.length) return null;
+    // Collect variant_indents per retailer from the primary row (the loader
+    // puts the breakdown on is_primary=true rows only).
+    const variantIndentsByRid = {};
+    (p.retailers || []).forEach(r => {
+      if (!r.retailer_id) return;
+      if (variantIndentsByRid[r.retailer_id]) return;
+      const vi = Array.isArray(r.variant_indents) ? r.variant_indents : [];
+      if (vi.length > 0) {
+        variantIndentsByRid[r.retailer_id] = vi
+          .filter(x => parseNum(x?.qty) > 0)
+          .map(x => ({
+            variant_id: x?.variant_id || '',
+            variant_name: x?.variant_name || '',
+            qty: parseNum(x?.qty),
+          }));
+      }
+    });
     const seen = new Set();
     const retailersDedup = [];
     (p.retailers || []).forEach(r => {
@@ -421,6 +438,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
         retailer_name: r.retailer_name,
         indent_qty: parseNum(r.indent_qty),
         planned_qty: 0,
+        variant_indents: variantIndentsByRid[r.retailer_id] || [],
       });
     });
     return {

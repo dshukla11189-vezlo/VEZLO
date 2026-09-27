@@ -54,6 +54,24 @@ router = APIRouter(tags=["retailer_portal"])
 
 
 # ============================================================================
+# BACKDATED INVOICE EDIT PERMISSION
+# ============================================================================
+# Admins can always edit/delete/regenerate backdated invoices. In addition,
+# specific staff users can be granted the same permission by adding their
+# email here. Keep the list tight - it bypasses the same-day restriction
+# that otherwise applies to non-admin roles.
+BACKDATED_INVOICE_STAFF_EMAILS = {"samrathsalunke2@gmail.com"}
+
+
+def _can_edit_backdated_invoice(current_user: dict) -> bool:
+    """Admins always can; specific staff emails are allow-listed."""
+    if (current_user or {}).get("role") == "admin":
+        return True
+    email = ((current_user or {}).get("email") or "").strip().lower()
+    return email in BACKDATED_INVOICE_STAFF_EMAILS
+
+
+# ============================================================================
 # ATOMIC CREDIT NOTE NUMBER GENERATOR
 # ============================================================================
 async def get_next_credit_note_number(db_instance, retailer_prefix: str) -> str:
@@ -6164,7 +6182,7 @@ async def update_retailer_invoice(invoice_id: str, input: dict, current_user: di
     
     # Enforce same-day edit rule for non-admin users ONLY for 100% upfront retailers
     # Admin can edit any invoice, staff can only edit same-day invoices for 100% upfront retailers
-    if current_user["role"] != "admin" and is_100_upfront:
+    if not _can_edit_backdated_invoice(current_user) and is_100_upfront:
         today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         invoice_date = invoice.get("invoice_date", "")[:10]
         if invoice_date != today:
@@ -6225,14 +6243,14 @@ async def delete_retailer_invoice(invoice_id: str, current_user: dict = Depends(
     invoice_date = invoice.get("invoice_date", "")[:10]
     is_backdated = invoice_date < today
     
-    if is_backdated and current_user["role"] != "admin":
+    if is_backdated and not _can_edit_backdated_invoice(current_user):
         raise HTTPException(
             status_code=403, 
             detail="Only admin can delete backdated invoices. Contact admin for older invoices."
         )
     
     # For 100% upfront retailers, additional same-day check for staff
-    if current_user["role"] != "admin" and is_100_upfront and is_backdated:
+    if not _can_edit_backdated_invoice(current_user) and is_100_upfront and is_backdated:
         raise HTTPException(
             status_code=403, 
             detail="Staff can only delete same-day invoices for 100% upfront retailers. Contact admin for older invoices."
@@ -6386,8 +6404,8 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
         "remarks": "..."          # Optional: additional remarks
     }
     """
-    # Only admin can regenerate backdated invoices
-    if current_user["role"] != "admin":
+    # Only admin (or allow-listed staff) can regenerate backdated invoices
+    if not _can_edit_backdated_invoice(current_user):
         raise HTTPException(status_code=403, detail="Only admin can regenerate backdated invoices")
     
     # Get the original invoice

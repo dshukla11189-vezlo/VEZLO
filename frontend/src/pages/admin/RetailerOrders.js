@@ -2053,15 +2053,29 @@ export default function RetailerOrders() {
     return 'staff';
   };
 
+  // Admin can always edit/delete backdated invoices. In addition, specific
+  // staff emails are allow-listed for the same permission. Keep this list
+  // in sync with BACKDATED_INVOICE_STAFF_EMAILS in retailer_portal.py.
+  const BACKDATED_INVOICE_STAFF_EMAILS = new Set(['samrathsalunke2@gmail.com']);
+  const hasBackdatedInvoiceAccess = () => {
+    if (getCurrentUserRole() === 'admin') return true;
+    try {
+      const userData = localStorage.getItem('user');
+      if (!userData) return false;
+      const email = (JSON.parse(userData).email || '').trim().toLowerCase();
+      return BACKDATED_INVOICE_STAFF_EMAILS.has(email);
+    } catch (e) {
+      return false;
+    }
+  };
+
   // Check if invoice can be edited/deleted based on date, user role, and retailer payment model
   // For 100% upfront retailers: Same-day invoices editable by staff/admin, older invoices only by admin
   // For other retailers: Always editable by staff/admin (no date restriction)
   const canEditDeleteInvoice = (invoice) => {
-    const userRole = getCurrentUserRole();
-    
-    // Admin can always edit/delete any invoice
-    if (userRole === 'admin') return true;
-    
+    // Admin (or allow-listed staff) can always edit/delete any invoice
+    if (hasBackdatedInvoiceAccess()) return true;
+
     // Non-admin users (staff, etc.) can only edit/delete TODAY's invoices (IST timezone)
     const todayIST = getISTDate(); // Uses IST timezone, not system timezone
     const invoiceDate = invoice.invoice_date?.split('T')[0] || '';
@@ -14726,7 +14740,7 @@ export default function RetailerOrders() {
                                   <RefreshCw size={14} className="text-purple-600" />
                                 </Button>
                                 {/* Regenerate button - preserves payments, credit notes, date and invoice number */}
-                                {getCurrentUserRole() === 'admin' && (
+                                {hasBackdatedInvoiceAccess() && (
                                   <Button 
                                     size="sm" 
                                     variant="ghost" 

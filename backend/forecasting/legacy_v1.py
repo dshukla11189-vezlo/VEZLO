@@ -108,6 +108,20 @@ async def generate_auto_indent_v1(db, retailer: dict, target_date) -> dict:
     if not indent_items:
         return {"success": False, "message": f"No products with positive sales for {retailer_name}"}
 
+    # Drop products that admin has disabled from the Retailer Catalogue.
+    from .service import _get_disabled_catalogue_product_ids
+    disabled_pids = await _get_disabled_catalogue_product_ids(db)
+    if disabled_pids:
+        indent_items = [it for it in indent_items if it.get("product_id") not in disabled_pids]
+        if not indent_items:
+            return {
+                "success": False,
+                "message": (
+                    f"All forecast products for {retailer_name} are currently "
+                    "disabled from the Retailer Catalogue."
+                ),
+            }
+
     indent_items.sort(key=lambda x: x["product_name"])
 
     remarks_parts = []

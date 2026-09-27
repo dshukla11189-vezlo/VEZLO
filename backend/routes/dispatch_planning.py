@@ -20,6 +20,14 @@ router = APIRouter()
 
 # ================= Models =================
 
+class VariantIndentEntry(BaseModel):
+    """Per-variant slice of a retailer's indent. Used by Auto-Allocate to
+    honor multi-variant indents (e.g. 10 pkts 500g + 15 pkts 1kg)."""
+    variant_id: Optional[str] = ""
+    variant_name: Optional[str] = ""
+    qty: float = 0
+
+
 class RetailerAllocation(BaseModel):
     retailer_id: str
     retailer_name: Optional[str] = None
@@ -28,6 +36,10 @@ class RetailerAllocation(BaseModel):
     variant: Optional[str] = ""       # variant NAME shown to staff, e.g. "500g"
     variant_id: Optional[str] = ""    # optional canonical variant id
     mrp: Optional[float] = 0
+    # When a retailer's indent covers multiple variants of the same product,
+    # this list carries the per-variant breakdown so Auto-Allocate assigns
+    # each variant proportionally.
+    variant_indents: Optional[List[VariantIndentEntry]] = None
 
 
 class ProductVariantEntry(BaseModel):
@@ -341,6 +353,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 continue
             qty = float(item.get("quantity", item.get("indent_qty", 0)) or 0)
             variant_id = item.get("variant_id") or item.get("packaging_id") or ""
+            variant_name_from_item = item.get("variant_name") or ""
             meta = product_meta.get(pid) or {}
             if pid not in product_agg:
                 product_agg[pid] = {
@@ -350,11 +363,34 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     "retailers": {},
                 }
             r_slot = product_agg[pid]["retailers"].setdefault(
-                rid, {"indent_qty": 0, "variant_id": variant_id, "retailer_name": retailer_name_map.get(rid) or ind.get("retailer_name", "Unknown")}
+                rid,
+                {
+                    "indent_qty": 0,
+                    "variant_id": variant_id,
+                    "retailer_name": retailer_name_map.get(rid) or ind.get("retailer_name", "Unknown"),
+                    # Per-variant breakdown so multi-variant indents (e.g. 10 pkts 500g + 15 pkts 1kg)
+                    # can be honored during Auto-Allocate. Keyed by (variant_id, variant_name).
+                    "variant_indents": [],
+                },
             )
             r_slot["indent_qty"] += qty
             if not r_slot.get("variant_id") and variant_id:
                 r_slot["variant_id"] = variant_id
+            if qty > 0:
+                # Merge into an existing entry if same variant_id+variant_name, else append.
+                vname_final = variant_name_from_item or variant_name_map.get(variant_id, "")
+                merged = False
+                for vi in r_slot["variant_indents"]:
+                    if (vi.get("variant_id") or "") == (variant_id or "") and (vi.get("variant_name") or "") == (vname_final or ""):
+                        vi["qty"] = float(vi.get("qty") or 0) + qty
+                        merged = True
+                        break
+                if not merged:
+                    r_slot["variant_indents"].append({
+                        "variant_id": variant_id or "",
+                        "variant_name": vname_final,
+                        "qty": qty,
+                    })
 
     # 3. Load saved dispatch_plans for the date and overlay
     saved_plans = await db.dispatch_plans.find({"plan_date": date}, {"_id": 0}).to_list(5000)
@@ -375,6 +411,17 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             indent_qty = round(r_slot["indent_qty"], 3)
             indent_total += indent_qty
             saved_lines = saved_lines_by_rid.get(rid) or []
+            # Multi-variant indent breakdown (e.g. 10 pkts 500g + 15 pkts 1kg)
+            # so Auto-Allocate can honor the variant split.
+            v_indents = [
+                {
+                    "variant_id": vi.get("variant_id") or "",
+                    "variant_name": vi.get("variant_name") or "",
+                    "qty": round(float(vi.get("qty") or 0), 3),
+                }
+                for vi in (r_slot.get("variant_indents") or [])
+                if float(vi.get("qty") or 0) > 0
+            ]
 
             if saved_lines:
                 # Fan out saved lines - preserves add-another-variant edits
@@ -395,6 +442,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                         "variant_id": variant_id,
                         "variant": variant_name,
                         "mrp": round(float(mrp or 0), 2),
+                        "variant_indents": v_indents if i == 0 else [],
                     })
             else:
                 variant_id = r_slot.get("variant_id") or ""
@@ -414,6 +462,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                     "variant_id": variant_id,
                     "variant": variant_name,
                     "mrp": round(float(mrp or 0), 2),
+                    "variant_indents": v_indents,
                 })
 
         # Sort retailers by name for stable UI (keep sub-lines together)
@@ -706,6 +755,106 @@ async def _lifetime_rejection_pct_for_product(product_id: str) -> dict:
     return out
 
 
+def _match_variant_in_stock(variant_indent: dict, variant_stock: list) -> Optional[dict]:
+    """Match a retailer's variant_indent entry to one of the pool's variant
+    stock entries by variant_id first, then case-insensitive variant name."""
+    vid = (variant_indent.get("variant_id") or "").strip()
+    vname = (variant_indent.get("variant_name") or "").strip().lower()
+    if vid:
+        for s in variant_stock:
+            if (s.get("variant_id") or "") == vid:
+                return s
+    if vname:
+        for s in variant_stock:
+            if ((s.get("variant") or "").strip().lower()) == vname:
+                return s
+    return None
+
+
+def _split_alloc_across_variants(alloc_qty: float, variant_indents: list, variant_stock: list) -> Optional[list]:
+    """Distribute `alloc_qty` across the variants the retailer specifically
+    asked for (variant_indents), proportional to their per-variant indent.
+    Respects and mutates variant_stock[]['remaining'].
+
+    Returns a list of {variant, variant_id, mrp, planned_qty} rows or None
+    if no matching variant stock could be found (caller then falls back to
+    the legacy single-variant assignment).
+    """
+    matched = []
+    total_req = 0.0
+    for vi in (variant_indents or []):
+        req = float(vi.get("qty") or 0)
+        if req <= 0:
+            continue
+        stock = _match_variant_in_stock(vi, variant_stock)
+        if stock is None:
+            continue
+        matched.append({"stock": stock, "req": req})
+        total_req += req
+
+    if not matched or total_req <= 0 or alloc_qty <= 0:
+        return None
+
+    # Integer allocations use largest-remainder rounding so the split sums
+    # exactly to alloc_qty. Float allocs use proportional rounding.
+    is_int = abs(alloc_qty - round(alloc_qty)) < 1e-9
+    rows = []
+    if is_int:
+        int_qty = int(round(alloc_qty))
+        proportions = [int_qty * m["req"] / total_req for m in matched]
+        floors = [int(math.floor(p)) for p in proportions]
+        # Cap each by remaining stock (integer floor of remaining)
+        for i, m in enumerate(matched):
+            cap = int(math.floor(m["stock"]["remaining"] + 1e-9))
+            if floors[i] > cap:
+                floors[i] = cap
+        remainder = int_qty - sum(floors)
+        # Distribute the remainder to entries with largest fractional part
+        # that still have stock available. Loop guards against runaway.
+        fracs_order = sorted(range(len(matched)), key=lambda i: -(proportions[i] - math.floor(proportions[i])))
+        while remainder > 0:
+            placed = False
+            for i in fracs_order:
+                cap = int(math.floor(matched[i]["stock"]["remaining"] + 1e-9)) - floors[i]
+                if cap > 0:
+                    floors[i] += 1
+                    remainder -= 1
+                    placed = True
+                    if remainder == 0:
+                        break
+            if not placed:
+                break
+        for i, m in enumerate(matched):
+            if floors[i] <= 0:
+                continue
+            m["stock"]["remaining"] = round(m["stock"]["remaining"] - floors[i], 3)
+            rows.append({
+                "variant": m["stock"]["variant"],
+                "variant_id": m["stock"]["variant_id"],
+                "mrp": m["stock"]["mrp"],
+                "planned_qty": floors[i],
+            })
+    else:
+        remaining_to_give = alloc_qty
+        for m in matched:
+            if remaining_to_give <= 0.001:
+                break
+            share = alloc_qty * m["req"] / total_req
+            take = round(min(share, m["stock"]["remaining"], remaining_to_give), 3)
+            if take <= 0:
+                continue
+            m["stock"]["remaining"] = round(m["stock"]["remaining"] - take, 3)
+            remaining_to_give -= take
+            rows.append({
+                "variant": m["stock"]["variant"],
+                "variant_id": m["stock"]["variant_id"],
+                "mrp": m["stock"]["mrp"],
+                "planned_qty": take,
+            })
+
+    return rows if rows else None
+
+
 def _run_auto_allocation(
     variants: list,
     retailers: list,
@@ -793,7 +942,12 @@ def _run_auto_allocation(
             if not distributed:
                 break
 
-    # STEP (e) Variant assignment - prefer one variant per retailer
+    # STEP (e) Variant assignment.
+    # Priority:
+    #   1. If the retailer's indent covered specific variants (variant_indents),
+    #      split their allocated qty across those variants proportionally.
+    #   2. Otherwise fall back to the legacy single-variant assignment where
+    #      we pick the variant with enough remaining stock to cover the qty.
     # Sort retailers by allocation qty DESC so bigger ones grab whole variants first
     variant_stock = [
         {
@@ -821,7 +975,51 @@ def _run_auto_allocation(
             })
             continue
 
-        # Prefer a variant that has ENOUGH remaining to take the WHOLE qty (whole-in-one)
+        # Rule 1: honor per-variant indent breakdown (e.g. 10 pkts 500g + 15 pkts 1kg)
+        split_rows = _split_alloc_across_variants(qty, retailer.get("variant_indents") or [], variant_stock)
+        if split_rows:
+            # Emit one row per assigned variant. Indent_qty rides on the first row only.
+            for i, sr in enumerate(split_rows):
+                result.append({
+                    "retailer_id": rid,
+                    "retailer_name": retailer.get("retailer_name", ""),
+                    "indent_qty": float(retailer.get("indent_qty") or 0) if i == 0 else 0,
+                    "planned_qty": sr["planned_qty"],
+                    "variant": sr["variant"],
+                    "variant_id": sr["variant_id"],
+                    "mrp": sr["mrp"],
+                })
+            # If split_rows underserved (variant stock ran out earlier for a
+            # requested variant), the shortfall stays with the retailer as
+            # zero across the remaining ask - we don't spillover to other
+            # variants because the retailer explicitly asked for these ones.
+            assigned = sum(sr["planned_qty"] for sr in split_rows)
+            shortfall = round(qty - assigned, 3)
+            if shortfall > 0.001:
+                # Spill leftover onto whatever variant has the most stock so
+                # the retailer isn't shorted just because their preferred
+                # variant is empty in the pool.
+                variant_stock.sort(key=lambda v: -v["remaining"])
+                for v in variant_stock:
+                    if shortfall <= 0.001:
+                        break
+                    take = round(min(v["remaining"], shortfall), 3)
+                    if take <= 0:
+                        continue
+                    v["remaining"] = round(v["remaining"] - take, 3)
+                    shortfall -= take
+                    result.append({
+                        "retailer_id": rid,
+                        "retailer_name": retailer.get("retailer_name", ""),
+                        "indent_qty": 0,
+                        "planned_qty": take,
+                        "variant": v["variant"],
+                        "variant_id": v["variant_id"],
+                        "mrp": v["mrp"],
+                    })
+            continue
+
+        # Rule 2: legacy - prefer a variant that has ENOUGH remaining to take the WHOLE qty
         chosen = None
         for v in variant_stock:
             if v["remaining"] + 1e-6 >= qty:
@@ -876,19 +1074,35 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
     category_map = {rid: (m.get("category") or "") for rid, m in meta.items()}
     rejection_pct_map = await _lifetime_rejection_pct_for_product(input.product_id)
 
-    # Dedupe retailer list by retailer_id (multiple sub-lines from add-another-variant)
+    # Dedupe retailer list by retailer_id (multiple sub-lines from add-another-variant).
+    # Preserve the retailer's per-variant indent breakdown when provided so the
+    # allocator can honor multi-variant requests.
     seen = {}
     for r in input.retailers:
         rid = r.retailer_id
+        v_indents_raw = r.variant_indents or []
+        v_indents = [
+            {
+                "variant_id": (vi.variant_id or ""),
+                "variant_name": (vi.variant_name or ""),
+                "qty": float(vi.qty or 0),
+            }
+            for vi in v_indents_raw
+            if float(vi.qty or 0) > 0
+        ]
         if rid not in seen:
             seen[rid] = {
                 "retailer_id": rid,
                 "retailer_name": r.retailer_name or meta.get(rid, {}).get("name", ""),
                 "indent_qty": float(r.indent_qty or 0),
+                "variant_indents": v_indents,
             }
         else:
             # Aggregate indent from primary sub-line (only first carries it)
             seen[rid]["indent_qty"] = max(seen[rid]["indent_qty"], float(r.indent_qty or 0))
+            # Preserve variant_indents from whichever sub-line carried them.
+            if v_indents and not seen[rid].get("variant_indents"):
+                seen[rid]["variant_indents"] = v_indents
     retailers_deduped = list(seen.values())
 
     variants_in = [v.model_dump() for v in (input.variants or [])]
@@ -902,6 +1116,10 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
     # Enrich for frontend consumption (line_id, retailer_category, is_primary)
     counters = {}
     enriched = []
+    # Build a lookup so we can echo the retailer's variant_indents back on
+    # their primary row - subsequent re-allocations still see the multi-
+    # variant breakdown.
+    v_indents_by_rid = {r["retailer_id"]: (r.get("variant_indents") or []) for r in retailers_deduped}
     # Group by retailer to assign line_id + is_primary correctly
     ordered = []
     for row in allocated:
@@ -914,6 +1132,7 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
             "retailer_category": category_map.get(rid, ""),
             "is_primary": idx == 0,
             "indent_qty": row.get("indent_qty", 0) if idx == 0 else 0,
+            "variant_indents": v_indents_by_rid.get(rid, []) if idx == 0 else [],
         })
         ordered.append(rid)
 
@@ -933,6 +1152,7 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
             "variant": variants_in[0]["variant"] if variants_in else "",
             "variant_id": variants_in[0]["variant_id"] if variants_in else "",
             "mrp": variants_in[0]["mrp"] if variants_in else 0,
+            "variant_indents": r.get("variant_indents") or [],
         })
 
     # Sort by retailer_name for stable display, keeping sub-lines together

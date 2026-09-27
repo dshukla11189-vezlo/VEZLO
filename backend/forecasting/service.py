@@ -462,6 +462,28 @@ async def get_order_suggestions(
 # =============================================================================
 # Auto-Indent generation (v2 engine)
 # =============================================================================
+async def _get_disabled_catalogue_product_ids(db) -> set:
+    """Return the set of product_ids marked show_on_portal=False on the
+    retailer_catalogue. Auto-indent generation must NEVER surface these,
+    because the retailer cannot see or edit them from the portal - the
+    admin has explicitly hidden them.
+
+    Products missing from retailer_catalogue are treated as ENABLED (the
+    default state before an admin has toggled anything), so we look at
+    `show_on_portal == False` specifically, not "!= True".
+    """
+    disabled = set()
+    cursor = db.retailer_catalogue.find(
+        {"show_on_portal": False},
+        {"_id": 0, "product_id": 1},
+    )
+    async for doc in cursor:
+        pid = doc.get("product_id")
+        if pid:
+            disabled.add(pid)
+    return disabled
+
+
 async def _generate_auto_indent_v2(
     db,
     retailer: dict,
@@ -601,6 +623,53 @@ async def _generate_auto_indent_v2(
                 ),
                 "filtered_products": filtered_products,
             }
+
+    # Drop products that admin has disabled from the Retailer Catalogue
+    # (show_on_portal=False). These must never appear on an auto-indent
+    # because the retailer cannot see them on the portal.
+    disabled_pids = await _get_disabled_catalogue_product_ids(db)
+    if disabled_pids:
+        pre_count = len(items)
+        skipped_names = [it.get("product_name", "") for it in items if it.get("product_id") in disabled_pids]
+        items = [it for it in items if it.get("product_id") not in disabled_pids]
+        if len(items) < pre_count:
+            skipped = pre_count - len(items)
+            log.info(
+                f"[AUTO_INDENT] {retailer_name}: dropped {skipped} product(s) "
+                f"disabled from Retailer Catalogue ({', '.join(n for n in skipped_names if n)})"
+            )
+            # Record them in filtered_products so the summary is honest.
+            for it in list(filtered_products):
+                pass  # existing entries preserved
+            for pid in disabled_pids:
+                name = next((n for n in skipped_names if n), "")
+                # Skip if the product was already in filtered_products for
+                # a different reason (dormant/infrequent) - the disabled
+                # rule wins semantically but we don't want duplicates.
+                if any(fp.get("product_id") == pid for fp in filtered_products):
+                    continue
+                filtered_products.append({
+                    "product_id":   pid,
+                    "product_name": name,
+                    "reason":       "disabled_on_portal",
+                    "reason_label": "Disabled from Retailer Catalogue",
+                    "days_dispatched_30d": 0,
+                    "days_dispatched_7d":  0,
+                    "forecast_qty": 0,
+                    "alert_flag":   ALERT_NONE,
+                })
+
+    if not items:
+        # After portal-disabled filter, nothing left to indent.
+        return {
+            "success": False,
+            "message": (
+                f"All forecast products for {retailer_name} are currently "
+                "disabled from the Retailer Catalogue. Enable at least one "
+                "product from Products -> Retailer Catalogue to auto-indent."
+            ),
+            "filtered_products": filtered_products,
+        }
 
     # --- Compose remarks with model metadata ---
     remarks_parts = [

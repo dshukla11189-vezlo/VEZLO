@@ -681,6 +681,9 @@ export default function RetailerOrders() {
   const [adminRejectionDrilldownProduct, setAdminRejectionDrilldownProduct] = useState(null);
   const [adminRejectionDrilldownRetailer, setAdminRejectionDrilldownRetailer] = useState(null); // { retailer_id, retailer_name } for L3, null for L2-retailer / L2-date
   const [adminRejectionDetailsSearch, setAdminRejectionDetailsSearch] = useState('');
+  // Collapse state for the L1 categorized view. Keys: category name and
+  // `${category}::${product_type}` for the nested product_type sections.
+  const [adminRejectionExpanded, setAdminRejectionExpanded] = useState({});
   
   // Earnings Analytics state (uses same date filter as rejection loss)
   const [earningsChartViewMode, setEarningsChartViewMode] = useState('weekly'); // 'daily', 'weekly', 'monthly'
@@ -3624,13 +3627,27 @@ export default function RetailerOrders() {
       rejectedByProduct[pid].records.push(rej);
     });
 
+    // Product ID -> {category, product_type} lookup for grouping in the modal.
+    const productMetaById = {};
+    (products || []).forEach(p => {
+      if (p?.id) {
+        productMetaById[p.id] = {
+          category: p.category || 'Uncategorized',
+          product_type: p.product_type || 'Other',
+        };
+      }
+    });
+
     const productRows = Object.keys(rejectedByProduct).map(pid => {
       const rej = rejectedByProduct[pid];
       const supplied = suppliedByProduct[pid]?.supplied_qty || 0;
       const pct = supplied > 0 ? (rej.rejection_qty / supplied) * 100 : (rej.rejection_qty > 0 ? 100 : 0);
+      const meta = productMetaById[pid] || { category: 'Uncategorized', product_type: 'Other' };
       return {
         product_id: pid,
         product_name: rej.name,
+        category: meta.category,
+        product_type: meta.product_type,
         rejection_qty: rej.rejection_qty,
         supplied_qty: supplied,
         rejection_pct: pct,
@@ -3640,7 +3657,54 @@ export default function RetailerOrders() {
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
 
     return { productRows };
-  }, [rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer]);
+  }, [rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, products]);
+
+  // Group L1 product rows by category then product_type for the collapsible
+  // sectioned view. Matches admin request: Fruits / Exotic / Vegetables etc.,
+  // with Vegetables further bifurcated by Hard / Semi Hard / Leafy.
+  const adminRejectionDetailsGrouped = useMemo(() => {
+    const rows = adminRejectionDetailsData.productRows.filter(
+      r => !adminRejectionDetailsSearch || (r.product_name || '').toLowerCase().includes(adminRejectionDetailsSearch.toLowerCase())
+    );
+    // category -> { totals, subtypes: { product_type -> { totals, rows[] } } }
+    const cats = {};
+    rows.forEach(row => {
+      const c = row.category || 'Uncategorized';
+      const t = row.product_type || 'Other';
+      if (!cats[c]) cats[c] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, product_count: 0, subtypes: {} };
+      if (!cats[c].subtypes[t]) cats[c].subtypes[t] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, rows: [] };
+      cats[c].subtypes[t].rows.push(row);
+      cats[c].subtypes[t].rejection_qty += row.rejection_qty;
+      cats[c].subtypes[t].supplied_qty += row.supplied_qty;
+      cats[c].subtypes[t].rejection_value += row.rejection_value;
+      cats[c].rejection_qty += row.rejection_qty;
+      cats[c].supplied_qty += row.supplied_qty;
+      cats[c].rejection_value += row.rejection_value;
+      cats[c].product_count += 1;
+    });
+    // Stable, business-priority order for common categories; unknowns sink to the bottom.
+    const catOrder = ['Fruits', 'Exotic', 'Vegetables', 'Sprouts', 'Flowers', 'Others', 'Uncategorized'];
+    const typeOrder = ['Hard', 'Semi Hard', 'Leafy', 'Other'];
+    const orderIdx = (arr, name) => {
+      const i = arr.indexOf(name);
+      return i === -1 ? arr.length : i;
+    };
+    return Object.entries(cats)
+      .sort(([a], [b]) => orderIdx(catOrder, a) - orderIdx(catOrder, b) || a.localeCompare(b))
+      .map(([cat, data]) => ({
+        category: cat,
+        ...data,
+        rejection_pct: data.supplied_qty > 0 ? (data.rejection_qty / data.supplied_qty) * 100 : (data.rejection_qty > 0 ? 100 : 0),
+        subtypes: Object.entries(data.subtypes)
+          .sort(([a], [b]) => orderIdx(typeOrder, a) - orderIdx(typeOrder, b) || a.localeCompare(b))
+          .map(([subtype, sdata]) => ({
+            product_type: subtype,
+            ...sdata,
+            rejection_pct: sdata.supplied_qty > 0 ? (sdata.rejection_qty / sdata.supplied_qty) * 100 : (sdata.rejection_qty > 0 ? 100 : 0),
+            rows: sdata.rows.sort((a, b) => b.rejection_pct - a.rejection_pct),
+          })),
+      }));
+  }, [adminRejectionDetailsData, adminRejectionDetailsSearch]);
 
   // Admin Rejection Drilldown Dates (L2 date-wise breakdown for selected product)
   const adminRejectionDrilldownDates = useMemo(() => {
@@ -18847,7 +18911,7 @@ export default function RetailerOrders() {
         {/* ==================== ADMIN REJECTION DETAILS MODAL (Mirrors Retailer Portal Drilldown) ==================== */}
         {showAdminRejectionDetailsModal && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+            <div className="bg-white rounded-xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
               {/* Header */}
               <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-red-50">
                 <div className="flex items-center gap-2">
@@ -18888,6 +18952,7 @@ export default function RetailerOrders() {
                     setAdminRejectionDrilldownProduct(null); 
                     setAdminRejectionDrilldownRetailer(null);
                     setAdminRejectionDetailsSearch('');
+                    setAdminRejectionExpanded({});
                   }}
                   className="text-gray-500 hover:text-gray-700 text-xl font-bold"
                 >
@@ -18898,54 +18963,144 @@ export default function RetailerOrders() {
               {/* Body */}
               <div className="p-4 overflow-y-auto flex-1">
                 {!adminRejectionDrilldownProduct ? (
-                  /* L1: Product List */
+                  /* L1: Product List grouped by Category > Product Type */
                   <div>
                     <p className="text-xs text-gray-500 mb-3">
-                      Showing {adminRejectionDetailsData.productRows.filter(r => !adminRejectionDetailsSearch || (r.product_name || '').toLowerCase().includes(adminRejectionDetailsSearch.toLowerCase())).length} products with rejections 
-                      ({rejectionLossDateFrom} to {rejectionLossDateTo}). Click a row to see {selectedRetailer ? 'date-wise' : 'retailer-wise'} breakdown.
+                      Showing {adminRejectionDetailsData.productRows.filter(r => !adminRejectionDetailsSearch || (r.product_name || '').toLowerCase().includes(adminRejectionDetailsSearch.toLowerCase())).length} products with rejections
+                      ({rejectionLossDateFrom} to {rejectionLossDateTo}). Click a category to expand, then a product to see {selectedRetailer ? 'date-wise' : 'retailer-wise'} breakdown.
                     </p>
-                    <input
-                      type="text"
-                      placeholder="Search products..."
-                      value={adminRejectionDetailsSearch}
-                      onChange={(e) => setAdminRejectionDetailsSearch(e.target.value)}
-                      className="w-full px-3 py-2 mb-3 border border-gray-200 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-red-300"
-                    />
-                    <table className="w-full text-sm">
-                      <thead className="bg-red-50 sticky top-0">
-                        <tr>
-                          <th className="p-2 text-left font-medium text-gray-600">Product</th>
-                          <th className="p-2 text-right font-medium text-gray-600">Rejected Qty</th>
-                          <th className="p-2 text-right font-medium text-gray-600">Supplied Qty</th>
-                          <th className="p-2 text-right font-medium text-gray-600">Rejection %</th>
-                          <th className="p-2 text-right font-medium text-gray-600">Rejection Value</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {adminRejectionDetailsData.productRows
-                          .filter(r => !adminRejectionDetailsSearch || (r.product_name || '').toLowerCase().includes(adminRejectionDetailsSearch.toLowerCase()))
-                          .map((row, idx) => (
-                          <tr 
-                            key={row.product_id}
-                            onClick={() => { setAdminRejectionDrilldownProduct(row); setAdminRejectionDetailsSearch(''); }}
-                            className="border-b hover:bg-red-50 cursor-pointer transition-colors"
-                          >
-                            <td className="p-2 font-medium text-gray-800">{row.product_name}</td>
-                            <td className="p-2 text-right text-red-600 font-semibold">{row.rejection_qty}</td>
-                            <td className="p-2 text-right text-gray-600">{row.supplied_qty || '—'}</td>
-                            <td className="p-2 text-right font-bold text-red-700">
-                              {row.supplied_qty === 0 && row.rejection_qty === 0 ? '—' : `${row.rejection_pct.toFixed(1)}%`}
-                            </td>
-                            <td className="p-2 text-right text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</td>
-                          </tr>
-                        ))}
-                        {adminRejectionDetailsData.productRows.length === 0 && (
-                          <tr>
-                            <td colSpan={5} className="p-4 text-center text-gray-400">No rejections in selected period</td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
+                    <div className="flex items-center gap-2 mb-3">
+                      <input
+                        type="text"
+                        placeholder="Search products..."
+                        value={adminRejectionDetailsSearch}
+                        onChange={(e) => setAdminRejectionDetailsSearch(e.target.value)}
+                        className="flex-1 px-3 py-2 border border-gray-200 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-red-300"
+                        data-testid="admin-rejection-details-search"
+                      />
+                      <button
+                        type="button"
+                        data-testid="admin-rejection-expand-all"
+                        onClick={() => {
+                          const next = {};
+                          adminRejectionDetailsGrouped.forEach(g => {
+                            next[g.category] = true;
+                            g.subtypes.forEach(s => { next[`${g.category}::${s.product_type}`] = true; });
+                          });
+                          setAdminRejectionExpanded(next);
+                        }}
+                        className="text-xs px-3 py-2 border border-gray-200 rounded-md text-gray-600 hover:bg-gray-50"
+                      >
+                        Expand All
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="admin-rejection-collapse-all"
+                        onClick={() => setAdminRejectionExpanded({})}
+                        className="text-xs px-3 py-2 border border-gray-200 rounded-md text-gray-600 hover:bg-gray-50"
+                      >
+                        Collapse All
+                      </button>
+                    </div>
+                    {adminRejectionDetailsGrouped.length === 0 && (
+                      <div className="p-6 text-center text-gray-400 text-sm">
+                        {adminRejectionDetailsSearch ? 'No products match your search.' : 'No rejections in selected period.'}
+                      </div>
+                    )}
+                    <div className="space-y-2">
+                      {adminRejectionDetailsGrouped.map((g) => {
+                        // Auto-open a group when its subtree has any search hit.
+                        const searchActive = !!adminRejectionDetailsSearch;
+                        const catOpen = searchActive || !!adminRejectionExpanded[g.category];
+                        return (
+                          <div key={g.category} className="border border-gray-200 rounded-md overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => setAdminRejectionExpanded(prev => ({ ...prev, [g.category]: !prev[g.category] }))}
+                              data-testid={`admin-rejection-cat-${g.category}`}
+                              className="w-full flex items-center justify-between px-3 py-2 bg-red-50 hover:bg-red-100 text-left"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="text-red-600 text-sm w-4">{catOpen ? '▾' : '▸'}</span>
+                                <span className="font-semibold text-sm text-gray-800">{g.category}</span>
+                                <span className="text-xs text-gray-500">({g.product_count} product{g.product_count !== 1 ? 's' : ''})</span>
+                              </div>
+                              <div className="flex items-center gap-3 text-xs">
+                                <span className="text-red-600 font-semibold">{Number(g.rejection_qty).toFixed(0)} rej</span>
+                                <span className="text-gray-500 hidden sm:inline">/ {Number(g.supplied_qty).toFixed(0)} sup</span>
+                                <span className="font-bold text-red-700 w-12 text-right">{g.rejection_pct.toFixed(1)}%</span>
+                                <span className="text-red-600 font-semibold w-20 text-right">{formatCurrency(g.rejection_value)}</span>
+                              </div>
+                            </button>
+                            {catOpen && (
+                              <div className="p-2 space-y-2 bg-white">
+                                {g.subtypes.map((s) => {
+                                  const subKey = `${g.category}::${s.product_type}`;
+                                  // When there's only one subtype in a category, don't require a
+                                  // second click - keep it open by default for less noise.
+                                  const singleSubtype = g.subtypes.length === 1;
+                                  const subOpen = searchActive || singleSubtype || !!adminRejectionExpanded[subKey];
+                                  return (
+                                    <div key={subKey} className="border border-gray-100 rounded">
+                                      {!singleSubtype && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setAdminRejectionExpanded(prev => ({ ...prev, [subKey]: !prev[subKey] }))}
+                                          data-testid={`admin-rejection-subtype-${g.category}-${s.product_type}`}
+                                          className="w-full flex items-center justify-between px-3 py-1.5 bg-gray-50 hover:bg-gray-100 text-left text-xs"
+                                        >
+                                          <div className="flex items-center gap-2">
+                                            <span className="text-gray-500 w-3">{subOpen ? '▾' : '▸'}</span>
+                                            <span className="font-medium text-gray-700">{s.product_type}</span>
+                                            <span className="text-gray-400">({s.rows.length})</span>
+                                          </div>
+                                          <div className="flex items-center gap-3">
+                                            <span className="text-red-600 font-medium">{Number(s.rejection_qty).toFixed(0)} rej</span>
+                                            <span className="font-semibold text-red-700 w-12 text-right">{s.rejection_pct.toFixed(1)}%</span>
+                                            <span className="text-red-600 font-medium w-20 text-right">{formatCurrency(s.rejection_value)}</span>
+                                          </div>
+                                        </button>
+                                      )}
+                                      {subOpen && (
+                                        <table className="w-full text-sm">
+                                          <thead className="bg-white sticky top-0">
+                                            <tr className="border-b border-gray-100">
+                                              <th className="p-2 text-left font-medium text-gray-500 text-xs">Product</th>
+                                              <th className="p-2 text-right font-medium text-gray-500 text-xs">Rejected</th>
+                                              <th className="p-2 text-right font-medium text-gray-500 text-xs">Supplied</th>
+                                              <th className="p-2 text-right font-medium text-gray-500 text-xs">Rej %</th>
+                                              <th className="p-2 text-right font-medium text-gray-500 text-xs">Value</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody>
+                                            {s.rows.map((row) => (
+                                              <tr
+                                                key={row.product_id}
+                                                onClick={() => { setAdminRejectionDrilldownProduct(row); setAdminRejectionDetailsSearch(''); }}
+                                                className="border-b border-gray-50 hover:bg-red-50 cursor-pointer transition-colors"
+                                                data-testid={`admin-rejection-product-${row.product_id}`}
+                                              >
+                                                <td className="p-2 font-medium text-gray-800">{row.product_name}</td>
+                                                <td className="p-2 text-right text-red-600 font-semibold">{row.rejection_qty}</td>
+                                                <td className="p-2 text-right text-gray-600">{row.supplied_qty || '—'}</td>
+                                                <td className="p-2 text-right font-bold text-red-700">
+                                                  {row.supplied_qty === 0 && row.rejection_qty === 0 ? '—' : `${row.rejection_pct.toFixed(1)}%`}
+                                                </td>
+                                                <td className="p-2 text-right text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (!adminRejectionDrilldownRetailer && !selectedRetailer) ? (
                   /* L2-retailer: Retailer breakdown (only when All Retailers and no retailer drilled) */

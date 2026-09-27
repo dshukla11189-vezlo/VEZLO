@@ -15,9 +15,16 @@ from dependencies import (
     logger,
 )
 from models import RetailerIndentCreate, RetailerIndentItem
-from routes.retailer_portal import compute_retailer_payment_details, compute_retailer_payment_summary, attach_credit_notes_to_rejections
+from routes.retailer_portal import compute_retailer_payment_details, compute_retailer_payment_summary, attach_credit_notes_to_rejections, overlay_canonical_variant_names
 
 router = APIRouter(tags=["field_team"])
+
+
+async def _overlay_canonical_variant_names(dispatches: list) -> list:
+    """Thin wrapper around the shared retailer_portal helper so field team
+    dispatches also get canonical variant names overlaid before returning
+    to the Record Rejection dropdown."""
+    return await overlay_canonical_variant_names(dispatches)
 
 
 def get_ist_today():
@@ -874,7 +881,14 @@ async def get_retailer_dispatches_for_field_team(
         {"retailer_id": retailer_id},
         {"_id": 0}
     ).sort("dispatch_date", -1).to_list(1000)
-    
+
+    # Overlay canonical variant_name from qc_packaging so the field-team
+    # Record Rejection dropdown labels stay in sync with master data even
+    # if a dispatch snapshot has a stale variant_name (e.g. Dispatch
+    # Planning auto-fill pushed the Stickers & MRP default label onto an
+    # already-existing variant_id).
+    await _overlay_canonical_variant_names(dispatches)
+
     return dispatches
 
 

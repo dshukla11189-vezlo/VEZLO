@@ -71,6 +71,48 @@ def _can_edit_backdated_invoice(current_user: dict) -> bool:
     return email in BACKDATED_INVOICE_STAFF_EMAILS
 
 
+async def overlay_canonical_variant_names(dispatches: list) -> list:
+    """Rewrite each dispatch item's `variant_name` to the CURRENT canonical
+    name from `qc_packaging` (by variant_id) when it drifts from the stored
+    snapshot.
+
+    Why: dispatches store the variant_name AT TIME OF DISPATCH. When admins
+    rename a packaging variant, or when Dispatch Planning auto-fill writes
+    the Stickers & MRP default variant name onto a retailer's line, the
+    stored snapshot can drift from the underlying variant_id. That breaks
+    the field-team Record Rejection dropdown and the admin rejection modal
+    which both dedupe by variant_id and display variant_name.
+
+    Items dispatched with a free-text variant (no variant_id) keep their
+    original label as a fallback.
+    """
+    if not dispatches:
+        return dispatches
+    variant_ids = set()
+    for disp in dispatches:
+        for item in (disp.get("items") or []):
+            vid = item.get("variant_id")
+            if vid:
+                variant_ids.add(vid)
+    if not variant_ids:
+        return dispatches
+    canonical = {}
+    async for pkg in db.qc_packaging.find(
+        {"id": {"$in": list(variant_ids)}},
+        {"_id": 0, "id": 1, "name": 1},
+    ):
+        pid = pkg.get("id")
+        name = pkg.get("name")
+        if pid and name:
+            canonical[pid] = name
+    for disp in dispatches:
+        for item in (disp.get("items") or []):
+            vid = item.get("variant_id")
+            if vid and vid in canonical:
+                item["variant_name"] = canonical[vid]
+    return dispatches
+
+
 # ============================================================================
 # ATOMIC CREDIT NOTE NUMBER GENERATOR
 # ============================================================================
@@ -838,6 +880,10 @@ async def get_retailer_dispatches(
     dispatches = await db.retailer_dispatches.find(query, {"_id": 0}).sort(
         "dispatch_date", -1
     ).skip(skip).limit(effective_page_size).to_list(effective_page_size)
+    # Overlay canonical variant_name from qc_packaging so callers (admin
+    # rejection modal, field team rejection dropdown) don't have to trust
+    # stale snapshots pushed by Dispatch Planning auto-fill.
+    await overlay_canonical_variant_names(dispatches)
     return dispatches
 
 @router.post("/retailer-dispatches")

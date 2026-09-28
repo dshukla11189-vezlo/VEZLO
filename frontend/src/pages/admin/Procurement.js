@@ -740,7 +740,7 @@ export default function Procurement() {
       ? combinedProducts 
       : [{ farmer_id: '', farmer_name: '', product_id: '', product_name: '', quantity: '', unit: 'Kg', unit_size: '', rate: '', total: 0, paid: '' }];
     
-    const grandTotal = finalProducts.reduce((sum, p) => sum + (p.total || 0), 0);
+    const grandTotal = finalProducts.reduce((sum, p) => sum + (parseFloat(p.total) || 0), 0);
     const totalPaid = finalProducts.reduce((sum, p) => sum + (parseFloat(p.paid) || 0), 0);
     
     setProcurementForm({
@@ -759,7 +759,7 @@ export default function Procurement() {
 
   const handleRemoveProductRow = (index) => {
     const newProducts = procurementForm.products.filter((_, i) => i !== index);
-    const newTotal = newProducts.reduce((sum, p) => sum + p.total, 0);
+    const newTotal = newProducts.reduce((sum, p) => sum + (parseFloat(p.total) || 0), 0);
     const pendingAmount = newTotal - procurementForm.paid_amount;
     setProcurementForm({
       ...procurementForm,
@@ -767,6 +767,25 @@ export default function Procurement() {
       total_amount: newTotal,
       pending_amount: pendingAmount
     });
+  };
+
+  // Normalize a qty/rate/total value to a 2-decimal string (or '' when empty).
+  // Prevents display artefacts like '2399.', '14.9', '900.0' — the stored
+  // value is always either '' or a clean two-decimal string like '900.00'.
+  const norm2 = (v) => {
+    if (v === '' || v === null || v === undefined) return '';
+    const n = parseFloat(v);
+    if (!isFinite(n)) return '';
+    return n.toFixed(2);
+  };
+
+  // Normalize the value in a Qty/Rate/Total input on blur. Re-runs the
+  // bidirectional calc so total/rate/qty stay consistent.
+  const handleNumericBlur = (index, field, value) => {
+    const normalized = norm2(value);
+    if (normalized !== value) {
+      handleProductChange(index, field, normalized);
+    }
   };
 
   const handleProductChange = (index, field, value) => {
@@ -794,14 +813,13 @@ export default function Procurement() {
         newProducts[index].unit_size = '';
       }
     } else if (field === 'quantity') {
-      // Handle empty string for quantity
-      newProducts[index][field] = value === '' ? '' : (parseFloat(value) || 0);
+      // Keep raw string during typing (so a mid-type "2399." survives).
+      // norm2() on blur reformats to "2399.00".
+      newProducts[index][field] = value === '' ? '' : String(value);
     } else if (field === 'rate') {
-      // Handle empty string for rate
-      newProducts[index][field] = value === '' ? '' : (parseFloat(value) || 0);
+      newProducts[index][field] = value === '' ? '' : String(value);
     } else if (field === 'total') {
-      // Handle total field - mark it as user-edited
-      newProducts[index][field] = value === '' ? '' : (parseFloat(value) || 0);
+      newProducts[index][field] = value === '' ? '' : String(value);
       newProducts[index]._totalEdited = true; // Track that total was manually edited
     } else {
       newProducts[index][field] = value;
@@ -824,17 +842,17 @@ export default function Procurement() {
       if (field === 'quantity' || field === 'rate') {
         // User edited qty or rate -> calculate total
         if (qtyEntered && rateEntered) {
-          newProducts[index].total = qty * rate;
+          newProducts[index].total = (qty * rate).toFixed(2);
           newProducts[index]._totalEdited = false;
         }
       } else if (field === 'total' && totalEntered) {
         // User edited total -> calculate rate (if qty exists) or qty (if rate exists)
         if (qtyEntered && qty > 0) {
           // Calculate rate = total / qty
-          newProducts[index].rate = parseFloat((total / qty).toFixed(2));
+          newProducts[index].rate = (total / qty).toFixed(2);
         } else if (rateEntered && rate > 0) {
           // Calculate qty = total / rate
-          newProducts[index].quantity = parseFloat((total / rate).toFixed(2));
+          newProducts[index].quantity = (total / rate).toFixed(2);
         }
       }
     } else {
@@ -843,17 +861,17 @@ export default function Procurement() {
       if (field === 'quantity' || field === 'rate') {
         // User edited qty or rate -> calculate total
         if (qtyEntered && rateEntered) {
-          newProducts[index].total = qty * rate;
+          newProducts[index].total = (qty * rate).toFixed(2);
           newProducts[index]._totalEdited = false;
         }
       } else if (field === 'total' && totalEntered) {
         // User edited total -> calculate rate (if qty exists) or qty (if rate exists)
         if (qtyEntered && qty > 0) {
           // Calculate rate = total / qty
-          newProducts[index].rate = parseFloat((total / qty).toFixed(2));
+          newProducts[index].rate = (total / qty).toFixed(2);
         } else if (rateEntered && rate > 0) {
           // Calculate qty = total / rate
-          newProducts[index].quantity = parseFloat((total / rate).toFixed(2));
+          newProducts[index].quantity = (total / rate).toFixed(2);
         }
       }
     }
@@ -980,7 +998,7 @@ export default function Procurement() {
           unit: product.unit,
           unit_size: product.unit_size,
           rate: parseFloat(product.rate) || 0,
-          total: product.total || 0,
+          total: parseFloat(product.total) || 0,
           paid: parseFloat(product.paid) || 0
         });
       });
@@ -1001,7 +1019,7 @@ export default function Procurement() {
             unit: p.unit,
             unit_size: p.unit_size,
             rate: parseFloat(p.rate) || 0,
-            total: p.total || 0,
+            total: parseFloat(p.total) || 0,
             paid: parseFloat(p.paid) || 0,
             farmer_id: p.farmer_id,
             farmer_name: p.farmer_name
@@ -1028,8 +1046,8 @@ export default function Procurement() {
         // For new procurements, create separate entries for each farmer
         for (const farmerId of farmerIds) {
           const farmerData = byFarmer[farmerId];
-          const farmerTotal = farmerData.products.reduce((sum, p) => sum + (p.total || 0), 0);
-          const farmerPaid = farmerData.products.reduce((sum, p) => sum + (p.paid || 0), 0);
+          const farmerTotal = farmerData.products.reduce((sum, p) => sum + (parseFloat(p.total) || 0), 0);
+          const farmerPaid = farmerData.products.reduce((sum, p) => sum + (parseFloat(p.paid) || 0), 0);
           const farmerPending = farmerTotal - farmerPaid;
           
           const payload = {
@@ -1285,22 +1303,24 @@ export default function Procurement() {
     setEditMode(true);
     setSelectedProcurement(procurement);
     
-    // Map products to include farmer info and paid per product
+    // Map products to include farmer info and paid per product.
+    // Normalize qty/rate/total via norm2() so loaded values never surface
+    // display artefacts like '900.0' from stringified floats.
     const productsWithFarmer = (procurement.products || []).map(p => ({
       farmer_id: p.farmer_id || procurement.farmer_id || '',
       farmer_name: p.farmer_name || procurement.farmer_name || '',
       product_id: p.product_id || '',
       product_name: p.product_name || '',
-      quantity: p.quantity || 0,
+      quantity: norm2(p.quantity),
       unit: p.unit || 'Kg',
       unit_size: p.unit_size || '',
-      rate: p.rate || 0,
-      total: p.total || 0,
+      rate: norm2(p.rate),
+      total: norm2(p.total),
       paid: p.paid || ''
     }));
     
     const totalPaid = productsWithFarmer.reduce((sum, p) => sum + (parseFloat(p.paid) || 0), 0);
-    const grandTotal = productsWithFarmer.reduce((sum, p) => sum + (p.total || 0), 0);
+    const grandTotal = productsWithFarmer.reduce((sum, p) => sum + (parseFloat(p.total) || 0), 0);
     
     setProcurementForm({
       date: procurement.date.split('T')[0],
@@ -3045,17 +3065,17 @@ export default function Procurement() {
 
               {/* Single-row table matching Yesterday's Purchases layout */}
               <div className="bg-white rounded border overflow-x-auto overflow-y-visible pb-48" style={{ minHeight: '280px' }}>
-                <table className="w-full text-sm" style={{ minWidth: '900px' }}>
+                <table className="w-full text-sm table-fixed">
                     <thead className="bg-gray-100">
                       <tr>
-                        <th className="p-2 text-left font-medium text-gray-600" style={{ width: '180px' }}>{t('procurement.farmer')}</th>
-                        <th className="p-2 text-left font-medium text-gray-600" style={{ width: '150px' }}>{t('procurement.productName')}</th>
-                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '60px' }}>{t('common.qty')}</th>
+                        <th className="p-2 text-left font-medium text-gray-600" style={{ width: '140px' }}>{t('procurement.farmer')}</th>
+                        <th className="p-2 text-left font-medium text-gray-600" style={{ width: '130px' }}>{t('procurement.productName')}</th>
+                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '90px' }}>{t('common.qty')}</th>
                         <th className="p-2 text-center font-medium text-gray-600" style={{ width: '70px' }}>Unit</th>
                         <th className="p-2 text-center font-medium text-gray-600" style={{ width: '60px' }}>Size</th>
-                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '60px' }}>{t('retailer.rate')}</th>
-                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '70px' }}>{t('common.total')}</th>
-                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '70px' }}>{t('procurement.paid')}</th>
+                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '95px' }}>{t('retailer.rate')}</th>
+                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '100px' }}>{t('common.total')}</th>
+                        <th className="p-2 text-center font-medium text-gray-600" style={{ width: '85px' }}>{t('procurement.paid')}</th>
                         <th className="p-2 text-center" style={{ width: '40px' }}></th>
                       </tr>
                     </thead>
@@ -3135,6 +3155,7 @@ export default function Procurement() {
                             data-testid={`quantity-input-${index}`}
                             value={product.quantity || ''}
                             onChange={(e) => handleProductChange(index, 'quantity', e.target.value)}
+                            onBlur={(e) => handleNumericBlur(index, 'quantity', e.target.value)}
                           />
                         </td>
                         {/* Unit */}
@@ -3180,6 +3201,7 @@ export default function Procurement() {
                             data-testid={`rate-input-${index}`}
                             value={product.rate || ''}
                             onChange={(e) => handleProductChange(index, 'rate', e.target.value)}
+                            onBlur={(e) => handleNumericBlur(index, 'rate', e.target.value)}
                           />
                         </td>
                         {/* Total - Now Editable for bidirectional calculation */}
@@ -3192,6 +3214,7 @@ export default function Procurement() {
                             data-testid={`total-input-${index}`}
                             value={product.total || ''}
                             onChange={(e) => handleProductChange(index, 'total', e.target.value)}
+                            onBlur={(e) => handleNumericBlur(index, 'total', e.target.value)}
                           />
                         </td>
                         {/* Paid - editable for ALL rows */}
@@ -3210,7 +3233,7 @@ export default function Procurement() {
                               
                               // Calculate total paid amount
                               const totalPaid = newProducts.reduce((sum, p) => sum + (parseFloat(p.paid) || 0), 0);
-                              const grandTotal = newProducts.reduce((sum, p) => sum + (p.total || 0), 0);
+                              const grandTotal = newProducts.reduce((sum, p) => sum + (parseFloat(p.total) || 0), 0);
                               
                               setProcurementForm({
                                 ...procurementForm,

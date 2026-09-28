@@ -5989,12 +5989,17 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
     
     if input.selected_items and len(input.selected_items) > 0:
         # Use the item-level selection with rejection data
-        # First, combine items with same product_id + variant_name
+        # Combine items with same product_id + variant_name + mrp.
+        # Two dispatch items of the same product/pack size but at a different
+        # unit price MUST stay as separate invoice lines - each keeps its own
+        # qty, pack size and MRP. Rounding to 2dp normalises float precision
+        # so "20.0" and "20.00" collapse to the same bucket, but "20" and
+        # "38" don't.
         combined_items = {}
         
         for item in input.selected_items:
-            # Create a key for combining (product_id + variant_name)
-            combine_key = f"{item.product_id}|{item.variant_name or ''}"
+            mrp_key = round(float(item.mrp or 0), 2)
+            combine_key = f"{item.product_id}|{item.variant_name or ''}|{mrp_key}"
             
             if combine_key in combined_items:
                 # Combine with existing item
@@ -6608,10 +6613,14 @@ async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user
     rejection_amount = 0
     
     if input.get("selected_items") and len(input.get("selected_items", [])) > 0:
-        # Use new selected items
+        # Use new selected items. Combine items with same product_id +
+        # variant_name + mrp - two dispatch items of the same product/pack
+        # size but at a different unit price must remain separate invoice
+        # lines. Rounding to 2dp normalises float precision.
         combined_items = {}
         for item in input.get("selected_items", []):
-            combine_key = f"{item.get('product_id', '')}|{item.get('variant_name', '')}"
+            mrp_key = round(float(item.get('mrp', 0) or 0), 2)
+            combine_key = f"{item.get('product_id', '')}|{item.get('variant_name', '')}|{mrp_key}"
             
             if combine_key in combined_items:
                 existing = combined_items[combine_key]

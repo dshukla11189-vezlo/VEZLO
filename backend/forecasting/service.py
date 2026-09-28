@@ -25,8 +25,11 @@ from .config import (
     ALERT_DORMANT, ALERT_NONE,
     DISPATCH_FREQUENCY_MIN_THRESHOLD,
     RECENT_ACTIVITY_MIN_DAYS,
+    AUTO_INDENT_VARIANT_SPLIT_LOOKBACK_DAYS,
+    AUTO_INDENT_VARIANT_SPLIT_MIN_SHARE,
 )
 from .db import get_db
+from .weight_utils import extract_weight_from_variant, weight_grouping_key
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +190,133 @@ async def _get_current_variants_map(db, retailer_id: str) -> dict:
     }
 
 
+def _merge_close_weight_clusters(wgroups: dict, max_gap_gm: int = 300) -> dict:
+    """
+    Collapse weight clusters that sit close together (e.g. a product recorded
+    as 200g/250g/300-350g on different days is one real pack size with a
+    drifting label) into a single cluster, using the same max_gap_gm rule as
+    merge_close_weight_variants (routes/retailer_portal.py, plan-based
+    indent) so both code paths agree on "how close counts as the same SKU".
+    Clusters with no extractable weight (novariant:<id> keys, piece/packet
+    style products) are left untouched here.
+    """
+    weighted = []
+    unweighted = []
+    for wkey, c in wgroups.items():
+        if wkey.startswith("novariant:"):
+            unweighted.append((wkey, c))
+            continue
+        grams = int(wkey[:-1])  # "500g" -> 500
+        weighted.append((grams, wkey, c))
+    weighted.sort(key=lambda t: t[0])
+
+    merged: dict = {}
+    cluster_acc: list = []
+
+    def _flush():
+        if not cluster_acc:
+            return
+        total_qty = sum(c["qty"] for _, _, c in cluster_acc)
+        # Representative label = the sub-cluster dispatched most recently.
+        rep = max(cluster_acc, key=lambda t: t[2]["last_date"])
+        merged[rep[1]] = {
+            "qty": total_qty,
+            "variant_id": rep[2]["variant_id"],
+            "variant_name": rep[2]["variant_name"],
+            "last_date": rep[2]["last_date"],
+        }
+
+    for grams, wkey, c in weighted:
+        if not cluster_acc:
+            cluster_acc = [(grams, wkey, c)]
+            continue
+        prev_grams = cluster_acc[-1][0]
+        if grams - prev_grams <= max_gap_gm:
+            cluster_acc.append((grams, wkey, c))
+        else:
+            _flush()
+            cluster_acc = [(grams, wkey, c)]
+    _flush()
+
+    for wkey, c in unweighted:
+        merged[wkey] = c
+    return merged
+
+
+async def _get_active_variant_splits(db, retailer_id: str, today: date) -> dict:
+    """
+    For each product, cluster the retailer's recent real dispatches by
+    normalized pack weight and return each cluster's share of recent qty.
+
+    Auto-indent forecasts run at PRODUCT level (AGGREGATE_AT_PRODUCT_LEVEL,
+    see pipeline_feature_table._collapse_to_product_level) to avoid variant
+    fragmentation in the model. But a retailer who genuinely orders two
+    distinct pack sizes of the same product (e.g. Onion 500g AND 1000g,
+    both dispatched regularly) still needs two indent lines. This looks at
+    real dispatches in the last AUTO_INDENT_VARIANT_SPLIT_LOOKBACK_DAYS days
+    to recover which pack sizes are actually in use and in what proportion,
+    so the caller can split a single product-level forecast_qty back across
+    them. A product with only one real pack size returns a single 100%-share
+    cluster (no line-count change for the common case).
+    """
+    since_iso = (today - timedelta(days=AUTO_INDENT_VARIANT_SPLIT_LOOKBACK_DAYS)).isoformat()
+    pipeline = [
+        {"$match": {"retailer_id": retailer_id, "dispatch_date": {"$gte": since_iso}}},
+        {"$unwind": "$items"},
+        {"$project": {
+            "_id": 0,
+            "product_id":   "$items.product_id",
+            "variant_id":   {"$ifNull": ["$items.variant_id", ""]},
+            "variant_name": {"$ifNull": ["$items.variant_name", ""]},
+            "qty":          {"$ifNull": ["$items.supplied_qty", "$items.indent_qty"]},
+            "dispatch_date": "$dispatch_date",
+        }},
+    ]
+    docs = await db.retailer_dispatches.aggregate(pipeline).to_list(20000)
+
+    # product_id -> weight_key -> {qty, variant_id, variant_name, last_date}
+    clusters: dict = {}
+    for d in docs:
+        pid = d.get("product_id") or ""
+        if not pid:
+            continue
+        try:
+            qty = float(d.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= 0:
+            continue
+        vname = d.get("variant_name") or ""
+        vid = d.get("variant_id") or ""
+        wkey = extract_weight_from_variant(vname) or f"novariant:{vid}"
+        dd = str(d.get("dispatch_date") or "")
+        bucket = clusters.setdefault(pid, {})
+        c = bucket.setdefault(wkey, {"qty": 0.0, "variant_id": vid, "variant_name": vname, "last_date": dd})
+        c["qty"] += qty
+        if dd >= c["last_date"]:
+            c["last_date"] = dd
+            c["variant_id"] = vid
+            c["variant_name"] = vname
+
+    result: dict = {}
+    for pid, wgroups in clusters.items():
+        wgroups = _merge_close_weight_clusters(wgroups)
+        total = sum(c["qty"] for c in wgroups.values())
+        if total <= 0:
+            continue
+        splits = [
+            {
+                "variant_id": c["variant_id"],
+                "variant_name": c["variant_name"],
+                "share": c["qty"] / total,
+            }
+            for c in wgroups.values()
+        ]
+        splits.sort(key=lambda s: s["share"], reverse=True)
+        result[pid] = splits
+    return result
+
+
 def _run_on_demand_sync(retailer_id: str, target_date: date, today: date) -> dict:
     """
     On-demand forecast for a single retailer for a specific target_date.
@@ -321,6 +451,11 @@ async def _compute_order_suggestions(
 
     # Map product_id -> currently-in-use variant (for downstream dispatch/invoice)
     variants_map = await _get_current_variants_map(db, retailer_id)
+    # Map product_id -> [{variant_id, variant_name, share}] so a product that
+    # is genuinely ordered in more than one real pack size gets split back
+    # into separate lines instead of collapsing to whichever was dispatched
+    # most recently (see _get_active_variant_splits docstring).
+    variant_splits_map = await _get_active_variant_splits(db, retailer_id, today)
 
     tier = forecasts[0].get("retailer_tier", "New")
     model_used = forecasts[0].get("model_used", "unknown")
@@ -401,22 +536,68 @@ async def _compute_order_suggestions(
             continue
 
         is_seasonal = keep_seasonal and not keep_routine
-        current_variant = variants_map.get(pid, {"variant_id": "", "variant_name": ""})
+        forecast_lower = round(_num(f.get("forecast_lower")), 2)
+        forecast_upper = round(_num(f.get("forecast_upper")), 2)
 
-        items.append({
-            "product_id":     pid,
-            "product_name":   pname,
-            "variant_id":     current_variant["variant_id"],
-            "variant_name":   current_variant["variant_name"],
-            "quantity":       recommended,
-            "status":         "pending",
-            "forecast_lower": round(_num(f.get("forecast_lower")), 2),
-            "forecast_upper": round(_num(f.get("forecast_upper")), 2),
-            "model_used":     f.get("model_used", model_used),
-            "dispatch_frequency": round(frequency, 3),
-            "days_dispatched_7d": days_last_7,
-            "is_seasonal_pick": is_seasonal,
-        })
+        def _base_item(variant_id, variant_name, quantity, lower, upper):
+            return {
+                "product_id":     pid,
+                "product_name":   pname,
+                "variant_id":     variant_id,
+                "variant_name":   variant_name,
+                "quantity":       quantity,
+                "status":         "pending",
+                "forecast_lower": lower,
+                "forecast_upper": upper,
+                "model_used":     f.get("model_used", model_used),
+                "dispatch_frequency": round(frequency, 3),
+                "days_dispatched_7d": days_last_7,
+                "is_seasonal_pick": is_seasonal,
+            }
+
+        all_splits = variant_splits_map.get(pid, [])
+        significant = [s for s in all_splits if s["share"] >= AUTO_INDENT_VARIANT_SPLIT_MIN_SHARE]
+
+        if len(significant) < 2:
+            # Common case: one real pack size (or no dispatch history to
+            # cluster) -> exactly the single line this always produced.
+            if significant:
+                v_id, v_name = significant[0]["variant_id"], significant[0]["variant_name"]
+            else:
+                cv = variants_map.get(pid, {"variant_id": "", "variant_name": ""})
+                v_id, v_name = cv["variant_id"], cv["variant_name"]
+            items.append(_base_item(v_id, v_name, recommended, forecast_lower, forecast_upper))
+        else:
+            # Retailer actively orders 2+ distinct real pack sizes of this
+            # product -> split the product-level forecast back across them,
+            # weighted by each size's recent share, instead of silently
+            # dropping to whichever was dispatched most recently.
+            norm_total = sum(s["share"] for s in significant)
+            line_qtys = [int(round(recommended * (s["share"] / norm_total))) for s in significant]
+            # Rounding remainder goes to the dominant (largest-share) line so
+            # the split sums back to the original recommended qty.
+            remainder = recommended - sum(line_qtys)
+            if line_qtys:
+                line_qtys[0] += remainder
+
+            lines_added = 0
+            for s, q in zip(significant, line_qtys):
+                if q < AUTO_INDENT_MIN_QTY:
+                    continue
+                items.append(_base_item(
+                    s["variant_id"], s["variant_name"], q,
+                    round(forecast_lower * s["share"], 2),
+                    round(forecast_upper * s["share"], 2),
+                ))
+                lines_added += 1
+            if lines_added == 0:
+                # Degenerate rounding (e.g. recommended=1 split 3 ways) —
+                # don't silently drop the product, keep the dominant size.
+                dominant = significant[0]
+                items.append(_base_item(
+                    dominant["variant_id"], dominant["variant_name"],
+                    recommended, forecast_lower, forecast_upper,
+                ))
 
     items.sort(key=lambda x: x["product_name"])
 
@@ -513,7 +694,7 @@ async def _generate_auto_indent_v2(
                 },
             },
             {"_id": 0, "indent_date": 1, "items": 1},
-        ).to_list(500)
+        ).sort("indent_date", -1).to_list(500)
         hist_qtys: dict = {}
         hist_meta: dict = {}
         for doc in past_docs:
@@ -524,7 +705,14 @@ async def _generate_auto_indent_v2(
                 if not pid:
                     continue
                 vid = it.get("variant_id") or ""
-                key = (pid, vid)
+                vname = it.get("variant_name", "")
+                # Group by normalized pack weight, not raw variant_id/label, so
+                # the same real SKU recorded under drifted labels on different
+                # days (e.g. "200 gm Packet" vs "200+ gm") merges into one
+                # line, while genuinely different pack sizes (500g vs 1000g)
+                # stay separate. Items with no extractable weight (piece/packet
+                # style products) still group by their raw variant_id.
+                key = weight_grouping_key(pid, vname, vid)
                 q = it.get("quantity") or 0
                 try:
                     qf = float(q)
@@ -534,11 +722,13 @@ async def _generate_auto_indent_v2(
                     continue
                 hist_qtys.setdefault(key, []).append(qf)
                 if key not in hist_meta:
+                    # past_docs is sorted most-recent-first, so the first
+                    # occurrence of a key carries the most recent label.
                     hist_meta[key] = {
                         "product_id": pid,
                         "product_name": it.get("product_name", ""),
                         "variant_id": vid,
-                        "variant_name": it.get("variant_name", ""),
+                        "variant_name": vname,
                     }
         out = []
         for key, qtys in hist_qtys.items():

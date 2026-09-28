@@ -180,6 +180,24 @@ AUTO_INDENT_MIN_QTY = 1
 AGGREGATE_AT_PRODUCT_LEVEL = True
 
 # =============================================================================
+# Pack-size (variant) split-back for auto-indent line items
+#
+# The forecast above is intentionally product-level (AGGREGATE_AT_PRODUCT_LEVEL).
+# But a retailer that actively orders TWO real pack sizes of the same product
+# (e.g. Onion 500g AND 1000g, both dispatched regularly) still needs TWO
+# indent lines, not one. At indent-generation time we look at recent real
+# dispatches, cluster them by normalized pack weight, and split the single
+# product-level forecast_qty back across the pack sizes actually in use,
+# weighted by each size's share of recent quantity.
+#
+# A pack size below AUTO_INDENT_VARIANT_SPLIT_MIN_SHARE is treated as noise
+# (a one-off dispatch) and folded back into the dominant size, so a product
+# with one real pack size still produces exactly one line, unchanged.
+# =============================================================================
+AUTO_INDENT_VARIANT_SPLIT_LOOKBACK_DAYS = 14
+AUTO_INDENT_VARIANT_SPLIT_MIN_SHARE     = 0.12  # below this share, fold into dominant size
+
+# =============================================================================
 # Dispatch-frequency filtering (drops ad-hoc / occasional products)
 #
 # For each (retailer, product), compute the fraction of days in the recent

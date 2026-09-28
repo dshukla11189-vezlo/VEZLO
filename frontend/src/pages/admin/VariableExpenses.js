@@ -4,6 +4,7 @@ import api from '../../utils/api';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import { Textarea } from '../../components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
@@ -72,6 +73,7 @@ export default function VariableExpenses() {
     vendor_id: '', // Add vendor_id for linking
     payment_mode: 'Cash',
     receipt_no: '',
+    remarks: '',
     paid_by_type: 'company', // 'company' or 'employee'
     paid_by: 'Company', // Company or Employee name
     paid_by_employee_id: '', // If employee, store their ID
@@ -227,6 +229,7 @@ export default function VariableExpenses() {
       vendor_id: '',
       payment_mode: 'Cash',
       receipt_no: '',
+      remarks: '',
       paid_by_type: 'company',
       paid_by: 'Company',
       paid_by_employee_id: '',
@@ -421,6 +424,7 @@ export default function VariableExpenses() {
       vendor_id: expense.vendor_id || '',
       payment_mode: expense.payment_mode || 'Cash',
       receipt_no: expense.receipt_no || '',
+      remarks: expense.remarks || '',
       paid_by_type: expense.paid_by_type || (isPaidByEmployee ? 'employee' : 'company'),
       paid_by: expense.paid_by || 'Company',
       paid_by_employee_id: expense.paid_by_employee_id || '',
@@ -873,6 +877,7 @@ export default function VariableExpenses() {
       vendor_id: expense.vendor_id || '',
       payment_mode: expense.payment_mode || 'Cash',
       receipt_no: '', // Clear receipt for new entry
+      remarks: expense.remarks || '',
       paid_by_type: expense.paid_by_type || 'company',
       paid_by: expense.paid_by || 'Company',
       paid_by_employee_id: expense.paid_by_employee_id || '',
@@ -1629,6 +1634,19 @@ export default function VariableExpenses() {
                   />
                 </div>
               </div>
+
+              {/* Remarks - optional free-text note about the expense */}
+              <div>
+                <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                <Textarea
+                  placeholder="Optional note about this expense..."
+                  value={formData.remarks}
+                  onChange={(e) => setFormData(prev => ({ ...prev, remarks: e.target.value }))}
+                  rows={2}
+                  className="text-sm resize-none"
+                  data-testid="expense-remarks-input"
+                />
+              </div>
               
               {/* Vertical Allocation */}
               <div>
@@ -2068,6 +2086,13 @@ export default function VariableExpenses() {
                     <p className="font-medium">{viewingExpense.receipt_no || '-'}</p>
                   </div>
                 </div>
+
+                {viewingExpense.remarks && (
+                  <div className="bg-gray-50 rounded-lg p-3">
+                    <p className="text-xs text-gray-500 mb-1">Remarks</p>
+                    <p className="text-sm whitespace-pre-wrap">{viewingExpense.remarks}</p>
+                  </div>
+                )}
                 
                 {/* Vertical & Split Type */}
                 <div className="grid grid-cols-2 gap-4">

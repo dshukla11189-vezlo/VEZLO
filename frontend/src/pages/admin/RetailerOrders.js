@@ -416,6 +416,9 @@ export default function RetailerOrders() {
   // invoice date without a second API round-trip.
   const [rawUninvoicedDispatches, setRawUninvoicedDispatches] = useState([]);
   const [rawUninvoicedRejections, setRawUninvoicedRejections] = useState([]);
+  // Modification-history popup: renders the created event + every revision
+  // entry from indent.revision_history so admins can trace who did what.
+  const [historyIndent, setHistoryIndent] = useState(null);
   const [invoiceForm, setInvoiceForm] = useState({
     retailer_id: '',
     invoice_date: getISTDate(),
@@ -13284,15 +13287,17 @@ export default function RetailerOrders() {
                               } catch (e) { /* keep raw ts */ }
                               const prefix = modAt ? `Modified by ${modLabel || 'Unknown'}${modName ? ` (${modName})` : ''}` : 'Created';
                               return (
-                                <div
-                                  className="mt-1 text-[10px] text-gray-500 font-normal"
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); setHistoryIndent(indent); }}
+                                  className="mt-1 text-[10px] text-blue-600 hover:text-blue-800 hover:underline font-normal cursor-pointer text-left"
                                   data-testid={`indent-modified-marker-${indent.id}`}
-                                  title={`${prefix} • ${formatted}`}
+                                  title={`${prefix} • ${formatted} - click to see full history`}
                                 >
                                   <span className="italic">{prefix}</span>
                                   <span className="mx-1">•</span>
                                   <span>{formatted}</span>
-                                </div>
+                                </button>
                               );
                             })()}
                           </td>
@@ -23209,6 +23214,124 @@ export default function RetailerOrders() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Modification History Modal - shows created + every revision entry */}
+      <Dialog open={!!historyIndent} onOpenChange={(open) => { if (!open) setHistoryIndent(null); }}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto" data-testid="indent-history-modal">
+          <DialogHeader>
+            <DialogTitle>Modification History</DialogTitle>
+          </DialogHeader>
+          {historyIndent && (() => {
+            const fmt = (ts) => {
+              if (!ts) return '-';
+              try {
+                return new Date(ts).toLocaleString('en-IN', {
+                  day: '2-digit', month: 'short', year: '2-digit',
+                  hour: '2-digit', minute: '2-digit', hour12: true,
+                  timeZone: 'Asia/Kolkata',
+                });
+              } catch (e) { return ts; }
+            };
+            const roleLabel = (role) => ({admin:'Admin', staff:'Staff', field_team:'Field Team', retailer:'Retailer'}[role] || role || 'Unknown');
+            const totalQty = (items) => (items || []).reduce((s, i) => s + (parseFloat(i.quantity) || 0), 0);
+
+            // Build the timeline: Created event first, then each revision entry.
+            const timeline = [];
+            timeline.push({
+              type: 'created',
+              at: historyIndent.created_at,
+              by_role: historyIndent.created_by_role,
+              by_name: historyIndent.created_by_name
+                || (historyIndent.is_auto_generated ? 'Auto-generated' : null),
+              item_count: (historyIndent.items || []).length,
+              total_qty: totalQty(historyIndent.items || []),
+            });
+            (historyIndent.revision_history || []).forEach(rev => {
+              timeline.push({
+                type: 'revised',
+                at: rev.revised_at,
+                by_role: rev.revised_by_role,
+                by_name: rev.revised_by_name,
+                item_count: rev.new_item_count,
+                previous_item_count: rev.previous_item_count,
+                total_qty: rev.new_total_qty,
+                previous_total_qty: rev.previous_total_qty,
+                reason: rev.reason,
+              });
+            });
+            // If a last-modified marker exists but revision_history is empty (older
+            // paths that stamped the marker without appending a rev entry),
+            // synthesize a final entry so the popup still reflects it.
+            if ((historyIndent.revision_history || []).length === 0 && historyIndent.last_modified_at) {
+              timeline.push({
+                type: 'revised',
+                at: historyIndent.last_modified_at,
+                by_role: historyIndent.last_modified_by_role,
+                by_name: historyIndent.last_modified_by_name,
+                item_count: (historyIndent.items || []).length,
+                total_qty: totalQty(historyIndent.items || []),
+                reason: 'edit',
+              });
+            }
+
+            return (
+              <div className="space-y-4">
+                <div className="text-sm text-gray-600">
+                  <span className="font-medium">{historyIndent.retailer_name}</span>
+                  <span className="mx-2">•</span>
+                  Indent Date: <span className="font-medium">{(historyIndent.indent_date || '').split('T')[0]}</span>
+                </div>
+                <div className="relative border-l-2 border-gray-200 pl-6 space-y-4" data-testid="indent-history-timeline">
+                  {timeline.map((ev, idx) => (
+                    <div key={idx} className="relative" data-testid={`indent-history-event-${idx}`}>
+                      <div className={`absolute -left-[29px] w-4 h-4 rounded-full border-2 ${
+                        ev.type === 'created' ? 'bg-green-500 border-green-600' : 'bg-blue-500 border-blue-600'
+                      }`} />
+                      <div className="bg-gray-50 rounded-md p-3 border">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="font-semibold text-sm">
+                            {ev.type === 'created' ? 'Created' : 'Modified'}
+                            <span className="text-gray-500 font-normal">
+                              {' '}by {roleLabel(ev.by_role)}
+                              {ev.by_name ? ` (${ev.by_name})` : ''}
+                            </span>
+                          </div>
+                          <div className="text-xs text-gray-500 whitespace-nowrap">{fmt(ev.at)}</div>
+                        </div>
+                        <div className="text-xs text-gray-600 mt-1">
+                          {ev.type === 'revised' && ev.previous_item_count != null ? (
+                            <>
+                              Items: <span className="font-medium">{ev.previous_item_count} → {ev.item_count}</span>
+                              <span className="mx-2">•</span>
+                              Total Qty: <span className="font-medium">{(ev.previous_total_qty || 0).toFixed(2)} → {(ev.total_qty || 0).toFixed(2)}</span>
+                            </>
+                          ) : (
+                            <>
+                              Items: <span className="font-medium">{ev.item_count}</span>
+                              <span className="mx-2">•</span>
+                              Total Qty: <span className="font-medium">{(ev.total_qty || 0).toFixed(2)}</span>
+                            </>
+                          )}
+                          {ev.reason && (
+                            <>
+                              <span className="mx-2">•</span>
+                              <span className="italic text-gray-500">{ev.reason.replace(/_/g, ' ')}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {timeline.length === 1 && (
+                  <div className="text-xs text-gray-500 italic">No modifications yet - this indent has only its original creation event.</div>
+                )}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
     </Layout>
   );
 }

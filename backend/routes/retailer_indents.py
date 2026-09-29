@@ -7,7 +7,7 @@ from models import (
     RetailerIndent, RetailerIndentCreate,
     RetailerDispatch, RetailerDispatchCreate
 )
-from datetime import datetime
+from datetime import datetime, timezone
 
 router = APIRouter(prefix="/api", tags=["retailer_indents"])
 
@@ -85,10 +85,29 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
         if existing["status"] != "pending":
             raise HTTPException(status_code=400, detail="Cannot edit non-pending indent")
     
+    # Append a revision entry so the "Modification history" popup on the
+    # admin Retailer Orders screen renders every change - not just the
+    # last-modified marker.
+    prev_items = existing.get("items") or []
+    new_items = [item.model_dump() for item in input.items]
+    rev_history = list(existing.get("revision_history") or [])
+    rev_history.append({
+        "revised_at": datetime.now(timezone.utc).isoformat(),
+        "revised_by": current_user["user_id"],
+        "revised_by_role": current_user["role"],
+        "revised_by_name": current_user.get("name") or current_user.get("email") or current_user["user_id"],
+        "previous_item_count": len(prev_items),
+        "new_item_count": len(new_items),
+        "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
+        "new_total_qty": sum(float(i.get("quantity") or 0) for i in new_items),
+        "reason": "put_endpoint_edit",
+    })
+
     update_data = {
         "indent_date": input.indent_date.isoformat(),
-        "items": [item.model_dump() for item in input.items],
-        "remarks": input.remarks
+        "items": new_items,
+        "remarks": input.remarks,
+        "revision_history": rev_history,
     }
     # Stamp the "last modified by" marker so admin/staff can see who touched it
     from dependencies import build_modified_marker

@@ -7873,15 +7873,14 @@ export default function RetailerOrders() {
   };
 
   // Re-derive uninvoicedDispatches + uninvoicedItems whenever the admin
-  // changes the invoice date. Includes every uninvoiced dispatch on or
-  // before the chosen date - lets a backdated invoice pick up older
-  // dispatches that would otherwise be hidden by a today-only filter.
+  // changes the invoice date. Shows ONLY the dispatches whose date matches
+  // the selected invoice date - other dates are never surfaced here.
   useEffect(() => {
     if (!showInvoiceModal) return;
     const cutoff = invoiceForm.invoice_date || '';
     const scoped = (rawUninvoicedDispatches || []).filter(d => {
       const dd = (d.dispatch_date || '').split('T')[0];
-      return cutoff ? dd <= cutoff : true;
+      return cutoff ? dd === cutoff : false;
     });
     setUninvoicedDispatches(scoped);
 
@@ -8175,13 +8174,13 @@ export default function RetailerOrders() {
     setEditInvoiceAddItemsLoading(true);
     try {
       const response = await api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${editingInvoice.retailer_id}`);
-      // Scope by the invoice's own date - include every uninvoiced dispatch
-      // on or before it so admins editing a backdated invoice can still
-      // pull in older uninvoiced items.
+      // Scope by the invoice's own date - show only dispatches on that
+      // exact date. Editing a backdated invoice therefore sees only the
+      // items dispatched on that same backdated day.
       const cutoff = (editInvoiceForm?.invoice_date || editingInvoice.invoice_date || '').split('T')[0];
       const dispatches = (response.data || []).filter(d => {
         const dd = (d.dispatch_date || '').split('T')[0];
-        return cutoff ? dd <= cutoff : true;
+        return cutoff ? dd === cutoff : false;
       });
       
       // Flatten all items from uninvoiced dispatches

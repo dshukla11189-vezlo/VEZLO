@@ -409,8 +409,13 @@ export default function RetailerOrders() {
   const [editInvoiceSelectedItemIds, setEditInvoiceSelectedItemIds] = useState([]);
   const [editInvoiceAddItemsLoading, setEditInvoiceAddItemsLoading] = useState(false);
   // For item-level selection
-  const [uninvoicedItems, setUninvoicedItems] = useState([]); // All uninvoiced items
+  const [uninvoicedItems, setUninvoicedItems] = useState([]); // All uninvoiced items (filtered by invoice_date)
   const [selectedItemIds, setSelectedItemIds] = useState([]);
+  // Raw fetched data for the Create Invoice modal - kept separate from the
+  // filtered/derived lists so we can re-derive when the admin changes the
+  // invoice date without a second API round-trip.
+  const [rawUninvoicedDispatches, setRawUninvoicedDispatches] = useState([]);
+  const [rawUninvoicedRejections, setRawUninvoicedRejections] = useState([]);
   const [invoiceForm, setInvoiceForm] = useState({
     retailer_id: '',
     invoice_date: getISTDate(),
@@ -7851,81 +7856,88 @@ export default function RetailerOrders() {
       return;
     }
     try {
-      const response = await api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${invoiceForm.retailer_id}`);
-      // Scope invoice generation to TODAY's uninvoiced dispatches only.
-      // Older uninvoiced dispatches remain accessible via the edit-invoice
-      // "Add uninvoiced items" flow if the admin explicitly wants them.
-      const todayIST = getISTDate();
-      const todaysDispatches = (response.data || []).filter(
-        d => (d.dispatch_date || '').split('T')[0] === todayIST
-      );
-      setUninvoicedDispatches(todaysDispatches);
-      
-      // Get rejections for this retailer to match with dispatch items
-      const rejectionsRes = await api.get(`/api/retailer-rejections?retailer_id=${invoiceForm.retailer_id}`);
-      const allRejections = rejectionsRes.data || [];
-      
-      // Create a map of rejections by product_id AND date for accurate matching
-      // Rejections should only apply to dispatches on the same date
-      const rejectionsByProductAndDate = {};
-      allRejections.forEach(r => {
-        // Extract just the date part (YYYY-MM-DD) from rejection_date
-        const rejectionDateStr = r.rejection_date?.split('T')[0] || '';
-        // Key by both product_id and date to prevent cross-date matching
-        const key = `${r.product_id}_${rejectionDateStr}`;
-        if (!rejectionsByProductAndDate[key]) {
-          rejectionsByProductAndDate[key] = [];
-        }
-        rejectionsByProductAndDate[key].push({
-          quantity: r.quantity,
-          date: r.rejection_date,
-          reason: r.reason,
-          mrp: r.mrp,
-          dispatch_id: r.dispatch_id
-        });
-      });
-      
-      // Flatten all items from uninvoiced dispatches for item-level selection
-      const allItems = [];
-      todaysDispatches.forEach(dispatch => {
-        // Extract dispatch date for matching
-        const dispatchDateStr = dispatch.dispatch_date?.split('T')[0] || '';
-        
-        (dispatch.items || []).forEach((item, idx) => {
-          // Find rejections for this product ON THE SAME DATE as the dispatch
-          const matchKey = `${item.product_id}_${dispatchDateStr}`;
-          const productRejections = rejectionsByProductAndDate[matchKey] || [];
-          const totalRejectedQty = productRejections.reduce((sum, r) => sum + (r.quantity || 0), 0);
-          const netQty = Math.max(0, (item.supplied_qty || 0) - totalRejectedQty);
-          const netValue = netQty * (item.mrp || 0);
-          
-          allItems.push({
-            dispatch_id: dispatch.id,
-            dispatch_date: dispatch.dispatch_date,
-            dispatch_created_at: dispatch.created_at,  // Actual timestamp when dispatch was created
-            item_index: idx,
-            item_id: `${dispatch.id}_${idx}`,
-            product_id: item.product_id,
-            product_name: item.product_name,
-            variant_name: item.variant_name,
-            indent_qty: item.indent_qty,
-            supplied_qty: item.supplied_qty,
-            rejected_qty: totalRejectedQty,
-            rejections: productRejections,
-            net_qty: netQty,
-            mrp: item.mrp,
-            total_value: item.total_value,
-            net_value: netValue
-          });
-        });
-      });
-      setUninvoicedItems(allItems);
+      const [dispatchesRes, rejectionsRes] = await Promise.all([
+        api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${invoiceForm.retailer_id}`),
+        api.get(`/api/retailer-rejections?retailer_id=${invoiceForm.retailer_id}`),
+      ]);
+      // Stash raw responses. The uninvoiced list + item rows are re-derived
+      // by an effect below whenever raw data OR invoiceForm.invoice_date
+      // changes, so backdated invoices see backdated dispatches.
+      setRawUninvoicedDispatches(dispatchesRes.data || []);
+      setRawUninvoicedRejections(rejectionsRes.data || []);
       setSelectedItemIds([]);
       setShowInvoiceModal(true);
     } catch (error) {
       toast.error('Failed to load uninvoiced dispatches');
     }
   };
+
+  // Re-derive uninvoicedDispatches + uninvoicedItems whenever the admin
+  // changes the invoice date. Includes every uninvoiced dispatch on or
+  // before the chosen date - lets a backdated invoice pick up older
+  // dispatches that would otherwise be hidden by a today-only filter.
+  useEffect(() => {
+    if (!showInvoiceModal) return;
+    const cutoff = invoiceForm.invoice_date || '';
+    const scoped = (rawUninvoicedDispatches || []).filter(d => {
+      const dd = (d.dispatch_date || '').split('T')[0];
+      return cutoff ? dd <= cutoff : true;
+    });
+    setUninvoicedDispatches(scoped);
+
+    // Build a rejections lookup keyed by (product_id, YYYY-MM-DD).
+    const rejectionsByProductAndDate = {};
+    (rawUninvoicedRejections || []).forEach(r => {
+      const rd = (r.rejection_date || '').split('T')[0];
+      const key = `${r.product_id}_${rd}`;
+      if (!rejectionsByProductAndDate[key]) rejectionsByProductAndDate[key] = [];
+      rejectionsByProductAndDate[key].push({
+        quantity: r.quantity,
+        date: r.rejection_date,
+        reason: r.reason,
+        mrp: r.mrp,
+        dispatch_id: r.dispatch_id,
+      });
+    });
+
+    const allItems = [];
+    scoped.forEach(dispatch => {
+      const dispatchDateStr = (dispatch.dispatch_date || '').split('T')[0];
+      (dispatch.items || []).forEach((item, idx) => {
+        const matchKey = `${item.product_id}_${dispatchDateStr}`;
+        const productRejections = rejectionsByProductAndDate[matchKey] || [];
+        const totalRejectedQty = productRejections.reduce((sum, r) => sum + (r.quantity || 0), 0);
+        const netQty = Math.max(0, (item.supplied_qty || 0) - totalRejectedQty);
+        const netValue = netQty * (item.mrp || 0);
+
+        allItems.push({
+          dispatch_id: dispatch.id,
+          dispatch_date: dispatch.dispatch_date,
+          dispatch_created_at: dispatch.created_at,
+          item_index: idx,
+          item_id: `${dispatch.id}_${idx}`,
+          product_id: item.product_id,
+          product_name: item.product_name,
+          variant_name: item.variant_name,
+          indent_qty: item.indent_qty,
+          supplied_qty: item.supplied_qty,
+          rejected_qty: totalRejectedQty,
+          rejections: productRejections,
+          net_qty: netQty,
+          mrp: item.mrp,
+          total_value: item.total_value,
+          net_value: netValue,
+        });
+      });
+    });
+    setUninvoicedItems(allItems);
+    // Drop any previously-selected items that are no longer in scope after
+    // the date change so the invoice never posts stale ids.
+    setSelectedItemIds(prev => {
+      const validIds = new Set(allItems.map(i => i.item_id));
+      return prev.filter(id => validIds.has(id));
+    });
+  }, [showInvoiceModal, invoiceForm.invoice_date, rawUninvoicedDispatches, rawUninvoicedRejections]);
 
   const toggleItemSelection = (itemId) => {
     setSelectedItemIds(prev => 
@@ -8163,11 +8175,14 @@ export default function RetailerOrders() {
     setEditInvoiceAddItemsLoading(true);
     try {
       const response = await api.get(`/api/retailer-dispatches/uninvoiced?retailer_id=${editingInvoice.retailer_id}`);
-      // Scope to TODAY's uninvoiced dispatches only (matches create-invoice modal).
-      const todayIST = getISTDate();
-      const dispatches = (response.data || []).filter(
-        d => (d.dispatch_date || '').split('T')[0] === todayIST
-      );
+      // Scope by the invoice's own date - include every uninvoiced dispatch
+      // on or before it so admins editing a backdated invoice can still
+      // pull in older uninvoiced items.
+      const cutoff = (editInvoiceForm?.invoice_date || editingInvoice.invoice_date || '').split('T')[0];
+      const dispatches = (response.data || []).filter(d => {
+        const dd = (d.dispatch_date || '').split('T')[0];
+        return cutoff ? dd <= cutoff : true;
+      });
       
       // Flatten all items from uninvoiced dispatches
       const items = [];

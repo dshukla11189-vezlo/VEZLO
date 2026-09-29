@@ -2490,7 +2490,10 @@ async def get_pnl_report(
             # Group by customer first, then by product
             customer_product_map = {}
             for line in line_items_by_date[date_key]:
-                key = (line["customer"], line["product"], line["unit"])
+                # Normalize product/unit for the merge key so drifted variant labels
+                # (e.g. "200 gm" vs "200+ gm") collapse into one row, same pattern as
+                # the Auto Indent pack-size merge fix.
+                key = (line["customer"], normalize_key(line["product"]), normalize_key(line["unit"]))
                 if key not in customer_product_map:
                     customer_product_map[key] = {
                         "customer": line["customer"],

@@ -373,7 +373,14 @@ export default function Cashflow() {
         const invDate = (inv.invoice_date || '')?.split('T')[0];
         return invDate >= fromDate && invDate <= toDate;
       });
-      const retailTotal = filteredRetailInvoices.reduce((sum, inv) => sum + (inv.net_payable || inv.total_amount || 0), 0);
+      // Receivables card uses `final_payable` (net_payable - credit notes
+      // adjusted) so the block reflects the actual cash we still expect to
+      // collect. Bank-hit / payments rows below are unchanged and continue
+      // to use raw invoice totals.
+      const invoiceReceivable = (inv) => (
+        inv.final_payable != null ? inv.final_payable : (inv.net_payable != null ? inv.net_payable : (inv.total_amount || 0))
+      );
+      const retailTotal = filteredRetailInvoices.reduce((sum, inv) => sum + invoiceReceivable(inv), 0);
       const retailReceived = filteredRetailInvoices.reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
       
       // Process QC GRNs (Receivables) - filter by date range
@@ -416,13 +423,17 @@ export default function Cashflow() {
         const invDate = (inv.invoice_date || '')?.split('T')[0];
         // Filter by date range
         if (invDate >= fromDate && invDate <= toDate) {
-          const pending = (inv.net_payable || inv.total_amount || 0) - (inv.paid_amount || 0);
+          // Use credit-adjusted total (final_payable) so the receivable
+          // reflects the amount we still expect to collect after credit
+          // notes are applied.
+          const receivableTotal = invoiceReceivable(inv);
+          const pending = receivableTotal - (inv.paid_amount || 0);
           if (pending > 0) {
             receivablesDetailsList.push({
               type: 'Retail Invoice',
               date: inv.invoice_date,
               description: `${inv.invoice_number} - ${retailerMap[inv.retailer_id] || inv.retailer_name || 'Unknown'}`,
-              total: inv.net_payable || inv.total_amount || 0,
+              total: receivableTotal,
               received: inv.paid_amount || 0,
               pending: pending,
               status: inv.status || 'pending',

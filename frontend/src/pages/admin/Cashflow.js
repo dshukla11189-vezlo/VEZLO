@@ -13,14 +13,34 @@ import {
 export default function Cashflow() {
   const [loading, setLoading] = useState(true);
   
-  // Date filters - default to current month
+  // Date filters - default to current month, but restore the last user
+  // selection from localStorage so switching tabs and coming back does not
+  // reset the picker to "current month".
   const getFirstDayOfMonth = () => {
     const date = new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1).toISOString().split('T')[0];
   };
-  
-  const [fromDate, setFromDate] = useState(getFirstDayOfMonth());
-  const [toDate, setToDate] = useState(new Date().toISOString().split('T')[0]);
+  const LS_KEY = 'cashflow_date_range';
+  const getSavedRange = () => {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.from && parsed.to) return parsed;
+    } catch (e) { /* ignore */ }
+    return null;
+  };
+  const saved = getSavedRange();
+
+  const [fromDate, setFromDate] = useState(saved ? saved.from : getFirstDayOfMonth());
+  const [toDate, setToDate] = useState(saved ? saved.to : new Date().toISOString().split('T')[0]);
+
+  // Persist the picker whenever either endpoint changes.
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ from: fromDate, to: toDate }));
+    } catch (e) { /* ignore quota / privacy-mode errors */ }
+  }, [fromDate, toDate]);
   
   // Summary data
   const [payablesSummary, setPayablesSummary] = useState({

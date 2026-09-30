@@ -116,14 +116,14 @@ async def recalculate_dispatches_for_date(date: str) -> dict:
                 weight_gm = extract_weight_from_packaging_name(packaging_name)
             if not weight_gm:
                 weight_gm = 1000  # Default 1kg
-                
-                qty_kg = (supplied_qty * weight_gm) / 1000
-                
-                # Use target_product_id (mapped from alias) for aggregation
-                if target_product_id not in dispatches_by_product:
-                    dispatches_by_product[target_product_id] = {"qty": 0, "value": 0}
-                dispatches_by_product[target_product_id]["qty"] += qty_kg
-                dispatches_by_product[target_product_id]["value"] += supplied_qty * (item.get("rate") or 0)
+            
+            qty_kg = (supplied_qty * weight_gm) / 1000
+            
+            # Use target_product_id (mapped from alias) for aggregation
+            if target_product_id not in dispatches_by_product:
+                dispatches_by_product[target_product_id] = {"qty": 0, "value": 0}
+            dispatches_by_product[target_product_id]["qty"] += qty_kg
+            dispatches_by_product[target_product_id]["value"] += supplied_qty * (item.get("rate") or 0)
     
     # Add combo ingredient dispatches to their respective base products
     dispatches_by_product = add_combo_ingredient_dispatches(
@@ -1080,7 +1080,7 @@ async def get_pnl_report(
             # If packaging_weight_gm not set, try to extract from packaging name
             if not packaging_weight_gm and unit:
                 # Check for range pattern first (e.g., "90-110 gm", "200-250 gm")
-                range_match = re.search(r'(\d+)\s*-\s*(\d+)\s*(?:gm|g)\b', unit.lower())
+                range_match = re.search(r'(\d+)\s*[-+]\s*(\d+)\s*(?:gm|g)?\b(?!\s*kg)', unit.lower())
                 if range_match:
                     low = int(range_match.group(1))
                     high = int(range_match.group(2))
@@ -1474,7 +1474,7 @@ async def get_pnl_report(
         unit_lower = str(unit_str).lower()
         
         # Check for range pattern first (e.g., "90-110 gm", "200-250 gm")
-        range_match = re.search(r'(\d+)\s*-\s*(\d+)\s*(?:gm|g)\b', unit_lower)
+        range_match = re.search(r'(\d+)\s*[-+]\s*(\d+)\s*(?:gm|g)?\b(?!\s*kg)', unit_lower)
         if range_match:
             low = int(range_match.group(1))
             high = int(range_match.group(2))
@@ -1510,6 +1510,10 @@ async def get_pnl_report(
             return ""
         # Convert to lowercase, strip whitespace, remove extra spaces
         return " ".join(str(s).lower().strip().split())
+    
+    def _pack_merge_key(u):
+        # "500 gm", "500+ gm", "500gm" are the same pack size -> one merge key
+        return re.sub(r'\s*\+?\s*(gm|g)\b', 'gm', normalize_key(u))
     
     for rej in retailer_rejections:
         rej_date = rej.get("rejection_date", "")[:10]
@@ -1642,7 +1646,7 @@ async def get_pnl_report(
                 else:
                     # Try to extract weight from variant_name like "240-260 gm" or "200 gm"
                     # Check for range pattern first (e.g., "90-110 gm", "200-250 gm")
-                    range_match = re.search(r'(\d+)\s*-\s*(\d+)\s*(?:gm|g)\b', unit.lower())
+                    range_match = re.search(r'(\d+)\s*[-+]\s*(\d+)\s*(?:gm|g)?\b(?!\s*kg)', unit.lower())
                     if range_match:
                         low = int(range_match.group(1))
                         high = int(range_match.group(2))
@@ -2493,7 +2497,7 @@ async def get_pnl_report(
                 # Normalize product/unit for the merge key so drifted variant labels
                 # (e.g. "200 gm" vs "200+ gm") collapse into one row, same pattern as
                 # the Auto Indent pack-size merge fix.
-                key = (line["customer"], normalize_key(line["product"]), normalize_key(line["unit"]))
+                key = (line["customer"], normalize_key(line["product"]), _pack_merge_key(line["unit"]))
                 if key not in customer_product_map:
                     customer_product_map[key] = {
                         "customer": line["customer"],
@@ -2591,6 +2595,11 @@ async def get_pnl_report(
             for key in sorted(customer_product_map.keys(), key=lambda x: (x[0], x[1])):
                 item = customer_product_map[key]
                 product = item["product"]
+                
+                # Skip empty rows: zero-qty dispatch lines with no revenue and no rejection
+                if (item["supplied_qty"] <= 0 and item["revenue"] <= 0
+                        and (item.get("rejection_value") or 0) <= 0):
+                    continue
                 
                 # Calculate COGS for this line item
                 # Special handling for combo products - use pre-calculated combo COGS

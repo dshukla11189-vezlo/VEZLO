@@ -4,6 +4,7 @@ import api from '../../utils/api';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { 
   TrendingUp, TrendingDown, Wallet, Calendar, RefreshCw, ChevronDown, ChevronRight,
   Download, Eye, IndianRupee, Building2, ShoppingCart, Truck, Package, Users, FileText
@@ -33,6 +34,11 @@ export default function Cashflow() {
     retailInvoices: { total: 0, received: 0, pending: 0 },
     qcGrn: { total: 0, received: 0, pending: 0 }
   });
+
+  // Raw retail invoices inside the selected date range - powers the
+  // Retail Invoices detail modal (Total, Commission, Credit Note, Final).
+  const [retailInvoicesInPeriod, setRetailInvoicesInPeriod] = useState([]);
+  const [showRetailInvoicesModal, setShowRetailInvoicesModal] = useState(false);
   
   // Detailed lists
   const [payablesDetails, setPayablesDetails] = useState([]);
@@ -382,6 +388,9 @@ export default function Cashflow() {
       );
       const retailTotal = filteredRetailInvoices.reduce((sum, inv) => sum + invoiceReceivable(inv), 0);
       const retailReceived = filteredRetailInvoices.reduce((sum, inv) => sum + (inv.paid_amount || 0), 0);
+      // Stash the filtered invoices so the "Retail Invoices" hyperlink can
+      // open a retailer-wise drilldown with the same period scope.
+      setRetailInvoicesInPeriod(filteredRetailInvoices);
       
       // Process QC GRNs (Receivables) - filter by date range
       // Note: GRN items use 'dispatch_date' not 'date'
@@ -923,7 +932,15 @@ export default function Cashflow() {
             </div>
             <div className="space-y-1 text-sm">
               <div className="flex justify-between text-green-600">
-                <span>Retail Invoices</span>
+                <button
+                  type="button"
+                  onClick={() => setShowRetailInvoicesModal(true)}
+                  className="hover:underline hover:text-green-800 cursor-pointer"
+                  data-testid="cashflow-retail-invoices-link"
+                  title="Click to see retailer-wise breakdown"
+                >
+                  Retail Invoices
+                </button>
                 <span>{formatCurrency(receivablesSummary.retailInvoices.pending)}</span>
               </div>
               <div className="flex justify-between text-green-600">
@@ -1921,6 +1938,112 @@ export default function Cashflow() {
           </div>
         )}
       </div>
+
+      {/* Retail Invoices Detail Modal - period-scoped, retailer-wise breakdown
+          showing Total Invoice / Commission / Credit Note / Final Receivable. */}
+      <Dialog open={showRetailInvoicesModal} onOpenChange={setShowRetailInvoicesModal}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto" data-testid="cashflow-retail-invoices-modal">
+          <DialogHeader>
+            <DialogTitle>Retail Invoices - {fromDate} to {toDate}</DialogTitle>
+          </DialogHeader>
+          {(() => {
+            // Group invoices by retailer_id
+            const byRetailer = {};
+            (retailInvoicesInPeriod || []).forEach(inv => {
+              const rid = inv.retailer_id || 'unknown';
+              const rname = inv.retailer_name || 'Unknown';
+              const gross = inv.gross_value || inv.total_mrp_value || 0;
+              const commission = inv.commission_amount || (gross * (inv.commission_percentage || 0) / 100);
+              const credit = inv.total_credit_adjusted || 0;
+              const final = inv.final_payable != null ? inv.final_payable
+                : (inv.net_payable != null ? inv.net_payable : gross);
+              if (!byRetailer[rid]) {
+                byRetailer[rid] = { retailer_name: rname, count: 0, gross: 0, commission: 0, credit: 0, final: 0 };
+              }
+              byRetailer[rid].count += 1;
+              byRetailer[rid].gross += gross;
+              byRetailer[rid].commission += commission;
+              byRetailer[rid].credit += credit;
+              byRetailer[rid].final += final;
+            });
+            const rows = Object.values(byRetailer).sort((a, b) => b.final - a.final);
+            const totals = rows.reduce((acc, r) => ({
+              count: acc.count + r.count,
+              gross: acc.gross + r.gross,
+              commission: acc.commission + r.commission,
+              credit: acc.credit + r.credit,
+              final: acc.final + r.final,
+            }), { count: 0, gross: 0, commission: 0, credit: 0, final: 0 });
+
+            return (
+              <div className="space-y-4">
+                {/* KPI Row */}
+                <div className="grid grid-cols-4 gap-3">
+                  <div className="bg-gray-50 rounded-md p-3 border">
+                    <div className="text-xs text-gray-500 mb-1">Total Invoice Amount</div>
+                    <div className="text-lg font-semibold text-gray-800">{formatCurrency(totals.gross)}</div>
+                  </div>
+                  <div className="bg-gray-50 rounded-md p-3 border">
+                    <div className="text-xs text-gray-500 mb-1">Commission</div>
+                    <div className="text-lg font-semibold text-orange-600">-{formatCurrency(totals.commission)}</div>
+                  </div>
+                  <div className="bg-gray-50 rounded-md p-3 border">
+                    <div className="text-xs text-gray-500 mb-1">Credit Note</div>
+                    <div className="text-lg font-semibold text-red-600">-{formatCurrency(totals.credit)}</div>
+                  </div>
+                  <div className="bg-green-50 rounded-md p-3 border border-green-200">
+                    <div className="text-xs text-green-700 mb-1">Final Receivable</div>
+                    <div className="text-lg font-bold text-green-700">{formatCurrency(totals.final)}</div>
+                  </div>
+                </div>
+
+                {/* Retailer-wise table */}
+                {rows.length === 0 ? (
+                  <div className="text-sm text-gray-500 italic text-center py-6">No retail invoices in this period.</div>
+                ) : (
+                  <div className="border rounded-md overflow-hidden">
+                    <table className="w-full text-sm" data-testid="cashflow-retail-invoices-table">
+                      <thead className="bg-gray-100">
+                        <tr>
+                          <th className="p-2 text-left font-medium text-gray-600">Retailer</th>
+                          <th className="p-2 text-center font-medium text-gray-600">Invoices</th>
+                          <th className="p-2 text-right font-medium text-gray-600">Total Invoice</th>
+                          <th className="p-2 text-right font-medium text-gray-600">Commission</th>
+                          <th className="p-2 text-right font-medium text-gray-600">Credit Note</th>
+                          <th className="p-2 text-right font-medium text-green-700">Final Receivable</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r, idx) => (
+                          <tr key={idx} className="border-t hover:bg-gray-50">
+                            <td className="p-2">{r.retailer_name}</td>
+                            <td className="p-2 text-center">{r.count}</td>
+                            <td className="p-2 text-right">{formatCurrency(r.gross)}</td>
+                            <td className="p-2 text-right text-orange-600">-{formatCurrency(r.commission)}</td>
+                            <td className="p-2 text-right text-red-600">-{formatCurrency(r.credit)}</td>
+                            <td className="p-2 text-right font-semibold text-green-700">{formatCurrency(r.final)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-gray-50 border-t font-semibold">
+                          <td className="p-2">Total</td>
+                          <td className="p-2 text-center">{totals.count}</td>
+                          <td className="p-2 text-right">{formatCurrency(totals.gross)}</td>
+                          <td className="p-2 text-right text-orange-700">-{formatCurrency(totals.commission)}</td>
+                          <td className="p-2 text-right text-red-700">-{formatCurrency(totals.credit)}</td>
+                          <td className="p-2 text-right text-green-700">{formatCurrency(totals.final)}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
     </Layout>
   );
 }

@@ -1205,6 +1205,13 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Credit notes adjusted_amount migration warning: {e}")
         
+        # One-time data alignment for pack-size weights (ticket #265853)
+        try:
+            from migrations.pack_weight_alignment_2026_09 import run as run_pack_weight_alignment
+            await run_pack_weight_alignment(db, logger)
+        except Exception as e:
+            logger.warning(f"Pack weight alignment migration warning: {e}")
+        
         backup_scheduler = setup_backup_scheduler(db)
         logger.info("Backup scheduler initialized successfully")
         

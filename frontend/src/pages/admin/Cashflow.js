@@ -776,6 +776,15 @@ export default function Cashflow() {
     return `₹${amount?.toFixed(2) || '0.00'}`;
   };
 
+  // Full-precision INR formatter (no K/L abbreviation, comma-grouped, 2dp).
+  // Used inside the Retail Invoices detail modal so exact rupee values are
+  // visible; the top-level cards keep the compact formatCurrency() output.
+  const formatCurrencyFull = (amount) => {
+    const n = parseFloat(amount);
+    if (!isFinite(n)) return '₹0.00';
+    return `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
   const formatDate = (date) => {
     if (!date) return '-';
     return new Date(date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -1981,19 +1990,19 @@ export default function Cashflow() {
                 <div className="grid grid-cols-4 gap-3">
                   <div className="bg-gray-50 rounded-md p-3 border">
                     <div className="text-xs text-gray-500 mb-1">Total Invoice Amount</div>
-                    <div className="text-lg font-semibold text-gray-800">{formatCurrency(totals.gross)}</div>
+                    <div className="text-lg font-semibold text-gray-800">{formatCurrencyFull(totals.gross)}</div>
                   </div>
                   <div className="bg-gray-50 rounded-md p-3 border">
                     <div className="text-xs text-gray-500 mb-1">Commission</div>
-                    <div className="text-lg font-semibold text-orange-600">-{formatCurrency(totals.commission)}</div>
+                    <div className="text-lg font-semibold text-orange-600">-{formatCurrencyFull(totals.commission)}</div>
                   </div>
                   <div className="bg-gray-50 rounded-md p-3 border">
                     <div className="text-xs text-gray-500 mb-1">Credit Note</div>
-                    <div className="text-lg font-semibold text-red-600">-{formatCurrency(totals.credit)}</div>
+                    <div className="text-lg font-semibold text-red-600">-{formatCurrencyFull(totals.credit)}</div>
                   </div>
                   <div className="bg-green-50 rounded-md p-3 border border-green-200">
                     <div className="text-xs text-green-700 mb-1">Final Receivable</div>
-                    <div className="text-lg font-bold text-green-700">{formatCurrency(totals.final)}</div>
+                    <div className="text-lg font-bold text-green-700">{formatCurrencyFull(totals.final)}</div>
                   </div>
                 </div>
 
@@ -2018,10 +2027,10 @@ export default function Cashflow() {
                           <tr key={idx} className="border-t hover:bg-gray-50">
                             <td className="p-2">{r.retailer_name}</td>
                             <td className="p-2 text-center">{r.count}</td>
-                            <td className="p-2 text-right">{formatCurrency(r.gross)}</td>
-                            <td className="p-2 text-right text-orange-600">-{formatCurrency(r.commission)}</td>
-                            <td className="p-2 text-right text-red-600">-{formatCurrency(r.credit)}</td>
-                            <td className="p-2 text-right font-semibold text-green-700">{formatCurrency(r.final)}</td>
+                            <td className="p-2 text-right">{formatCurrencyFull(r.gross)}</td>
+                            <td className="p-2 text-right text-orange-600">-{formatCurrencyFull(r.commission)}</td>
+                            <td className="p-2 text-right text-red-600">-{formatCurrencyFull(r.credit)}</td>
+                            <td className="p-2 text-right font-semibold text-green-700">{formatCurrencyFull(r.final)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -2029,10 +2038,10 @@ export default function Cashflow() {
                         <tr className="bg-gray-50 border-t font-semibold">
                           <td className="p-2">Total</td>
                           <td className="p-2 text-center">{totals.count}</td>
-                          <td className="p-2 text-right">{formatCurrency(totals.gross)}</td>
-                          <td className="p-2 text-right text-orange-700">-{formatCurrency(totals.commission)}</td>
-                          <td className="p-2 text-right text-red-700">-{formatCurrency(totals.credit)}</td>
-                          <td className="p-2 text-right text-green-700">{formatCurrency(totals.final)}</td>
+                          <td className="p-2 text-right">{formatCurrencyFull(totals.gross)}</td>
+                          <td className="p-2 text-right text-orange-700">-{formatCurrencyFull(totals.commission)}</td>
+                          <td className="p-2 text-right text-red-700">-{formatCurrencyFull(totals.credit)}</td>
+                          <td className="p-2 text-right text-green-700">{formatCurrencyFull(totals.final)}</td>
                         </tr>
                       </tfoot>
                     </table>

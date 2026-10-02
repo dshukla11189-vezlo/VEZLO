@@ -758,6 +758,8 @@ class RetailerDispatchCreate(BaseModel):
     items: List[RetailerDispatchItem]
     remarks: Optional[str] = None
     transport_charges: Optional[float] = 0
+    # Set true only after the operator confirmed a dispatch dated differently from its order
+    allow_date_mismatch: Optional[bool] = False
 
 class RetailerGRNItem(BaseModel):
     product_id: str

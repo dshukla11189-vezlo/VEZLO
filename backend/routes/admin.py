@@ -1095,3 +1095,107 @@ async def get_actual_cashflow(
         },
         "net": round(inflows_total - outflows_total, 2),
     }
+
+
+@router.post("/admin/rehome-dispatch")
+async def rehome_dispatch_to_own_date_indent(request: dict, current_user: dict = Depends(get_current_user)):
+    """
+    One-time data fix: move a dispatch that was booked against an order of a DIFFERENT date
+    onto a new order of its own date, so the two dispatches stop sharing one order.
+
+    - Admin only. DRY RUN BY DEFAULT: pass {"dry_run": false} to apply.
+    - Touches ONLY: a new indent (created), the dispatch's indent_id (+ rehomed_* markers) and
+      the OLD indent's status. Never touches invoices, dispatch items/dates/amounts, stock, or
+      the old indent's items/marked_done flags. No stock recalculation is triggered.
+    - Refuses when anything is unexpected, and refuses a second run (idempotent).
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    dispatch_id = request.get("dispatch_id")
+    dry_run = request.get("dry_run", True) is not False
+    if not dispatch_id:
+        raise HTTPException(status_code=400, detail="dispatch_id is required")
+
+    dispatch = await db.retailer_dispatches.find_one({"id": dispatch_id}, {"_id": 0})
+    if not dispatch:
+        raise HTTPException(status_code=404, detail="Dispatch not found")
+    if dispatch.get("rehomed_at"):
+        raise HTTPException(status_code=409, detail=f"Already re-homed at {dispatch['rehomed_at']}; refusing to run twice")
+
+    old_indent = await db.retailer_indents.find_one({"id": dispatch.get("indent_id")}, {"_id": 0})
+    if not old_indent:
+        raise HTTPException(status_code=404, detail="The dispatch's current indent was not found")
+
+    day = str(dispatch.get("dispatch_date", ""))[:10]
+    if not day:
+        raise HTTPException(status_code=400, detail="Dispatch has no date")
+    if str(old_indent.get("indent_date", ""))[:10] == day:
+        raise HTTPException(status_code=400, detail="Dispatch is already on an indent of its own date; nothing to do")
+    others = await db.retailer_dispatches.find(
+        {"indent_id": old_indent["id"], "id": {"$ne": dispatch_id}}, {"_id": 0}
+    ).to_list(100)
+    if not others:
+        raise HTTPException(status_code=400, detail="This is the only dispatch on its indent; refusing (not the shared-indent case)")
+    clash = await db.retailer_indents.find_one({"retailer_id": dispatch["retailer_id"], "indent_date": day}, {"_id": 0, "id": 1})
+    if clash:
+        raise HTTPException(status_code=409, detail=f"An indent already exists for this retailer on {day} ({clash['id']}); refusing to guess")
+
+    now = datetime.now(timezone.utc).isoformat()
+    new_items = [
+        {
+            "product_id": it.get("product_id"),
+            "product_name": it.get("product_name"),
+            "variant_id": it.get("variant_id"),
+            "variant_name": it.get("variant_name"),
+            "quantity": it.get("supplied_qty", 0),
+            "status": "dispatched",
+        }
+        for it in dispatch.get("items", []) if (it.get("supplied_qty") or 0) > 0
+    ]
+    new_indent = {
+        "id": str(uuid.uuid4()),
+        "retailer_id": dispatch["retailer_id"],
+        "retailer_name": dispatch.get("retailer_name"),
+        "indent_date": day,
+        "items": new_items,
+        "total_qty": sum(i["quantity"] for i in new_items),
+        "status": "dispatched",
+        "created_by": current_user.get("user_id"),
+        "created_by_role": "admin",
+        "remarks": f"Created by re-home of dispatch {dispatch_id} from indent {old_indent['id']}",
+        "is_auto_generated": False,
+        "created_at": now,
+        "updated_at": now,
+        "rehomed_from_indent_id": old_indent["id"],
+    }
+
+    # Old indent status recomputed from its REMAINING dispatches (same rule as dispatch delete)
+    dispatched = {}
+    for d in others:
+        for it in d.get("items", []):
+            dispatched[it.get("product_id")] = dispatched.get(it.get("product_id"), 0) + (it.get("supplied_qty") or 0)
+    fully = all(dispatched.get(i.get("product_id"), 0) >= (i.get("quantity") or 0) for i in old_indent.get("items", []))
+    old_new_status = "dispatched" if fully else "partial"
+
+    plan = {
+        "dry_run": dry_run,
+        "new_indent": {"retailer": dispatch.get("retailer_name"), "indent_date": day, "status": "dispatched", "n_items": len(new_items), "total_qty": new_indent["total_qty"]},
+        "dispatch": {"id": dispatch_id, "dispatch_date": day, "invoice_number": dispatch.get("invoice_number"), "indent_id_before": old_indent["id"], "indent_id_after": "(new indent)" if dry_run else new_indent["id"]},
+        "old_indent": {"id": old_indent["id"], "indent_date": old_indent.get("indent_date"), "status_before": old_indent.get("status"), "status_after": old_new_status, "dispatches_remaining": [str(d.get("dispatch_date"))[:10] for d in others]},
+        "untouched": ["invoices", "dispatch items/dates/amounts", "stock (no recalculation)", "old indent items and marked_done flags"],
+    }
+    if dry_run:
+        return plan
+
+    await db.retailer_indents.insert_one(dict(new_indent))
+    try:
+        await db.retailer_dispatches.update_one(
+            {"id": dispatch_id, "indent_id": old_indent["id"]},
+            {"$set": {"indent_id": new_indent["id"], "rehomed_at": now, "rehomed_by": current_user.get("user_id"), "rehomed_from_indent_id": old_indent["id"]}},
+        )
+        await db.retailer_indents.update_one({"id": old_indent["id"]}, {"$set": {"status": old_new_status}})
+    except Exception:
+        await db.retailer_indents.delete_one({"id": new_indent["id"]})
+        raise
+    plan["new_indent"]["id"] = new_indent["id"]
+    return plan

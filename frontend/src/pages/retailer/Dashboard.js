@@ -1426,6 +1426,21 @@ export default function RetailerDashboard({
     return getVariantName(variantId, productId) || 'Kg';
   };
 
+  // Packet/Piece products appear on the catalogue card only under their unit
+  // variant (unit_packet / unit_piece). Lines loaded from an existing indent
+  // may carry the real pack id (e.g. "200 gm Packet"), so re-key them to the
+  // unit variant - otherwise the card doesn't see the line and tapping it adds
+  // a second, duplicate line for the same product.
+  const toCartVariant = (catalogueItem, variantId, variantName) => {
+    const isUnitProduct = catalogueItem && ['Piece', 'Packet'].includes(catalogueItem.purchase_unit) &&
+      (catalogueItem.purchase_weights?.length > 0 || catalogueItem.purchase_weight_variant);
+    if (!isUnitProduct) return { variantId, variantName };
+    return {
+      variantId: `unit_${catalogueItem.purchase_unit.toLowerCase()}`,
+      variantName: catalogueItem.purchase_unit === 'Piece' ? 'Pieces' : 'Packets',
+    };
+  };
+
   // Add item to cart
   const addToCart = (catalogueItem, variantId, variantName) => {
     const key = `${catalogueItem.product_id}_${variantId}`;
@@ -1607,7 +1622,8 @@ export default function RetailerDashboard({
       // Find the catalogue item for this product to get image
       const catalogueItem = catalogue.find(c => c.product_id === item.product_id);
       
-      const key = `${item.product_id}_${item.variant_id}`;
+      const cv = toCartVariant(catalogueItem, item.variant_id, item.variant_name);
+      const key = `${item.product_id}_${cv.variantId}`;
       newCart[key] = {
         product_id: item.product_id,
         product_name: item.product_name,
@@ -1615,9 +1631,9 @@ export default function RetailerDashboard({
         product_name_mr: catalogueItem?.product_name_mr || '',
         category: catalogueItem?.category || '',
         image_url: catalogueItem?.image_url || '',
-        variant_id: item.variant_id,
-        variant_name: item.variant_name,
-        quantity: item.quantity
+        variant_id: cv.variantId,
+        variant_name: cv.variantName,
+        quantity: (newCart[key]?.quantity || 0) + (item.quantity || 0)
       };
     });
     setCart(newCart);
@@ -1895,7 +1911,8 @@ export default function RetailerDashboard({
             || (catItem.variants || []).find(v => !v.startsWith('unit_'))
             || '';
           if (!variantId) return;
-          const key = `${item.product_id}_${variantId}`;
+          const cv = toCartVariant(catItem, variantId, item.variant_name || getVariantName(variantId, item.product_id) || '');
+          const key = `${item.product_id}_${cv.variantId}`;
           let purchaseWeightName = '';
           if (['Piece', 'Packet'].includes(catItem.purchase_unit)) {
             const weightId = catItem.purchase_weights?.[0] || catItem.purchase_weight_variant;
@@ -1911,11 +1928,13 @@ export default function RetailerDashboard({
             product_name_mr: catItem.product_name_mr,
             category: catItem.category,
             image_url: catItem.image_url,
-            variant_id: variantId,
-            variant_name: item.variant_name || getVariantName(variantId, item.product_id) || '',
+            variant_id: cv.variantId,
+            variant_name: cv.variantName,
             purchase_unit: catItem.purchase_unit || '',
             purchase_weight_name: purchaseWeightName,
-            quantity: item.quantity || 0,
+            // Two existing lines that map to the same cart key (e.g. "200 gm
+            // Packet" + "Packets") merge into one instead of one overwriting the other.
+            quantity: (prefilled[key]?.quantity || 0) + (item.quantity || 0),
             from_existing_indent: true,
           };
         });

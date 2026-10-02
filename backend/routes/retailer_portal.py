@@ -895,6 +895,21 @@ async def create_retailer_dispatch(input: RetailerDispatchCreate, current_user: 
     indent = await db.retailer_indents.find_one({"id": input.indent_id})
     if not indent:
         raise HTTPException(status_code=404, detail="Indent not found")
+
+    # GUARD: a dispatch dated differently from its order silently uses up that order's
+    # items (remaining quantities are counted across ALL dispatches of an indent), hiding
+    # them from the order's own dispatch day. Require an explicit confirmation.
+    _indent_day = str(indent.get("indent_date", ""))[:10]
+    _dispatch_day = (input.dispatch_date.isoformat() if hasattr(input.dispatch_date, "isoformat") else str(input.dispatch_date))[:10]
+    if _indent_day and _dispatch_day != _indent_day and not input.allow_date_mismatch:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Dispatch date {_dispatch_day} differs from the order date {_indent_day}. "
+                f"Saving it would use up that order's items. Create an order for {_dispatch_day} "
+                f"first, or confirm to continue."
+            ),
+        )
     
     # Get retailer info for commission
     retailer = await db.users.find_one({"id": indent["retailer_id"]}, {"_id": 0})

@@ -148,6 +148,47 @@ def _dedupe_pseudo_variant_items(items: list, variants_map: dict) -> list:
 
 
 
+async def _load_packaging_lookup(db) -> tuple:
+    """Return (id -> name, normalized name -> [ids]) from qc_packaging."""
+    docs = await db.qc_packaging.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)
+    id_to_name: dict = {}
+    name_to_ids: dict = {}
+    for d in docs:
+        pid, name = d.get("id"), (d.get("name") or "").strip()
+        if not pid or not name:
+            continue
+        id_to_name[pid] = name
+        name_to_ids.setdefault(name.lower(), []).append(pid)
+    return id_to_name, name_to_ids
+
+
+def _consistent_variant(vid: str, vname: str, lookup: tuple) -> tuple:
+    """
+    Make a dispatch line's (variant_id, variant_name) agree with each other.
+
+    Since 2026-09-25 some dispatch lines were saved with the right label and
+    price but the pack code of a sibling pack (e.g. "1 Dozen" @65 stored under
+    the Half Dozen id). The label is the reliable half, so when the id's own
+    pack name means a different pack than the label, re-point the id to the
+    single qc_packaging entry carrying that label. Lines whose id and label
+    already mean the same pack (incl. "500 gm" vs "500+ gm") are left alone.
+    """
+    if not vname or vid in _PSEUDO_UNIT_VARIANT_IDS:
+        return vid, vname
+    id_to_name, name_to_ids = lookup
+    id_name = id_to_name.get(vid, "")
+    if id_name:
+        if id_name.strip().lower() == vname.strip().lower():
+            return vid, vname
+        w_id, w_lbl = extract_weight_from_variant(id_name), extract_weight_from_variant(vname)
+        if w_id and w_id == w_lbl:
+            return vid, vname
+    matches = name_to_ids.get(vname.strip().lower(), [])
+    if len(matches) == 1:
+        return matches[0], vname
+    return vid, vname
+
+
 # =============================================================================
 # On-demand forecast for a single retailer (fallback path)
 # =============================================================================
@@ -181,13 +222,12 @@ async def _get_current_variants_map(db, retailer_id: str) -> dict:
         }},
     ]
     docs = await db.retailer_dispatches.aggregate(pipeline).to_list(2000)
-    return {
-        d["_id"]: {
-            "variant_id": d.get("variant_id") or "",
-            "variant_name": d.get("variant_name") or "",
-        }
-        for d in docs
-    }
+    lookup = await _load_packaging_lookup(db)
+    out = {}
+    for d in docs:
+        vid, vname = _consistent_variant(d.get("variant_id") or "", d.get("variant_name") or "", lookup)
+        out[d["_id"]] = {"variant_id": vid, "variant_name": vname}
+    return out
 
 
 def _merge_close_weight_clusters(wgroups: dict, max_gap_gm: int = 300) -> dict:
@@ -273,6 +313,7 @@ async def _get_active_variant_splits(db, retailer_id: str, today: date) -> dict:
         }},
     ]
     docs = await db.retailer_dispatches.aggregate(pipeline).to_list(20000)
+    lookup = await _load_packaging_lookup(db)
 
     # product_id -> weight_key -> {qty, variant_id, variant_name, last_date}
     clusters: dict = {}
@@ -286,8 +327,7 @@ async def _get_active_variant_splits(db, retailer_id: str, today: date) -> dict:
             qty = 0.0
         if qty <= 0:
             continue
-        vname = d.get("variant_name") or ""
-        vid = d.get("variant_id") or ""
+        vid, vname = _consistent_variant(d.get("variant_id") or "", d.get("variant_name") or "", lookup)
         wkey = extract_weight_from_variant(vname) or f"novariant:{vid}"
         dd = str(d.get("dispatch_date") or "")
         bucket = clusters.setdefault(pid, {})

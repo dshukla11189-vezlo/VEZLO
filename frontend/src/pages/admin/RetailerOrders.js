@@ -4477,6 +4477,25 @@ export default function RetailerOrders() {
       return;
     }
 
+    // Safety net: if a duplicate (product, pack) somehow survived the UI
+    // check (e.g. row reorder, paste, legacy data) block the save with the
+    // same user-facing message.
+    const seen = new Map();
+    for (let i = 0; i < indentForm.items.length; i++) {
+      const it = indentForm.items[i];
+      if (!it.product_id || !it.variant_id) continue;
+      const key = `${it.product_id}|${getPackKey(it.product_id, it.variant_id)}`;
+      if (seen.has(key)) {
+        const prod = products.find(p => p.id === it.product_id);
+        const prodName = prod?.name || it.product_name || 'Product';
+        toast.error(
+          `${prodName} (${it.variant_name || 'this pack'}) is already in this order. Change its quantity instead.`
+        );
+        return;
+      }
+      seen.set(key, i);
+    }
+
     try {
       if (editingIndent) {
         await api.put(`/api/retailer-indents/${editingIndent.id}`, {
@@ -4858,18 +4877,72 @@ export default function RetailerOrders() {
     }));
   };
 
+  // Canonical pack-identity key for duplicate detection in the admin indent
+  // editor. For Piece/Packet products the raw variant_id can land as either
+  // the sentinel 'unit_piece'/'unit_packet' OR the catalogue's underlying
+  // purchase_weights uuid - they should be treated as the same pack. Every
+  // other variant uses its own uuid as the key, so Half Dozen + 1 Dozen or
+  // 500+ gm + 1000+ gm stay as separate rows.
+  const getPackKey = (productId, variantId) => {
+    if (!variantId) return '';
+    if (variantId !== 'unit_piece' && variantId !== 'unit_packet') return variantId;
+    const cat = (retailerCatalogue || []).find(c => c.product_id === productId);
+    if (!cat) return variantId;
+    let pw = cat.purchase_weights;
+    if (typeof pw === 'string') {
+      try { pw = JSON.parse(pw.replace(/'/g, '"')); } catch (e) { pw = []; }
+    }
+    const underlying = (Array.isArray(pw) && pw.length > 0) ? pw[0] : (cat.purchase_weight_variant || '');
+    return underlying || variantId;
+  };
+
+  // Returns { dupIndex, productName, packName } if adding/updating the row
+  // at `index` to (productId, variantId) would collide with another row.
+  // Returns null when the row is unique.
+  const findDuplicateIndentRow = (items, index, productId, variantId) => {
+    if (!productId || !variantId) return null;
+    const myKey = getPackKey(productId, variantId);
+    for (let i = 0; i < items.length; i++) {
+      if (i === index) continue;
+      const it = items[i];
+      if (!it.product_id || !it.variant_id) continue;
+      if (it.product_id !== productId) continue;
+      if (getPackKey(it.product_id, it.variant_id) !== myKey) continue;
+      const prod = products.find(p => p.id === productId);
+      const prodName = prod?.name || it.product_name || 'Product';
+      const packName = it.variant_name || '';
+      return { dupIndex: i, productName: prodName, packName };
+    }
+    return null;
+  };
+
   const updateIndentItem = (index, field, value) => {
     setIndentForm(prev => {
       const items = [...prev.items];
-      items[index] = { ...items[index], [field]: value };
+      const next = { ...items[index], [field]: value };
       if (field === 'product_id') {
         const product = products.find(p => p.id === value);
-        items[index].product_name = product?.name || '';
+        next.product_name = product?.name || '';
       }
       if (field === 'variant_id') {
         const variant = packagings.find(p => p.id === value);
-        items[index].variant_name = variant?.name || '';
+        // Falls back to a sentinel-friendly label for unit_piece/unit_packet.
+        next.variant_name = variant?.name
+          || (value === 'unit_piece' ? 'Pieces' : (value === 'unit_packet' ? 'Packets' : ''));
       }
+      // Duplicate check: run only when BOTH product and variant are set so
+      // staff can still change one half of the pair without being blocked.
+      if ((field === 'product_id' || field === 'variant_id')
+          && next.product_id && next.variant_id) {
+        const dup = findDuplicateIndentRow(items, index, next.product_id, next.variant_id);
+        if (dup) {
+          toast.error(
+            `${dup.productName} (${dup.packName || 'this pack'}) is already in this order. Change its quantity instead.`
+          );
+          return prev; // revert - no change persisted
+        }
+      }
+      items[index] = next;
       return { ...prev, items };
     });
   };
@@ -7598,12 +7671,18 @@ export default function RetailerOrders() {
         if (planLines.length > 0) {
           productsExpandedFromPlan.add(item.product_id);
           return planLines.map((pl, idx) => {
-            // Try to resolve variant_id from planned variant name
-            let plVariantId = pl.variant_id || variantId;
+            // Resolve variant_id from the planned variant name BEFORE falling
+            // back to the indent item's variant. Plan lines are saved with an
+            // empty variant_id, so falling back first gave every plan line for
+            // the product the first indent line's pack (e.g. a "1 Dozen" line
+            // saved under the Half Dozen id).
+            let plVariantId = pl.variant_id || '';
             if (!plVariantId && pl.variant) {
-              const m = packagings.find(p => p.name === pl.variant);
+              const want = String(pl.variant).trim().toLowerCase();
+              const m = packagings.find(p => (p.name || '').trim().toLowerCase() === want);
               if (m) plVariantId = m.id;
             }
+            if (!plVariantId) plVariantId = variantId;
             return {
               product_id: item.product_id,
               product_name: item.product_name,
@@ -7741,6 +7820,23 @@ export default function RetailerOrders() {
       return;
     }
 
+    // Guard: a dispatch dated differently from its order silently uses up that order's items
+    // (they are then hidden from the order's own dispatch day). Ask before saving.
+    let allowDateMismatch = false;
+    if (!editingDispatch && selectedIndent) {
+      const orderDay = String(selectedIndent.indent_date || '').split('T')[0];
+      const dispatchDay = String(dispatchForm.dispatch_date || '').split('T')[0];
+      if (orderDay && dispatchDay && orderDay !== dispatchDay) {
+        const proceed = window.confirm(
+          `This dispatch is dated ${dispatchDay} but the order is for ${orderDay}.\n\n` +
+          `Saving it will use up that order's items, so they will NOT be offered again when you dispatch on ${orderDay}.\n\n` +
+          `If ${dispatchDay} needs its own order, cancel and create an order for ${dispatchDay} first.\n\nContinue anyway?`
+        );
+        if (!proceed) return;
+        allowDateMismatch = true;
+      }
+    }
+
     try {
       let newDispatchId = null;
       if (editingDispatch) {
@@ -7760,7 +7856,8 @@ export default function RetailerOrders() {
           dispatch_date: new Date(dispatchForm.dispatch_date).toISOString(),
           items: itemsWithQty,  // Only send items with qty > 0
           remarks: dispatchForm.remarks,
-          transport_charges: dispatchForm.transport_charges || 0
+          transport_charges: dispatchForm.transport_charges || 0,
+          allow_date_mismatch: allowDateMismatch
         });
         newDispatchId = dispatchRes?.data?.id || null;
         if (!withInvoice) toast.success('Dispatch created successfully');

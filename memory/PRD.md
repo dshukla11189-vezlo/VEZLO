@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Field Team Closing Inventory: search + category grouping (Feb 2026)**:
+  - Products are now grouped by category (Vegetables / Fruits / Exotic / Sprouts / Flowers / Others) with each section collapsible. Sections are collapsed by default so the FT sees a compact overview and can expand only what they want to record. Each header shows product count and a `closed/total` chip (emerald when complete, amber when partial, gray when empty) so progress is visible without expanding.
+  - Products inside each category are sorted alphabetically.
+  - Search bar at the top of the tab filters by product name across all categories; matching categories auto-expand while a search term is active, and non-matching categories hide. An X icon clears the search; a match count appears next to the controls.
+  - Expand all / Collapse all buttons for one-tap control over the whole list.
+  - Backend touched: `GET /api/field-team/retailer/{id}/closing-summary` now batch-fetches `products.category` and attaches it per row so the FT UI has what it needs. One extra Mongo query per request; `_id: 0` projection; defaults to "Others" when category is missing.
+  - Verified live on Jai Bhawani (61 products): collapsed = 5 category rows, Expand All = 61 visible rows, Collapse All = 0, search "potato" = 2 matches (Potato in Vegetables, Baby Potato in Exotic) and both categories auto-expand.
 - **Field Team Closing Inventory: auto-save + historical date view (Feb 2026)**:
   - Removed the "Save Today's Closing" button. Each product row now auto-saves 1 second after the user stops typing on that row, with a per-row status dot (blue spinner while saving, green check on success, red alert icon on error, auto-fades back to idle after 2s). `onBlur` flushes the pending debounce immediately so switching rows never swallows the last keystroke. Backend is still called via POST `/api/field-team/retailer/{id}/record-closing` with a single-product payload so other products stay untouched (relies on the partial-save-safe delete added earlier this session).
   - New date picker in the tab header (`data-testid=ft-closing-date-picker`, `max=today`). When the field team member picks any past date, the tab switches to read-only mode: the amber "Viewing &lt;date&gt; - read only. Only today's closing can be edited." banner appears, inputs are replaced with plain text, no auto-save fires. A "Today" quick-switch button sits beside the picker.

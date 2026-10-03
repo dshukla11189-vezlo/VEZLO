@@ -1219,6 +1219,18 @@ async def get_field_team_closing_summary(
         b["closing_qty"] = round(b["closing_qty"], 2) if b["has_closing"] else None
         products_out.append(b)
 
+    # Attach product category so the FT UI can group rows by category and
+    # sort alphabetically within each group. One batch fetch for all pids.
+    if products_out:
+        pid_list = [p["product_id"] for p in products_out]
+        cat_rows = await db.products.find(
+            {"id": {"$in": pid_list}},
+            {"_id": 0, "id": 1, "category": 1},
+        ).to_list(len(pid_list))
+        cat_map = {r["id"]: (r.get("category") or "Others") for r in cat_rows}
+        for p in products_out:
+            p["category"] = cat_map.get(p["product_id"], "Others")
+
     products_out.sort(key=lambda x: (x["product_name"] or "").lower())
 
     return {

@@ -728,6 +728,8 @@ export default function RetailerOrders() {
   const [stockClosingSearchTerm, setStockClosingSearchTerm] = useState(''); // Search term for filtering products
   const [todayClosingSummary, setTodayClosingSummary] = useState([]); // Summary of today's closings
   const [todayClosingSummaryLoading, setTodayClosingSummaryLoading] = useState(false);
+  const [showClosingSummaryModal, setShowClosingSummaryModal] = useState(false);
+  const [closingSummarySearch, setClosingSummarySearch] = useState('');
   
   // Payment Summary state
   const [showPaymentSummaryModal, setShowPaymentSummaryModal] = useState(false);
@@ -16689,43 +16691,154 @@ export default function RetailerOrders() {
               <p className="text-xs text-gray-500 mt-1">Record daily closing stock for retailers</p>
             </CardHeader>
             <CardContent>
-              {/* Today's Closing Summary */}
-              {todayClosingSummary.length > 0 && (
-                <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                  <h4 className="text-sm font-semibold text-blue-800 mb-2 flex items-center gap-2">
-                    <ClipboardList size={16} />
-                    Today's Closing Summary ({new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })})
-                  </h4>
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2">
-                    {todayClosingSummary.map(item => (
-                      <div 
-                        key={item.retailer_id}
-                        onClick={() => {
-                          setClosingInventoryRetailer(item.retailer_id);
-                          setClosingInventoryDate(getISTDate());
-                          setTimeout(() => loadStockClosingData(), 100);
-                        }}
-                        className={`p-2 rounded cursor-pointer transition-colors text-xs ${
-                          item.status === 'complete' 
-                            ? 'bg-green-100 hover:bg-green-200 border border-green-300'
-                            : 'bg-amber-100 hover:bg-amber-200 border border-amber-300'
-                        }`}
-                      >
-                        <div className="font-medium truncate">{item.retailer_name}</div>
-                        <div className="flex justify-between mt-1">
-                          <span className={item.status === 'complete' ? 'text-green-700' : 'text-amber-700'}>
-                            {item.status === 'complete' ? '✓ Recorded' : '○ Pending'}
-                          </span>
-                          {item.status === 'complete' && (
-                            <span className="text-gray-600">{item.total_items} items</span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+              {/* Today's Closing Summary - compact chip + click-to-open modal */}
+              {(() => {
+                const completedCount = todayClosingSummary.filter(x => x.status === 'complete').length;
+                const totalCount = todayClosingSummary.length;
+                const allDone = totalCount > 0 && completedCount === totalCount;
+                return (
+                  <div className="mb-4 flex items-center gap-3 flex-wrap" data-testid="admin-today-closing-summary-bar">
+                    <button
+                      type="button"
+                      onClick={() => setShowClosingSummaryModal(true)}
+                      disabled={totalCount === 0 && !todayClosingSummaryLoading}
+                      className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
+                        allDone
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                          : completedCount > 0
+                            ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                            : 'bg-gray-50 border-gray-300 text-gray-700 hover:bg-gray-100'
+                      } disabled:opacity-60 disabled:cursor-not-allowed`}
+                      data-testid="admin-today-closing-chip"
+                    >
+                      <ClipboardList size={16} />
+                      <span>
+                        Today's Closing:{' '}
+                        <span className="font-semibold" data-testid="admin-today-closing-count">
+                          {completedCount}/{totalCount || '-'}
+                        </span>
+                      </span>
+                      {todayClosingSummaryLoading && (
+                        <span className="text-xs text-gray-500 ml-1">(loading...)</span>
+                      )}
+                      <span className="text-xs opacity-70 ml-1">click to view</span>
+                    </button>
+                    <span className="text-xs text-gray-500">
+                      {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })} — only active retailers with at least one dispatch are counted
+                    </span>
                   </div>
-                  {todayClosingSummaryLoading && (
-                    <div className="text-center text-xs text-gray-500 mt-2">Loading...</div>
-                  )}
+                );
+              })()}
+
+              {/* Today's Closing Summary modal */}
+              {showClosingSummaryModal && (
+                <div
+                  className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+                  onClick={() => setShowClosingSummaryModal(false)}
+                >
+                  <div
+                    className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col"
+                    onClick={e => e.stopPropagation()}
+                    data-testid="admin-closing-summary-modal"
+                  >
+                    <div className="flex items-center justify-between p-4 border-b">
+                      <div>
+                        <h3 className="text-base font-semibold flex items-center gap-2">
+                          <ClipboardList size={18} className="text-emerald-600" />
+                          Today's Closing — {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}
+                        </h3>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          {todayClosingSummary.filter(x => x.status === 'complete').length} recorded / {todayClosingSummary.length} active retailers
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => setShowClosingSummaryModal(false)}
+                        className="p-1 hover:bg-gray-100 rounded"
+                        data-testid="admin-closing-summary-modal-close"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                    <div className="px-4 pt-3">
+                      <Input
+                        type="text"
+                        placeholder="Search retailer..."
+                        value={closingSummarySearch}
+                        onChange={e => setClosingSummarySearch(e.target.value)}
+                        className="h-9 text-sm"
+                        data-testid="admin-closing-summary-search"
+                      />
+                    </div>
+                    <div className="p-4 overflow-y-auto flex-1">
+                      {(() => {
+                        const q = closingSummarySearch.trim().toLowerCase();
+                        const filtered = q
+                          ? todayClosingSummary.filter(r => (r.retailer_name || '').toLowerCase().includes(q))
+                          : todayClosingSummary;
+                        const sorted = [...filtered].sort((a, b) => {
+                          const sa = a.status === 'complete' ? 0 : 1;
+                          const sb = b.status === 'complete' ? 0 : 1;
+                          if (sa !== sb) return sa - sb; // recorded first
+                          return (a.retailer_name || '').localeCompare(b.retailer_name || '');
+                        });
+                        if (sorted.length === 0) {
+                          return (
+                            <p className="text-sm text-gray-500 text-center py-6">
+                              {q ? 'No retailer matches your search.' : 'No active retailers to show.'}
+                            </p>
+                          );
+                        }
+                        return (
+                          <ul className="divide-y border rounded">
+                            {sorted.map(r => {
+                              const done = r.status === 'complete';
+                              return (
+                                <li
+                                  key={r.retailer_id}
+                                  className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-gray-50"
+                                  data-testid={`admin-closing-summary-row-${r.retailer_id}`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-sm font-medium text-gray-800 truncate">
+                                      {r.retailer_name}
+                                    </div>
+                                    <div className="text-[11px] mt-0.5">
+                                      {done ? (
+                                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                          <Check size={11} /> Recorded{r.total_items ? ` · ${r.total_items} items` : ''}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                                          <Clock size={11} /> Pending
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant={done ? 'outline' : 'default'}
+                                    className={done
+                                      ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'
+                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    }
+                                    onClick={() => {
+                                      setClosingInventoryRetailer(r.retailer_id);
+                                      setClosingInventoryDate(getISTDate());
+                                      setShowClosingSummaryModal(false);
+                                      setTimeout(() => loadStockClosingData(), 100);
+                                    }}
+                                    data-testid={`admin-closing-summary-open-${r.retailer_id}`}
+                                  >
+                                    {done ? 'View / Edit' : 'Record'}
+                                  </Button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        );
+                      })()}
+                    </div>
+                  </div>
                 </div>
               )}
 

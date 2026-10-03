@@ -1993,20 +1993,42 @@ async def get_todays_closing_summary(current_user: dict = Depends(get_current_us
         ]}
     )
     
-    # Combine both sets
+    # Combine both sets - these are retailers "active today" (dispatch or
+    # indent on the current date). The admin screen wants the broader
+    # denominator "all active retailers who have ever received at least one
+    # dispatch", so pull that too and merge in only if the retailer is also
+    # marked is_active=True (so churned/dormant accounts don't inflate the
+    # pending count).
     all_active_retailers = set(retailers_with_dispatch) | set(retailers_with_indent)
+
+    retailers_ever_dispatched = await db.retailer_dispatches.distinct("retailer_id")
+    if retailers_ever_dispatched:
+        active_ever = await db.users.find(
+            {
+                "id": {"$in": list(retailers_ever_dispatched)},
+                "role": "retailer",
+                "$or": [{"is_active": True}, {"is_active": {"$exists": False}}],
+            },
+            {"_id": 0, "id": 1},
+        ).to_list(len(retailers_ever_dispatched))
+        all_active_retailers |= {r["id"] for r in active_ever}
     
-    # Get retailer names for those who haven't closed
-    for retailer_id in all_active_retailers:
-        if retailer_id not in retailer_summary:
-            retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0, "name": 1, "company_name": 1})
-            if retailer:
-                retailer_summary[retailer_id] = {
-                    "retailer_id": retailer_id,
-                    "retailer_name": retailer.get("company_name") or retailer.get("name", "Unknown"),
+    # Get retailer names for those who haven't closed (batch to avoid N+1)
+    missing_ids = [rid for rid in all_active_retailers if rid not in retailer_summary]
+    if missing_ids:
+        missing_rows = await db.users.find(
+            {"id": {"$in": missing_ids}},
+            {"_id": 0, "id": 1, "name": 1, "company_name": 1},
+        ).to_list(len(missing_ids))
+        name_lookup = {r["id"]: (r.get("company_name") or r.get("name") or "Unknown") for r in missing_rows}
+        for rid in missing_ids:
+            if rid in name_lookup:
+                retailer_summary[rid] = {
+                    "retailer_id": rid,
+                    "retailer_name": name_lookup[rid],
                     "total_items": 0,
                     "total_qty": 0,
-                    "status": "pending"
+                    "status": "pending",
                 }
     
     # Convert to list and sort by retailer name

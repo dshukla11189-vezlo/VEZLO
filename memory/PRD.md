@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Admin Closing Inventory: compact summary chip + modal (Feb 2026)**:
+  - Replaced the big 2/3/4-column retailer grid (which was fine for 10 retailers but overwhelming at 60+) with a single compact chip "Today's Closing: X/Y · click to view" sitting above the Select Retailer / Date / Load selector. Chip is color-coded (emerald all done, amber partial, gray none) and shows a loading hint while fetching.
+  - Clicking the chip opens a 2xl modal with (a) a search bar, (b) recorded retailers sorted to the top with a green badge and item count, (c) pending retailers below with an amber badge, and (d) a per-row action button (View / Edit for recorded, Record for pending). Picking any row seeds Select Retailer + today's date and triggers Load - preserving the original selector workflow.
+  - Backend: `GET /api/retailer-closing-inventory/today-summary` now scopes the denominator to active retailers who have EVER received at least one dispatch (previously only today's dispatch/indent, which under-counted). Added a batched name lookup to kill the previous N+1 find_one loop. Field-team dashboard unchanged (it filters client-side to assigned retailers only).
+  - Verified live on admin: chip reads "Today's Closing: 3/60", modal lists 60 retailers with the 3 recorded ones (Anjali, Chamunda, Jai Bhawani) pinned at the top; search "jai bhawani" filters to 1.
 - **Field Team Closing Inventory: search + category grouping (Feb 2026)**:
   - Products are now grouped by category (Vegetables / Fruits / Exotic / Sprouts / Flowers / Others) with each section collapsible. Sections are collapsed by default so the FT sees a compact overview and can expand only what they want to record. Each header shows product count and a `closed/total` chip (emerald when complete, amber when partial, gray when empty) so progress is visible without expanding.
   - Products inside each category are sorted alphabetically.

@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from collections import defaultdict
+import uuid
 
 from dependencies import (
     db,
@@ -576,7 +577,6 @@ async def create_indent_for_retailer(
         
         resolved_items.append(item_dict)
     
-    import uuid
     from models import RetailerIndent
     
     # Normalize indent_date to YYYY-MM-DD once
@@ -1055,3 +1055,447 @@ async def get_retailer_payment_summary_for_field_team(
     result["date_range"] = {"start": start_date, "end": end_date}
     
     return result
+
+
+# ============================================================================
+# CLOSING INVENTORY - FIELD TEAM (product-only combined view)
+# ============================================================================
+# The field-team view collapses genuinely multi-size products (Onion 500 gm +
+# Onion 1000 gm) into ONE product line for display + entry. Underneath, the
+# `retailer_closing_inventory` collection still keeps per-variant records so
+# existing opening-qty math, dispatch linkage and per-variant reports keep
+# working.
+#
+# Reuse rules (confirmed with user):
+#  - GET summary calls the existing /api/retailer-closing-inventory/summary
+#    handler, so opening/received/timing logic is not re-implemented.
+#  - Product set = products supplied to this retailer in the last 30 days,
+#    read directly from retailer_dispatches (the /last-supply endpoint is
+#    broken - it reads db.dispatches instead of db.retailer_dispatches).
+#  - POST writes PER-VARIANT closing records via the existing POST flow and
+#    reuses compute_and_upsert_daily_sales as-is.
+
+
+def _get_ist_today_str() -> str:
+    """Return today's date (IST) as YYYY-MM-DD, matching the convention used
+    in the admin UI and the existing today-summary endpoint. The server runs
+    in UTC so we offset by +5:30h."""
+    now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    return now_ist.strftime("%Y-%m-%d")
+
+
+@router.get("/field-team/retailer/{retailer_id}/closing-summary")
+async def get_field_team_closing_summary(
+    retailer_id: str,
+    date: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Product-only combined closing summary for the field-team UI.
+
+    Flow:
+      1. role=field_team + verify_retailer_assigned_to_field_team guard.
+      2. Delegates to the existing get_retailer_closing_summary route
+         handler for the per-variant rows (opening, received, rejection,
+         closing). Zero re-implementation of the timing/opening logic.
+      3. Collapses rows by product_id and keeps only products that were
+         SUPPLIED in the last 30 days (reads retailer_dispatches directly).
+
+    Each returned row:
+        product_id, product_name,
+        opening_qty, received_qty, rejection_qty, closing_qty (combined),
+        has_closing (bool), variants: [{variant_id, variant_name, opening,
+        received, closing, last_dispatch_date}, ...]
+    """
+    if current_user.get("role") != "field_team":
+        raise HTTPException(status_code=403, detail="Only field team members can access this endpoint")
+
+    field_team_id = current_user.get("user_id")
+    await verify_retailer_assigned_to_field_team(retailer_id, field_team_id)
+
+    # 1. Pull per-variant summary via the existing server-side handler.
+    # Lazy import avoids the circular dependency (server.py mounts this
+    # router at startup).
+    from server import get_retailer_closing_summary
+    per_variant = await get_retailer_closing_summary(
+        retailer_id=retailer_id,
+        date=date,
+        filter_inactive=False,
+        current_user=current_user,
+    )
+
+    # 2. Build the "supplied in last 30 days" product allow-list.
+    try:
+        cutoff_date_obj = datetime.strptime(date, "%Y-%m-%d") - timedelta(days=30)
+        cutoff_str = cutoff_date_obj.strftime("%Y-%m-%d")
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid date; expected YYYY-MM-DD")
+
+    recent_dispatches = await db.retailer_dispatches.find(
+        {
+            "retailer_id": retailer_id,
+            "dispatch_date": {"$gte": cutoff_str},
+        },
+        {"_id": 0, "dispatch_date": 1, "items.product_id": 1, "items.variant_id": 1},
+    ).to_list(5000)
+
+    supplied_product_ids: set = set()
+    # Per-(product_id, variant_id) latest dispatch date -> used later to
+    # pick the "anchor" variant (most recently dispatched) when the save
+    # path needs it.
+    latest_variant_dispatch: dict = {}
+    for d in recent_dispatches:
+        dd = str(d.get("dispatch_date", ""))[:10]
+        for it in d.get("items", []) or []:
+            pid = it.get("product_id")
+            if not pid:
+                continue
+            supplied_product_ids.add(pid)
+            vid = it.get("variant_id") or ""
+            key = f"{pid}_{vid}"
+            if dd > latest_variant_dispatch.get(key, ""):
+                latest_variant_dispatch[key] = dd
+
+    # 3. Collapse per_variant rows by product_id, keeping only products in
+    # the supplied allow-list. Products with zero history but with current
+    # per-variant rows are also skipped (we only surface products the FT
+    # has actually been handling).
+    #
+    # Important: get_retailer_closing_summary SEEDS every known product with
+    # a placeholder {variant_id: None, variant_name: "Kg"} row that carries
+    # the product-level opening fallback but NO received_qty. When the same
+    # product also has real per-variant rows, that placeholder double-counts
+    # opening_qty and must be dropped. Rule: if a product has >= 1 row with
+    # a non-empty variant_id, drop the row whose variant_id is empty.
+    by_product_rows: dict = {}
+    for row in per_variant.get("items", []):
+        pid = row.get("product_id")
+        if pid not in supplied_product_ids:
+            continue
+        by_product_rows.setdefault(pid, []).append(row)
+
+    by_product: dict = {}
+    for pid, rows in by_product_rows.items():
+        has_real_variant = any((r.get("variant_id") or "") for r in rows)
+        for row in rows:
+            vid = row.get("variant_id") or ""
+            # Skip the server's "Kg" placeholder when real variants exist.
+            if has_real_variant and not vid:
+                continue
+            bucket = by_product.setdefault(pid, {
+                "product_id": pid,
+                "product_name": row.get("product_name") or "",
+                "opening_qty": 0.0,
+                "received_qty": 0.0,
+                "rejection_qty": 0.0,
+                "closing_qty": 0.0,
+                "has_closing": False,
+                "variants": [],
+            })
+            bucket["opening_qty"] += float(row.get("opening_qty") or 0)
+            bucket["received_qty"] += float(row.get("received_qty") or 0)
+            # Rejection is stored per-product (not per-variant); only count once.
+            if not bucket["variants"]:
+                bucket["rejection_qty"] = float(row.get("rejection_qty") or 0)
+            c = row.get("closing_qty")
+            if c is not None:
+                bucket["closing_qty"] += float(c)
+                bucket["has_closing"] = True
+            bucket["variants"].append({
+                "variant_id": vid,
+                "variant_name": row.get("variant_name") or "",
+                "opening_qty": float(row.get("opening_qty") or 0),
+                "received_qty": float(row.get("received_qty") or 0),
+                "closing_qty": c,
+                "last_dispatch_date": latest_variant_dispatch.get(f"{pid}_{vid}", ""),
+            })
+
+    products_out = []
+    for b in by_product.values():
+        # Collapse_qty displayed to the user: round to 2dp for clean entry
+        # back into the editable field; raw sums kept inside variants[].
+        b["opening_qty"] = round(b["opening_qty"], 2)
+        b["received_qty"] = round(b["received_qty"], 2)
+        b["rejection_qty"] = round(b["rejection_qty"], 2)
+        b["closing_qty"] = round(b["closing_qty"], 2) if b["has_closing"] else None
+        products_out.append(b)
+
+    products_out.sort(key=lambda x: (x["product_name"] or "").lower())
+
+    return {
+        "retailer_id": retailer_id,
+        "closing_date": date,
+        "products": products_out,
+    }
+
+
+@router.post("/field-team/retailer/{retailer_id}/record-closing")
+async def record_field_team_closing(
+    retailer_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record a product-level combined closing from the field-team UI and
+    split it back into per-variant retailer_closing_inventory records.
+
+    Payload:
+        {
+          "closing_date": "YYYY-MM-DD",  # must be today for field_team role
+          "products": [
+            {
+              "product_id": "...",
+              "product_name": "...",
+              "closing_qty": 12.5     # combined across variants, may be null to skip
+            },
+            ...
+          ]
+        }
+
+    Split rule (confirmed with user, "proportional to inflow"):
+        For each product with variants [v1, v2, ...]:
+          inflow_v = opening_v + received_v
+          inflow_total = sum(inflow_v)
+          if inflow_total > 0:
+              close_v = C_total * (inflow_v / inflow_total)
+          else:
+              close_v = C_total on the anchor variant, 0 on the rest
+          Rounding residual (|sum(close_v) - C_total| < 0.01) is added to
+          the anchor variant so the per-variant records sum exactly to
+          C_total.
+        The anchor variant = the one with the most recent dispatch date in
+        the last 30 days.
+    """
+    if current_user.get("role") != "field_team":
+        raise HTTPException(status_code=403, detail="Only field team members can record closing here")
+
+    field_team_id = current_user.get("user_id")
+    retailer = await verify_retailer_assigned_to_field_team(retailer_id, field_team_id)
+    retailer_name = retailer.get("company_name") or retailer.get("name") or "Unknown"
+
+    closing_date = data.get("closing_date")
+    products = data.get("products") or []
+    if not closing_date or not isinstance(products, list):
+        raise HTTPException(status_code=400, detail="closing_date and products[] are required")
+
+    # Today-only guard for field_team.
+    today_str = _get_ist_today_str()
+    if closing_date != today_str:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Field team can only record closing for today ({today_str}).",
+        )
+
+    # Pull the current per-variant inflow (opening + received) via the same
+    # handler the GET summary uses, so we never diverge from the admin view.
+    from server import get_retailer_closing_summary, compute_and_upsert_daily_sales
+    per_variant_summary = await get_retailer_closing_summary(
+        retailer_id=retailer_id,
+        date=closing_date,
+        filter_inactive=False,
+        current_user=current_user,
+    )
+    inflow_by_product: dict = {}
+    rows_by_product_tmp: dict = {}
+    for row in per_variant_summary.get("items", []):
+        pid = row.get("product_id")
+        if not pid:
+            continue
+        rows_by_product_tmp.setdefault(pid, []).append(row)
+    for pid, rows in rows_by_product_tmp.items():
+        has_real_variant = any((r.get("variant_id") or "") for r in rows)
+        for row in rows:
+            vid = row.get("variant_id") or ""
+            # Drop the server's placeholder "Kg" row when real variants exist.
+            if has_real_variant and not vid:
+                continue
+            inflow_by_product.setdefault(pid, []).append({
+                "variant_id": vid,
+                "variant_name": row.get("variant_name") or "",
+                "opening_qty": float(row.get("opening_qty") or 0),
+                "received_qty": float(row.get("received_qty") or 0),
+                "product_name": row.get("product_name") or "",
+            })
+
+    # Pull latest dispatch date per (product, variant) for the anchor pick.
+    try:
+        cutoff_date_obj = datetime.strptime(closing_date, "%Y-%m-%d") - timedelta(days=30)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid closing_date")
+    cutoff_str = cutoff_date_obj.strftime("%Y-%m-%d")
+    recent_dispatches = await db.retailer_dispatches.find(
+        {"retailer_id": retailer_id, "dispatch_date": {"$gte": cutoff_str}},
+        {"_id": 0, "dispatch_date": 1, "items.product_id": 1, "items.variant_id": 1},
+    ).to_list(5000)
+    latest_variant_dispatch: dict = {}
+    for d in recent_dispatches:
+        dd = str(d.get("dispatch_date", ""))[:10]
+        for it in d.get("items", []) or []:
+            pid = it.get("product_id")
+            if not pid:
+                continue
+            vid = it.get("variant_id") or ""
+            key = f"{pid}_{vid}"
+            if dd > latest_variant_dispatch.get(key, ""):
+                latest_variant_dispatch[key] = dd
+
+    def pick_anchor(variants_list: list) -> int:
+        """Index of the anchor variant: most recently dispatched. Ties
+        break on first-seen. Returns 0 if none have a dispatch record."""
+        best_idx = 0
+        best_date = ""
+        for i, v in enumerate(variants_list):
+            key = f"{v.get('_pid', '')}_{v.get('variant_id', '')}"
+            d = latest_variant_dispatch.get(key, "")
+            if d > best_date:
+                best_date = d
+                best_idx = i
+        return best_idx
+
+    # Build the per-variant items[] list and save in one shot. The existing
+    # saved_items[] shape expected by compute_and_upsert_daily_sales is:
+    #   {product_id, product_name, variant_id, variant_name, closing_qty}
+    # We mirror the existing POST endpoint exactly: delete then insert.
+    await db.retailer_closing_inventory.delete_many({
+        "retailer_id": retailer_id,
+        "closing_date": closing_date,
+    })
+
+    saved_items: list = []
+    skipped: list = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for prod_input in products:
+        pid = prod_input.get("product_id")
+        if not pid:
+            continue
+        c_total = prod_input.get("closing_qty")
+        # null / blank -> treat as "not entered" and skip (keeps parity with
+        # the existing POST which silently skips blank items).
+        if c_total is None or c_total == "":
+            skipped.append({"product_id": pid, "reason": "blank"})
+            continue
+        try:
+            c_total = float(c_total)
+        except (ValueError, TypeError):
+            skipped.append({"product_id": pid, "reason": "non_numeric"})
+            continue
+        if c_total < 0:
+            skipped.append({"product_id": pid, "reason": "negative"})
+            continue
+
+        variants = inflow_by_product.get(pid) or []
+        for v in variants:
+            v["_pid"] = pid
+        if not variants:
+            # Product has no history row (first time ever and never
+            # supplied). Store a single product-level record with empty
+            # variant_id so the current opening/sales math still has
+            # something to key off next day.
+            record = {
+                "id": uuid.uuid4().hex,
+                "retailer_id": retailer_id,
+                "retailer_name": retailer_name,
+                "closing_date": closing_date,
+                "product_id": pid,
+                "product_name": prod_input.get("product_name") or "",
+                "variant_id": "",
+                "variant_name": "Kg",
+                "closing_qty": round(c_total, 2),
+                "created_at": now_iso,
+                "created_by": field_team_id,
+                "created_by_role": "field_team",
+                "entry_mode": "field_team_combined",
+            }
+            await db.retailer_closing_inventory.insert_one(record)
+            saved_items.append({
+                "product_id": pid,
+                "product_name": record["product_name"],
+                "variant_id": "",
+                "variant_name": "Kg",
+                "closing_qty": record["closing_qty"],
+            })
+            continue
+
+        # Compute per-variant split.
+        inflow = [max(0.0, v["opening_qty"] + v["received_qty"]) for v in variants]
+        inflow_total = sum(inflow)
+        anchor_idx = pick_anchor(variants)
+        if inflow_total > 0:
+            per_variant_close = [round(c_total * (inflow[i] / inflow_total), 2) for i in range(len(variants))]
+        else:
+            per_variant_close = [0.0] * len(variants)
+            per_variant_close[anchor_idx] = round(c_total, 2)
+        # Fix rounding drift so the per-variant values add up exactly to
+        # the combined C_total; residual goes to the anchor variant.
+        residual = round(c_total - sum(per_variant_close), 2)
+        if abs(residual) >= 0.01:
+            per_variant_close[anchor_idx] = round(per_variant_close[anchor_idx] + residual, 2)
+
+        for v, close_v in zip(variants, per_variant_close):
+            record = {
+                "id": uuid.uuid4().hex,
+                "retailer_id": retailer_id,
+                "retailer_name": retailer_name,
+                "closing_date": closing_date,
+                "product_id": pid,
+                "product_name": v.get("product_name") or prod_input.get("product_name") or "",
+                "variant_id": v["variant_id"],
+                "variant_name": v["variant_name"] or "Kg",
+                "closing_qty": close_v,
+                "created_at": now_iso,
+                "created_by": field_team_id,
+                "created_by_role": "field_team",
+                "entry_mode": "field_team_combined",
+                "split_inflow_total": round(inflow_total, 2),
+                "split_combined_closing": round(c_total, 2),
+            }
+            await db.retailer_closing_inventory.insert_one(record)
+            saved_items.append({
+                "product_id": pid,
+                "product_name": record["product_name"],
+                "variant_id": v["variant_id"],
+                "variant_name": record["variant_name"],
+                "closing_qty": close_v,
+            })
+
+    # Reuse the existing daily sales computation + next-day cascade.
+    await compute_and_upsert_daily_sales(
+        db, retailer_id, retailer_name, closing_date, saved_items
+    )
+
+    # Cascade: if a next-day closing already exists, recompute its sales
+    # against the (now updated) opening. Mirrors the existing POST handler.
+    try:
+        next_date = (datetime.strptime(closing_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        next_day_records = await db.retailer_daily_sales.find(
+            {"retailer_id": retailer_id, "date": next_date}, {"_id": 0}
+        ).to_list(1000)
+        if next_day_records:
+            next_day_items: list = []
+            for rec in next_day_records:
+                nc = await db.retailer_closing_inventory.find_one({
+                    "retailer_id": retailer_id,
+                    "closing_date": next_date,
+                    "product_id": rec.get("product_id"),
+                    "variant_id": rec.get("variant_id"),
+                }, {"_id": 0})
+                if nc:
+                    next_day_items.append({
+                        "product_id": rec.get("product_id"),
+                        "product_name": rec.get("product_name"),
+                        "variant_id": rec.get("variant_id"),
+                        "variant_name": rec.get("variant_name", "Kg"),
+                        "closing_qty": nc.get("closing_qty", 0),
+                    })
+            if next_day_items:
+                await compute_and_upsert_daily_sales(
+                    db, retailer_id, retailer_name, next_date, next_day_items
+                )
+    except Exception as cascade_err:
+        logger.warning(f"[FT closing] next-day cascade failed: {cascade_err}")
+
+    return {
+        "message": f"Recorded combined closing for {closing_date}",
+        "products_saved": len(set(i["product_id"] for i in saved_items)),
+        "variant_rows_written": len(saved_items),
+        "skipped": skipped,
+    }

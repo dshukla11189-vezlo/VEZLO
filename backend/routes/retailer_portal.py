@@ -9907,7 +9907,6 @@ async def run_uuid_variant_migration(current_user: dict = Depends(get_current_us
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admins can run migrations")
     
-    import re
     UUID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
     
     results = {

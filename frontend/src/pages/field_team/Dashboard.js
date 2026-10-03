@@ -123,6 +123,12 @@ export default function FieldTeamDashboard() {
   const [todayRejections, setTodayRejections] = useState([]);
   const [loadingTodayRejections, setLoadingTodayRejections] = useState(false);
   const [deletingRejectionId, setDeletingRejectionId] = useState(null);
+
+  // Today's Closings - counts and list for the field-team top-bar badge.
+  // closingsDoneIds = retailer ids (assigned to this FT) that have at least
+  // one closing recorded for today. Rendered as "X / Y" in the header.
+  const [closingsDoneIds, setClosingsDoneIds] = useState([]);
+  const [showTodayClosingsModal, setShowTodayClosingsModal] = useState(false);
   
   // Helper function to get IST date string
   const getLocalDateString = (date = new Date()) => {
@@ -205,6 +211,21 @@ export default function FieldTeamDashboard() {
       
       // Fetch all dispatches and rejections for assigned retailers
       const retailerIds = (summaryRes.data.retailer_summaries || []).map(r => r.retailer_id);
+
+      // Today's Closings count: pull the shared today-summary and keep
+      // only retailers assigned to this FT (so admin's full list doesn't
+      // leak into the badge). Done BEFORE the heavier dispatch batch so
+      // the header updates quickly.
+      try {
+        const closingRes = await api.get('/api/retailer-closing-inventory/today-summary');
+        const idSet = new Set(retailerIds);
+        const doneIds = (closingRes.data?.retailers || [])
+          .filter(x => (x.status || '').toLowerCase() === 'complete' && idSet.has(x.retailer_id))
+          .map(x => x.retailer_id);
+        setClosingsDoneIds(doneIds);
+      } catch (_) {
+        // non-fatal; badge just shows 0/Y
+      }
       
       if (retailerIds.length > 0) {
         // Fetch dispatches, rejections, and indents for all assigned retailers
@@ -403,13 +424,21 @@ export default function FieldTeamDashboard() {
     toast.success('Data refreshed');
   };
 
-  // Switch to individual retailer view
-  const handleViewRetailer = (retailerId) => {
+  // Deep-link target tab for the embedded RetailerDashboard. Set by the
+  // "Closing Inventory" button so the panel opens directly on that tab.
+  const [initialRetailerTab, setInitialRetailerTab] = useState(null);
+
+  // Switch to individual retailer view. Optional `initialTab` lets a specific
+  // button (e.g. "Closing Inventory") deep-link the embedded dashboard to a
+  // non-default tab.
+  const handleViewRetailer = (retailerId, initialTab = null) => {
+    setInitialRetailerTab(initialTab);
     setViewMode(retailerId);
   };
 
   // Go back to cumulative view
   const handleBackToPortfolio = () => {
+    setInitialRetailerTab(null);
     setViewMode('cumulative');
   };
 
@@ -1402,6 +1431,7 @@ export default function FieldTeamDashboard() {
         selectedRetailerId={viewMode}
         selectedRetailerName={selectedRetailer.retailer_name}
         onBackToPortfolio={handleBackToPortfolio}
+        initialTab={initialRetailerTab}
       />
     );
   }
@@ -1523,6 +1553,22 @@ export default function FieldTeamDashboard() {
               </h1>
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                onClick={() => setShowTodayClosingsModal(true)}
+                data-testid="view-today-closings-btn"
+              >
+                <ClipboardList className="w-4 h-4 mr-1" />
+                Today's Closings
+                <span
+                  className="ml-1.5 inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold"
+                  data-testid="today-closings-count"
+                >
+                  {closingsDoneIds.length}/{assignedRetailers.length}
+                </span>
+              </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -2088,7 +2134,7 @@ export default function FieldTeamDashboard() {
                         </div>
                       </div>
                       
-                      <div className="flex gap-2">
+                      <div className="flex gap-2 flex-wrap">
                         <Button
                           size="sm"
                           variant="outline"
@@ -2101,6 +2147,19 @@ export default function FieldTeamDashboard() {
                         >
                           <Zap className="w-4 h-4 mr-1" />
                           Auto Indent
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-green-300 text-green-700 hover:bg-green-50"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleViewRetailer(retailer.retailer_id, 'closing');
+                          }}
+                          data-testid={`closing-inventory-${retailer.retailer_id}`}
+                        >
+                          <ClipboardList className="w-4 h-4 mr-1" />
+                          Closing Inventory
                         </Button>
                         <Button
                           size="sm"
@@ -2358,6 +2417,113 @@ export default function FieldTeamDashboard() {
                   Total: <span className="font-semibold text-red-600">{todayRejections.length}</span> rejection(s) | 
                   Value: <span className="font-semibold">₹{todayRejections.reduce((sum, r) => sum + (r.rejection_value || 0), 0).toLocaleString()}</span>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TODAY'S CLOSINGS MODAL ==================== */}
+        {showTodayClosingsModal && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col" data-testid="today-closings-modal">
+              <div className="flex items-center justify-between p-4 border-b">
+                <div>
+                  <h3 className="text-lg font-semibold flex items-center gap-2">
+                    <ClipboardList className="w-5 h-5 text-emerald-600" />
+                    Today's Closings ({getISTDate()})
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    {closingsDoneIds.length} of {assignedRetailers.length} assigned retailers have recorded today's closing
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowTodayClosingsModal(false)}
+                  className="p-1 hover:bg-gray-100 rounded"
+                  data-testid="today-closings-close-btn"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto flex-1">
+                {assignedRetailers.length === 0 ? (
+                  <p className="text-center text-gray-500 py-8">No retailers assigned</p>
+                ) : (
+                  <div className="space-y-2">
+                    {(() => {
+                      const doneSet = new Set(closingsDoneIds);
+                      const sorted = [...assignedRetailers].sort((a, b) => {
+                        const ad = doneSet.has(a.retailer_id) ? 1 : 0;
+                        const bd = doneSet.has(b.retailer_id) ? 1 : 0;
+                        if (ad !== bd) return ad - bd; // pending first
+                        return (a.retailer_name || '').localeCompare(b.retailer_name || '');
+                      });
+                      return sorted.map((r) => {
+                        const done = doneSet.has(r.retailer_id);
+                        return (
+                          <div
+                            key={r.retailer_id}
+                            className={`flex items-center justify-between gap-2 border rounded-lg px-3 py-2 ${
+                              done ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
+                            }`}
+                            data-testid={`today-closings-row-${r.retailer_id}`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-sm font-medium text-gray-800 truncate">
+                                {r.retailer_name || r.company_name || 'Retailer'}
+                              </div>
+                              <div className="text-[11px] mt-0.5">
+                                {done ? (
+                                  <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                    <Check size={12} /> Closing recorded
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                                    <Clock size={12} /> Pending
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant={done ? 'outline' : 'default'}
+                              className={
+                                done
+                                  ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }
+                              onClick={() => {
+                                setShowTodayClosingsModal(false);
+                                handleViewRetailer(r.retailer_id, 'closing');
+                              }}
+                              data-testid={`today-closings-open-${r.retailer_id}`}
+                            >
+                              <ClipboardList className="w-4 h-4 mr-1" />
+                              {done ? 'View / Edit' : 'Record Now'}
+                            </Button>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
+              </div>
+              <div className="p-3 border-t bg-gray-50 flex-shrink-0 flex items-center justify-between">
+                <div className="text-xs text-gray-500">
+                  <span className="font-semibold text-emerald-700">{closingsDoneIds.length}</span> done /
+                  <span className="font-semibold text-amber-700 ml-1">
+                    {Math.max(assignedRetailers.length - closingsDoneIds.length, 0)}
+                  </span>{' '}
+                  pending
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={fetchPortfolioData}
+                  data-testid="today-closings-refresh-btn"
+                >
+                  <RefreshCw className="w-4 h-4 mr-1" />
+                  Refresh
+                </Button>
               </div>
             </div>
           </div>

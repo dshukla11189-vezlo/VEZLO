@@ -1923,8 +1923,13 @@ async def get_retailer_product_variants(
 # IMPORTANT: This route must be BEFORE the {retailer_id} route to prevent route matching issues
 @app.get("/api/retailer-closing-inventory/today-summary")
 async def get_todays_closing_summary(current_user: dict = Depends(get_current_user)):
-    """Get summary of all retailers' closing inventory for today"""
-    if current_user["role"] not in ["admin", "staff"]:
+    """Get summary of all retailers' closing inventory for today.
+
+    Field team members get the same list; the frontend narrows it to the
+    retailers assigned to the current user for the "Today's Closings"
+    badge.
+    """
+    if current_user["role"] not in ["admin", "staff", "field_team"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -2906,7 +2911,30 @@ async def delete_closing_inventory_item(
     item_id: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Delete a single closing inventory item"""
+    """Delete a single closing inventory item.
+
+    Field team role is scoped: they can only delete items for retailers
+    assigned to them AND only when the closing_date equals today (IST).
+    admin/staff retain full access.
+    """
+    # Fetch first so we can enforce field-team scoping before deleting.
+    item = await db.retailer_closing_inventory.find_one({"id": item_id}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+
+    if current_user.get("role") == "field_team":
+        # Lazy import to avoid circulars at module load.
+        from routes.field_team import verify_retailer_assigned_to_field_team, _get_ist_today_str
+        await verify_retailer_assigned_to_field_team(item.get("retailer_id"), current_user.get("user_id"))
+        today_str = _get_ist_today_str()
+        if item.get("closing_date") != today_str:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Field team can only delete today's closing ({today_str}).",
+            )
+    elif current_user.get("role") not in {"admin", "staff", "retailer"}:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
     result = await db.retailer_closing_inventory.delete_one({"id": item_id})
     
     if result.deleted_count == 0:
@@ -2921,7 +2949,11 @@ async def update_closing_inventory_item(
     data: dict,
     current_user: dict = Depends(get_current_user)
 ):
-    """Update a single closing inventory item (closing_qty and/or variant_name)"""
+    """Update a single closing inventory item (closing_qty and/or variant_name).
+
+    Field team scoping: assigned-retailer + today-only. admin/staff/retailer
+    retain their original access.
+    """
     closing_qty = data.get("closing_qty")
     variant_name = data.get("variant_name")
     
@@ -2932,6 +2964,22 @@ async def update_closing_inventory_item(
         closing_qty_num = float(closing_qty)
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="Invalid closing_qty value")
+
+    # Field-team scoping needs the stored item to check retailer + date.
+    if current_user.get("role") == "field_team":
+        existing = await db.retailer_closing_inventory.find_one({"id": item_id}, {"_id": 0})
+        if not existing:
+            raise HTTPException(status_code=404, detail="Item not found")
+        from routes.field_team import verify_retailer_assigned_to_field_team, _get_ist_today_str
+        await verify_retailer_assigned_to_field_team(existing.get("retailer_id"), current_user.get("user_id"))
+        today_str = _get_ist_today_str()
+        if existing.get("closing_date") != today_str:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Field team can only edit today's closing ({today_str}).",
+            )
+    elif current_user.get("role") not in {"admin", "staff", "retailer"}:
+        raise HTTPException(status_code=403, detail="Not authorized")
     
     update_data = {"closing_qty": closing_qty_num}
     if variant_name:
@@ -2956,7 +3004,23 @@ async def delete_retailer_closing_inventory(
     closing_date: str,
     current_user: dict = Depends(get_current_user)
 ):
-    """Delete all closing inventory records for a specific date"""
+    """Delete all closing inventory records for a specific date.
+
+    Field team scoping: assigned-retailer + today-only. admin/staff/retailer
+    retain their original access.
+    """
+    if current_user.get("role") == "field_team":
+        from routes.field_team import verify_retailer_assigned_to_field_team, _get_ist_today_str
+        await verify_retailer_assigned_to_field_team(retailer_id, current_user.get("user_id"))
+        today_str = _get_ist_today_str()
+        if closing_date != today_str:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Field team can only delete today's closing ({today_str}).",
+            )
+    elif current_user.get("role") not in {"admin", "staff", "retailer"}:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
     result = await db.retailer_closing_inventory.delete_many({
         "retailer_id": retailer_id,
         "closing_date": closing_date

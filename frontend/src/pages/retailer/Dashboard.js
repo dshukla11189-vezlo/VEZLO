@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
+import { FieldTeamClosingInventoryTab } from './FieldTeamClosingInventoryTab';
 import { 
   Package, Truck, DollarSign, AlertTriangle, Plus, X, Minus,
   TrendingUp, Clock, CheckCircle, FileText, Download,
@@ -151,7 +152,8 @@ export default function RetailerDashboard({
   fieldTeamMode = false, 
   selectedRetailerId = null,
   selectedRetailerName = null,
-  onBackToPortfolio = null 
+  onBackToPortfolio = null,
+  initialTab = null,
 }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
@@ -159,7 +161,7 @@ export default function RetailerDashboard({
   // Canonical retailer ID resolver - use this everywhere instead of dashboardData?.retailer?.id
   const activeRetailerId = fieldTeamMode ? selectedRetailerId : null; // Will be set from dashboardData once loaded
   
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(initialTab || 'dashboard');
   const [ordersSubTab, setOrdersSubTab] = useState('pending'); // pending, dispatched, invoiced
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
   const [dashboardData, setDashboardData] = useState(null);
@@ -7529,8 +7531,17 @@ export default function RetailerDashboard({
         )}
 
 
+        {/* ==================== FIELD TEAM CLOSING TAB (product-only, combined qty) ==================== */}
+        {fieldTeamMode && activeTab === 'closing' && (
+          <FieldTeamClosingInventoryTab
+            retailerId={selectedRetailerId}
+            retailerName={selectedRetailerName}
+          />
+        )}
+
+
         {/* ==================== CLOSING TAB (View/Edit Closing History + Daily Inventory) ==================== */}
-        {activeTab === 'closing' && (
+        {!fieldTeamMode && activeTab === 'closing' && (
           <Card>
             <CardHeader className="border-b py-3 px-4">
               <div className="flex flex-col gap-3">

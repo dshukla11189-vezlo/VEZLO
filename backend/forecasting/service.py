@@ -705,6 +705,143 @@ async def _get_disabled_catalogue_product_ids(db) -> set:
     return disabled
 
 
+def _split_closing_across_variants(closing_qty: int, variants: list) -> list:
+    """
+    Allocate a single product-level closing-inventory number across the
+    forecasted variants of that product.
+
+    Rules (from product spec):
+      * Divide the closing quantity as evenly as possible across N variants.
+      * When the quantity does NOT divide evenly, give the extra +1 units to
+        the SMALLER packs first. Example: closing=7 across {500gm, 1000gm}
+        -> 4 goes to 500gm, 3 goes to 1000gm.
+      * Variants with no parseable weight sort last (receive the base share
+        but never the +1 bonus) so weight-less piece/packet SKUs don't
+        accidentally steal the bonus from a legitimate smaller pack.
+
+    Returns a list of ints in the SAME ORDER as the input `variants`.
+    """
+    n = len(variants)
+    if n <= 0 or closing_qty <= 0:
+        return [0] * n
+    if n == 1:
+        return [int(closing_qty)]
+    weights = []
+    for v in variants:
+        label = (v.get("variant_name") or "")
+        w = extract_weight_from_variant(label)
+        try:
+            grams = int(w.replace("g", "")) if w else 0
+        except ValueError:
+            grams = 0
+        weights.append(grams)
+    base = closing_qty // n
+    remainder = closing_qty % n
+    # Order indices by (has_weight asc, weight asc) so weightless rows sink
+    # to the end and the smallest real pack picks up the +1 first.
+    order = sorted(range(n), key=lambda i: (weights[i] <= 0, weights[i]))
+    alloc = [base] * n
+    for k in range(remainder):
+        alloc[order[k]] += 1
+    return alloc
+
+
+async def _apply_closing_inventory_offset(
+    db,
+    retailer_id: str,
+    target_date: date,
+    items: list,
+) -> dict:
+    """
+    Subtract the previous day's recorded closing inventory from the freshly
+    forecasted quantities for `retailer_id` on `target_date`.
+
+    The closing inventory table stores one row per (retailer, product,
+    variant, date), but the business concept is "one combined number per
+    product per day" (set via the field-team UI or admin's matrix). We sum
+    those rows back to a product-level number here and split that number
+    across the forecasted variants using `_split_closing_across_variants`.
+
+    Items whose product has no closing recorded on D-1 are left untouched.
+    Items whose quantity is driven to <= 0 are set to 0 (callers must drop
+    them from the final indent).
+
+    Mutates `items` in place. Returns a summary dict for logging/remarks.
+    """
+    prev_iso = (target_date - timedelta(days=1)).isoformat()
+    closings = await db.retailer_closing_inventory.find(
+        {"retailer_id": retailer_id, "closing_date": prev_iso},
+        {"_id": 0, "product_id": 1, "closing_qty": 1},
+    ).to_list(10000)
+    if not closings:
+        return {"applied": False, "offset_products": 0, "offset_qty": 0, "prev_date": prev_iso}
+
+    # Sum per product_id (variant rows roll back up to the combined number
+    # the user originally entered).
+    closing_by_product: dict = {}
+    for c in closings:
+        pid = c.get("product_id")
+        q = c.get("closing_qty")
+        if not pid or q is None:
+            continue
+        try:
+            qf = float(q)
+        except (TypeError, ValueError):
+            qf = 0.0
+        if qf <= 0:
+            continue
+        closing_by_product[pid] = closing_by_product.get(pid, 0.0) + qf
+
+    if not closing_by_product:
+        return {"applied": False, "offset_products": 0, "offset_qty": 0, "prev_date": prev_iso}
+
+    # Group items by product_id so a product that was split into multiple
+    # pack sizes is adjusted as one unit.
+    items_by_product: dict = {}
+    for it in items:
+        pid = it.get("product_id")
+        if not pid:
+            continue
+        items_by_product.setdefault(pid, []).append(it)
+
+    offset_products = 0
+    offset_qty_applied = 0
+
+    for pid, pid_items in items_by_product.items():
+        closing_raw = closing_by_product.get(pid, 0.0)
+        # Spec treats closing qty as an integer count ("onion = 7 qty").
+        # Fractional closings (e.g. 0.5 kg leaf veg) floor to the nearest
+        # whole unit so we never UNDER-supply because of rounding.
+        closing_int = int(closing_raw)
+        if closing_int <= 0:
+            continue
+        alloc = _split_closing_across_variants(closing_int, pid_items)
+        for it, a in zip(pid_items, alloc):
+            if a <= 0:
+                continue
+            qty_before_raw = it.get("quantity") or 0
+            try:
+                qty_before = int(qty_before_raw)
+            except (TypeError, ValueError):
+                qty_before = 0
+            new_qty = qty_before - a
+            if new_qty < 0:
+                new_qty = 0
+            if new_qty != qty_before:
+                it["quantity"] = new_qty
+                it["closing_offset_applied"] = int(a)
+                it["pre_offset_quantity"] = qty_before
+                offset_qty_applied += min(a, qty_before)
+        offset_products += 1
+
+    return {
+        "applied": True,
+        "offset_products": offset_products,
+        "offset_qty": int(offset_qty_applied),
+        "prev_date": prev_iso,
+    }
+
+
 async def _generate_auto_indent_v2(
     db,
     retailer: dict,
@@ -901,6 +1038,37 @@ async def _generate_auto_indent_v2(
             "filtered_products": filtered_products,
         }
 
+    # --- Subtract previous day's closing inventory ---
+    # If the retailer has recorded closing stock for (target_date - 1),
+    # that leftover should not be re-supplied today. The closing table
+    # stores one combined number per product, which we split evenly across
+    # the forecasted variants of that product. Smallest pack picks up the
+    # +1 bonus when the number is odd. See _split_closing_across_variants
+    # for the exact tie-break logic.
+    closing_offset_summary = await _apply_closing_inventory_offset(
+        db, retailer_id, target_date, items
+    )
+    if closing_offset_summary.get("applied") and closing_offset_summary.get("offset_products"):
+        log.info(
+            f"[AUTO_INDENT] {retailer_name}: closing-inventory offset -"
+            f"{closing_offset_summary['offset_qty']} units across "
+            f"{closing_offset_summary['offset_products']} products "
+            f"(from {closing_offset_summary['prev_date']})"
+        )
+    # Drop any item whose quantity dropped to 0 after the offset.
+    items = [it for it in items if int(it.get("quantity") or 0) > 0]
+
+    if not items:
+        return {
+            "success": False,
+            "message": (
+                f"After subtracting {retailer_name}'s closing inventory from "
+                f"{closing_offset_summary.get('prev_date')}, nothing remains "
+                "to indent today - the retailer already has sufficient stock."
+            ),
+            "filtered_products": filtered_products,
+        }
+
     # --- Compose remarks with model metadata ---
     remarks_parts = [
         f"Auto-generated (v2 statistical model, tier={tier}, engine={model_used})",
@@ -919,6 +1087,12 @@ async def _generate_auto_indent_v2(
         remarks_parts.append(f"{filtered_products_summary['infrequent_count']} infrequent products filtered")
     if filtered_products_summary["seasonal_picks"]:
         remarks_parts.append(f"{filtered_products_summary['seasonal_picks']} seasonal picks included")
+    if closing_offset_summary.get("applied") and closing_offset_summary.get("offset_qty"):
+        remarks_parts.append(
+            f"closing offset -{closing_offset_summary['offset_qty']} units "
+            f"across {closing_offset_summary['offset_products']} products "
+            f"(from {closing_offset_summary['prev_date']})"
+        )
     alert_summary = ", ".join(f"{k}:{v}" for k, v in alert_counts.items() if k != ALERT_NONE)
     if alert_summary:
         remarks_parts.append(f"alerts=[{alert_summary}]")
@@ -936,6 +1110,7 @@ async def _generate_auto_indent_v2(
         "auto_indent_engine": "v2_statistical",
         "auto_indent_model": model_used,
         "auto_indent_tier": tier,
+        "closing_offset_summary": closing_offset_summary,
         # Full transparency: filtered products with reasons
         "filtered_products": filtered_products,
         "filtered_products_summary": filtered_products_summary,

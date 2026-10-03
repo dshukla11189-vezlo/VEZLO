@@ -1,15 +1,14 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import api from '../../utils/api';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
-import { ClipboardList, RefreshCw, Save } from 'lucide-react';
+import { ClipboardList, RefreshCw, Check, Loader2, AlertCircle, Lock, Calendar } from 'lucide-react';
 
 // Returns today's date in IST as YYYY-MM-DD. Uses Intl so it's correct
-// regardless of the host system's timezone (the simpler +5.5h offset trick
-// is only correct when the system is already UTC). The server also enforces
-// today in POST /record-closing so this is defense-in-depth.
+// regardless of the host system's timezone. Backend also enforces today on
+// POST /record-closing so this is defense-in-depth.
 const istTodayStr = () => {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -19,96 +18,184 @@ const istTodayStr = () => {
   }).format(new Date());
 };
 
+// Debounce ms for auto-save after the user stops typing on a product row.
+const AUTOSAVE_DEBOUNCE_MS = 1000;
+
 /**
  * Field-team "Closing Inventory" tab.
- * Lives inside RetailerDashboard when fieldTeamMode is true. Shows ONE row
- * per product (variants collapsed) with Opening / Received / Rejection /
- * Closing. Save POSTs the combined closing values; the backend splits them
- * back into per-variant retailer_closing_inventory records proportional to
- * inflow (opening + received). The today-only guard is enforced on the
- * server too.
+ *
+ * Shows ONE row per product (variants collapsed) with Opening / Received /
+ * Rejection / Closing. Each row auto-saves 1s after typing stops; a status
+ * dot next to the input shows idle / saving / saved / error. Save hits
+ * POST /api/field-team/retailer/{id}/record-closing with ONLY that product
+ * so other products' closings on the same date are untouched.
+ *
+ * Historical dates (date != today): rows are read-only. The backend
+ * `record-closing` endpoint rejects non-today dates for field_team role, so
+ * the client just locks the UI and shows "View only" context.
  */
 export const FieldTeamClosingInventoryTab = ({ retailerId, retailerName }) => {
   const today = istTodayStr();
+  const [viewDate, setViewDate] = useState(today);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [products, setProducts] = useState([]);
   // local map of edited closing values keyed by product_id. Keeps raw strings
   // so a user mid-typing "6." isn't clobbered by parseFloat on every stroke.
   const [edited, setEdited] = useState({});
+  // Per-row save status: 'idle' | 'saving' | 'saved' | 'error'
+  const [saveStatus, setSaveStatus] = useState({});
+  // Last-saved value per product so we don't re-POST on every blur.
+  const lastSavedRef = useRef({});
+  // Per-product debounce timers.
+  const timersRef = useRef({});
+  // "Saved" badge auto-fades after 2s per row.
+  const savedBadgeTimersRef = useRef({});
+
+  const isHistorical = viewDate !== today;
+
+  const clearRowTimers = (productId) => {
+    if (timersRef.current[productId]) {
+      clearTimeout(timersRef.current[productId]);
+      delete timersRef.current[productId];
+    }
+    if (savedBadgeTimersRef.current[productId]) {
+      clearTimeout(savedBadgeTimersRef.current[productId]);
+      delete savedBadgeTimersRef.current[productId];
+    }
+  };
+
+  // Clear all timers on unmount / retailer switch / date switch.
+  useEffect(() => {
+    return () => {
+      Object.values(timersRef.current).forEach(clearTimeout);
+      Object.values(savedBadgeTimersRef.current).forEach(clearTimeout);
+      timersRef.current = {};
+      savedBadgeTimersRef.current = {};
+    };
+  }, [retailerId, viewDate]);
 
   const loadSummary = useCallback(async () => {
     if (!retailerId) return;
     setLoading(true);
     try {
       const res = await api.get(
-        `/api/field-team/retailer/${retailerId}/closing-summary?date=${today}`
+        `/api/field-team/retailer/${retailerId}/closing-summary?date=${viewDate}`
       );
       const payload = res.data || {};
-      setProducts(payload.products || []);
-      // Seed edited map from existing closings so the user can see what was
-      // last saved and adjust without re-typing from scratch.
+      const ps = payload.products || [];
+      setProducts(ps);
+      // Seed edited + lastSaved maps from the server's closings so the user
+      // can see what was last recorded and adjust without re-typing.
       const seed = {};
-      (payload.products || []).forEach((p) => {
+      const seedSaved = {};
+      ps.forEach((p) => {
         if (p.has_closing) {
-          seed[p.product_id] = String(p.closing_qty ?? '');
+          const s = String(p.closing_qty ?? '');
+          seed[p.product_id] = s;
+          seedSaved[p.product_id] = s;
         }
       });
       setEdited(seed);
+      lastSavedRef.current = seedSaved;
+      // Reset status indicators on reload.
+      setSaveStatus({});
     } catch (err) {
       const msg = err?.response?.data?.detail || 'Failed to load closing summary';
       toast.error(msg);
     } finally {
       setLoading(false);
     }
-  }, [retailerId, today]);
+  }, [retailerId, viewDate]);
 
   useEffect(() => {
     loadSummary();
   }, [loadSummary]);
 
-  const handleQtyChange = (productId, value) => {
-    setEdited((prev) => ({ ...prev, [productId]: value }));
-  };
-
-  const handleSave = async () => {
-    // Build the payload: products with a non-blank closing_qty entry.
-    const payload = [];
-    for (const p of products) {
-      const raw = edited[p.product_id];
-      if (raw === '' || raw === undefined || raw === null) continue;
-      const n = parseFloat(raw);
-      if (!isFinite(n) || n < 0) {
-        toast.error(`${p.product_name}: enter a non-negative number`);
+  // Save ONE product's closing. Returns true on success, false on failure.
+  // Reads the current `edited` value directly from state via a ref-free
+  // path (handleQtyChange sets state synchronously inside this handler is
+  // not necessary; we just read the latest value from the updater).
+  const saveOne = useCallback(
+    async (product, rawValue) => {
+      if (isHistorical) return;
+      // Validate: allow empty string to be a no-op (user cleared the field).
+      const trimmed = (rawValue ?? '').trim();
+      if (trimmed === '') {
+        // Nothing to persist; mark idle.
+        setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'idle' }));
         return;
       }
-      payload.push({
-        product_id: p.product_id,
-        product_name: p.product_name,
-        closing_qty: n,
-      });
-    }
-    if (payload.length === 0) {
-      toast.error('Enter at least one closing quantity before saving');
-      return;
-    }
-    setSaving(true);
-    try {
-      const res = await api.post(
-        `/api/field-team/retailer/${retailerId}/record-closing`,
-        { closing_date: today, products: payload }
-      );
-      const data = res.data || {};
-      toast.success(
-        `Saved ${data.products_saved || 0} products (${data.variant_rows_written || 0} variant rows)`
-      );
-      // Reload so edits reflect the server's actual split + rounding.
-      await loadSummary();
-    } catch (err) {
-      const msg = err?.response?.data?.detail || 'Save failed';
-      toast.error(msg);
-    } finally {
-      setSaving(false);
+      const n = Number(trimmed);
+      if (!isFinite(n) || n < 0) {
+        setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'error' }));
+        toast.error(`${product.product_name}: enter a non-negative number`);
+        return;
+      }
+      // Skip if value unchanged from last successful save (avoids duplicate
+      // POSTs on blur-after-focus-no-change).
+      if (lastSavedRef.current[product.product_id] === String(n)) {
+        setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'saved' }));
+        return;
+      }
+      setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'saving' }));
+      try {
+        await api.post(`/api/field-team/retailer/${retailerId}/record-closing`, {
+          closing_date: today,
+          products: [
+            {
+              product_id: product.product_id,
+              product_name: product.product_name,
+              closing_qty: n,
+            },
+          ],
+        });
+        lastSavedRef.current[product.product_id] = String(n);
+        setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'saved' }));
+        // Fade the "saved" dot back to idle after 2s so the row looks calm.
+        if (savedBadgeTimersRef.current[product.product_id]) {
+          clearTimeout(savedBadgeTimersRef.current[product.product_id]);
+        }
+        savedBadgeTimersRef.current[product.product_id] = setTimeout(() => {
+          setSaveStatus((prev) => {
+            if (prev[product.product_id] !== 'saved') return prev;
+            const next = { ...prev };
+            delete next[product.product_id];
+            return next;
+          });
+          delete savedBadgeTimersRef.current[product.product_id];
+        }, 2000);
+      } catch (err) {
+        setSaveStatus((prev) => ({ ...prev, [product.product_id]: 'error' }));
+        const msg = err?.response?.data?.detail || 'Save failed';
+        toast.error(`${product.product_name}: ${msg}`);
+      }
+    },
+    [retailerId, today, isHistorical]
+  );
+
+  const handleQtyChange = (product, value) => {
+    if (isHistorical) return;
+    const pid = product.product_id;
+    setEdited((prev) => ({ ...prev, [pid]: value }));
+    // Mark pending immediately so the user sees feedback while typing.
+    setSaveStatus((prev) => ({ ...prev, [pid]: 'saving' }));
+    // Debounce the actual save.
+    if (timersRef.current[pid]) clearTimeout(timersRef.current[pid]);
+    timersRef.current[pid] = setTimeout(() => {
+      delete timersRef.current[pid];
+      saveOne(product, value);
+    }, AUTOSAVE_DEBOUNCE_MS);
+  };
+
+  const handleBlur = (product) => {
+    if (isHistorical) return;
+    const pid = product.product_id;
+    // Flush the pending debounce immediately on blur so switching rows
+    // doesn't swallow the last keystroke.
+    if (timersRef.current[pid]) {
+      clearTimeout(timersRef.current[pid]);
+      delete timersRef.current[pid];
+      saveOne(product, edited[pid]);
     }
   };
 
@@ -122,40 +209,84 @@ export const FieldTeamClosingInventoryTab = ({ retailerId, retailerName }) => {
   );
   const ordered = [...activeProducts, ...inactiveProducts];
 
+  const renderStatusDot = (pid) => {
+    const s = saveStatus[pid];
+    if (!s || s === 'idle') return <span className="inline-block w-4 h-4" />;
+    if (s === 'saving')
+      return (
+        <span title="Saving..." className="inline-flex items-center">
+          <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />
+        </span>
+      );
+    if (s === 'saved')
+      return (
+        <span title="Saved" className="inline-flex items-center">
+          <Check className="w-4 h-4 text-emerald-600" />
+        </span>
+      );
+    if (s === 'error')
+      return (
+        <span title="Save failed" className="inline-flex items-center">
+          <AlertCircle className="w-4 h-4 text-red-600" />
+        </span>
+      );
+    return null;
+  };
+
   return (
     <Card data-testid="ft-closing-tab">
       <CardHeader className="border-b py-3 px-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <CardTitle className="text-base flex items-center gap-2">
             <ClipboardList className="text-green-600" size={18} />
-            Closing Inventory - {retailerName || 'Retailer'} ({today})
+            Closing Inventory - {retailerName || 'Retailer'}
           </CardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <Calendar size={14} className="text-gray-500" />
+              <Input
+                type="date"
+                value={viewDate}
+                max={today}
+                onChange={(e) => setViewDate(e.target.value || today)}
+                className="h-9 text-sm w-[160px]"
+                data-testid="ft-closing-date-picker"
+              />
+              {viewDate !== today && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setViewDate(today)}
+                  className="h-9 text-xs"
+                  data-testid="ft-closing-today-btn"
+                >
+                  Today
+                </Button>
+              )}
+            </div>
             <Button
               variant="outline"
               size="sm"
               onClick={loadSummary}
-              disabled={loading || saving}
+              disabled={loading}
               data-testid="ft-closing-refresh-btn"
             >
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             </Button>
-            <Button
-              onClick={handleSave}
-              disabled={loading || saving}
-              className="bg-green-600 hover:bg-green-700 h-9 text-sm px-4"
-              data-testid="ft-closing-save-btn"
-            >
-              <Save size={14} className="mr-1.5" />
-              {saving ? 'Saving...' : "Save Today's Closing"}
-            </Button>
           </div>
         </div>
-        <p className="text-xs text-gray-500 mt-2">
-          One line per product. If a product has multiple pack sizes, the combined closing
-          here is split back across variants proportionally to inflow (opening + received).
-          You can only edit today's closing.
-        </p>
+        {isHistorical ? (
+          <div className="mt-2 flex items-center gap-2 text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded px-2 py-1">
+            <Lock size={12} />
+            Viewing <span className="font-semibold">{viewDate}</span> - read only.
+            Only today's closing can be edited.
+          </div>
+        ) : (
+          <p className="text-xs text-gray-500 mt-2">
+            One line per product. Values auto-save as you type (combined closing is
+            split proportionally across variants on the server). You can only edit today's closing.
+          </p>
+        )}
       </CardHeader>
       <CardContent className="p-0">
         {loading ? (
@@ -165,7 +296,9 @@ export const FieldTeamClosingInventoryTab = ({ retailerId, retailerName }) => {
           </div>
         ) : ordered.length === 0 ? (
           <div className="text-center py-10 text-gray-500 text-sm">
-            No products supplied in the last 30 days.
+            {isHistorical
+              ? 'No closing records for this date.'
+              : 'No products supplied in the last 30 days.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -177,7 +310,9 @@ export const FieldTeamClosingInventoryTab = ({ retailerId, retailerName }) => {
                   <th className="p-2 text-right font-medium text-gray-600">Opening</th>
                   <th className="p-2 text-right font-medium text-gray-600">Received</th>
                   <th className="p-2 text-right font-medium text-gray-600">Rejection</th>
-                  <th className="p-2 text-right font-medium text-green-700">Closing *</th>
+                  <th className="p-2 text-right font-medium text-green-700">
+                    Closing{!isHistorical ? ' *' : ''}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -211,16 +346,36 @@ export const FieldTeamClosingInventoryTab = ({ retailerId, retailerName }) => {
                         {(p.rejection_qty || 0).toFixed(2)}
                       </td>
                       <td className="p-2 text-right">
-                        <Input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          placeholder="0"
-                          className="h-8 w-24 text-sm text-right ml-auto"
-                          value={edited[p.product_id] ?? ''}
-                          onChange={(e) => handleQtyChange(p.product_id, e.target.value)}
-                          data-testid={`ft-closing-input-${p.product_id}`}
-                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          {!isHistorical && (
+                            <span
+                              className="w-4 h-4 inline-flex items-center justify-center"
+                              data-testid={`ft-closing-status-${p.product_id}`}
+                            >
+                              {renderStatusDot(p.product_id)}
+                            </span>
+                          )}
+                          {isHistorical ? (
+                            <span
+                              className="text-gray-800 font-medium"
+                              data-testid={`ft-closing-readonly-${p.product_id}`}
+                            >
+                              {p.has_closing ? (p.closing_qty || 0).toFixed(2) : '-'}
+                            </span>
+                          ) : (
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              placeholder="0"
+                              className="h-8 w-24 text-sm text-right"
+                              value={edited[p.product_id] ?? ''}
+                              onChange={(e) => handleQtyChange(p, e.target.value)}
+                              onBlur={() => handleBlur(p)}
+                              data-testid={`ft-closing-input-${p.product_id}`}
+                            />
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

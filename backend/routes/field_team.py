@@ -1353,11 +1353,18 @@ async def record_field_team_closing(
     # Build the per-variant items[] list and save in one shot. The existing
     # saved_items[] shape expected by compute_and_upsert_daily_sales is:
     #   {product_id, product_name, variant_id, variant_name, closing_qty}
-    # We mirror the existing POST endpoint exactly: delete then insert.
-    await db.retailer_closing_inventory.delete_many({
-        "retailer_id": retailer_id,
-        "closing_date": closing_date,
-    })
+    # Partial-save safe: delete ONLY the product_ids being saved in this
+    # payload. Products not included in `products[]` keep their existing
+    # today's closings untouched.
+    product_ids_in_payload = [
+        p.get("product_id") for p in products if p.get("product_id")
+    ]
+    if product_ids_in_payload:
+        await db.retailer_closing_inventory.delete_many({
+            "retailer_id": retailer_id,
+            "closing_date": closing_date,
+            "product_id": {"$in": product_ids_in_payload},
+        })
 
     saved_items: list = []
     skipped: list = []

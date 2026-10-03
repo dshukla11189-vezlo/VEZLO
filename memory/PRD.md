@@ -12,7 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
-- **Field Team rejection dropdown: canonical variant name overlay on read (Feb 2026)**:
+- **Field Team Closing Inventory: product-only combined view + daily tracking (Feb 2026)**:
+  - New Field Team UX: a product-level (variants-collapsed) closing inventory table in the retailer dashboard, accessible via (a) the "Closing Inventory" button on each retailer card (deep-link) and (b) a new top-bar "Today's Closings X/Y" button on the FT dashboard that opens a modal listing every assigned retailer with Pending (amber) / Done (emerald) status plus a per-row "Record Now" shortcut.
+  - Backend: `GET /api/field-team/retailer/{id}/closing-summary?date=` collapses per-variant rows into one line per product, keeping only products supplied in the last 30 days, and attaches a `variants[]` array per product for the save-time proportional split. `POST /api/field-team/retailer/{id}/record-closing` splits the combined `closing_qty` back across variants proportional to `(opening + received)` inflow; residual rounding goes to the "anchor" (most recently dispatched) variant so per-variant rows sum exactly to the combined value. The today-only guard + verify_retailer_assigned_to_field_team guard are both enforced.
+  - Partial-save safe: the save path now `delete_many` filters on `product_id: {$in: payload_ids}` only - a user saving one product no longer wipes the day's other closings (previously the delete was unconditional on retailer+date). Fixed before merging per code-review feedback from the test agent (iter 71).
+  - Frontend tab (`FieldTeamClosingInventoryTab.jsx`): one row per product with Opening / Received / Rejection / Closing; active products (any inflow) sorted first, inactives dimmed. `istTodayStr` uses `Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata'})` for correctness regardless of host TZ. The combined closing is edited in a single input; the server returns the split so the UI stays in sync.
+  - Regression: `/app/backend/tests/test_ft_closing_inventory.py` - 6 pytest cases (login + portfolio + today-summary + closing-summary shape + today-only guard + full save with per-variant sum tolerance). All pass. E2E iter 71: 8/8 feature points verified via Playwright including the counter flip from 2/31 -> 3/31 after save.
+
   - Bug reported for Ayaz + D Store: the Record Rejection dropdown for Tomato Hybrid showed two rows both labeled "1000+ gm" even though D Store had received 500+ gm dispatches in the last 30 days. Root cause: Dispatch Planning auto-fill wrote the Stickers & MRP default variant name onto `retailer_dispatches.items[].variant_name`, so a dispatch item ended up with `variant_id` pointing to the 500+ gm packaging but `variant_name` snapshotted as "1000+ gm". The dropdown dedupes by `(product_id, variant_id)` and displays `variant_name`, so both variants collapsed under the same label.
   - Fix: added `overlay_canonical_variant_names(dispatches)` in `/app/backend/routes/retailer_portal.py` that batch-fetches every `variant_id` in the response from `qc_packaging` and overwrites each item's `variant_name` with the current canonical name. Wired into `GET /api/retailer-dispatches` and `GET /api/field-team/retailer/{retailer_id}/dispatches` (the two endpoints the rejection modal reads). Historical DB rows are NOT rewritten; the overlay corrects the drift on-the-fly.
   - Regression: `/app/backend/tests/test_dispatch_variant_name_drift.py` seeds a dispatch item with drifted `variant_name="1000+ gm"` pointing to a 500+ gm variant, calls the admin endpoint, and asserts the returned item now reads "500+ gm". PASSES (Feb 2026).
@@ -138,7 +144,8 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - `GET /api/retailer-invoices/earnings-summary` - retailer earnings view (aligned with Home page).
 
 ## Open backlog
-- P0: Refactor `RetailerOrders.js` (>22.9k lines) into sub-components.
+- P0: Refactor `RetailerOrders.js` (>22.9k lines) + `retailer/Dashboard.js` (>9k lines) into sub-components (targeted search_replace only).
+- P1: One-shot data-heal script for ~76 `retailer_indents` rows (Sep 25 -> today) where `variant_id` != canonical `qc_packaging` id for the given `variant_name`. UI overlay fix landed in Feb 2026; raw data still needs correcting for downstream reports (Stickers tab, procurement).
 - P1: E2E testing for Hindi/Marathi translations across Retailer + Field portals.
 - P1: Add "Credit Adjusted" metric card on the Payment Summary so Payments + Pending + Credit Adjusted reconciles visually with Net Receivable.
 - P2: Payroll export with incentives breakdown to Excel/CSV.

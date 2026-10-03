@@ -34,6 +34,8 @@
 | Gaurav Kangiri | gauravkangiri@gmail.com | fieldteam123 | field_team |
 | Dev Vishal Patole | patoledev4@gmail.com | fieldteam123 | field_team |
 
+> Note (Feb 2026): The Ayaz password was reset in the preview DB during the FT Closing Inventory wiring work. If a future agent sees "Invalid credentials" for any FT account, re-hash the password via `bcrypt.hashpw(b'fieldteam123', bcrypt.gensalt())` and update `users.password` directly.
+
 ## Retailer Portal
 - **URL**: https://produce-hub-122.preview.emergentagent.com/login
 - **Standard Password**: retailer123

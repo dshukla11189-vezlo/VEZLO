@@ -6,13 +6,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Input } from '../../components/ui/input';
 import { ClipboardList, RefreshCw, Save } from 'lucide-react';
 
-// Returns today's date in IST as YYYY-MM-DD. The server stores closings
-// keyed by this string, and the field-team record endpoint only accepts
-// today's date.
+// Returns today's date in IST as YYYY-MM-DD. Uses Intl so it's correct
+// regardless of the host system's timezone (the simpler +5.5h offset trick
+// is only correct when the system is already UTC). The server also enforces
+// today in POST /record-closing so this is defense-in-depth.
 const istTodayStr = () => {
-  const now = new Date();
-  const ist = new Date(now.getTime() + (5 * 60 + 30) * 60 * 1000);
-  return ist.toISOString().split('T')[0];
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 };
 
 /**

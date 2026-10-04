@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Tickets: By Category grouped view with collapsible sections (Feb 2026)**:
+  - Added a view-mode toggle on the Tickets list (`By Category` default / `Flat` old behavior). Choice is persisted in localStorage so each user keeps the view they prefer.
+  - Grouped view clubs tickets by `category` (Quality / Invoicing / Field Visit / General / etc) into collapsible sections. Collapsed by default; clicking a category header toggles it. Expand all / Collapse all controls are available.
+  - Each category header shows ticket count plus per-status chips (red "N overdue", blue "N open", green "N done") so admins triage the backlog without expanding.
+  - Categories are sorted by overdue count first, then open+in_progress+blocked, then alphabetical, so the most actionable work floats to the top.
+  - Inside each expanded section the current ticket row renderer is reused unchanged (same testids, same click-to-detail, same "To me" / "By me" chips).
+  - Verified live on admin tickets page (7 tickets, 3 categories): default shows 3 collapsed rows (QA Test Category 1 / General 4 / Field Visit 2); expanding QA Test Category reveals its 1 ticket; Flat toggle reverts to the 7-row chronological list.
 - **Admin Closing Inventory bugfix + modal polish (Feb 2026)**:
   - **Bug 1 - closing column was always 0**: The admin matrix uses variant-level row keys (`${pid}_${variantId}`), but the Field Team save path stores one combined row per product with `variant_id=""`. Loader keyed those rows as `${pid}_default` so every per-variant row lookup missed and the admin saw zeros even though the bottom "N items recorded" counter was correct. Fix: in `loadStockClosingData`, hoist each product-level closing onto the FIRST catalogue variant row for that product and delete the `_default` entry. A later admin save then persists against the real variant_id (no double counts).
   - **Bug 2 - zones in Today/Yesterday modal were always open**: With 60+ retailers across 5 zones the modal was a long scroll. Zones now collapse by default; clicking the zone header toggles that section open with a chevron. Searching auto-expands all matching zones.

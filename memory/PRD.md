@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Admin Closing Inventory: Today/Yesterday toggle + grouped by zone (Feb 2026)**:
+  - Modal now has a Today / Yesterday toggle. Today keeps the existing live summary; Yesterday is lazy-loaded on first click, so no extra request if the admin never opens it.
+  - Retailers are grouped by zone (Pune East / East 1 / East 2 / South / West / Unassigned) with each zone shown as its own block carrying a "X/Y recorded" chip (emerald when complete, amber partial, gray none). Within each zone, recorded retailers pin at the top with the item count, pending retailers follow in alphabetical order. Zone order is a fixed city-ring layout for muscle memory.
+  - Yesterday rows show a "View" button (read-only intent) instead of "Record" since the Field Team closing endpoint rejects non-today dates. Clicking still seeds Select Retailer + the correct date into the lower selector so admins can inspect the exact snapshot.
+  - Backend: `GET /api/retailer-closing-inventory/today-summary` now accepts an optional `date` query (defaults to today) and returns each retailer's `zone` via one batched Mongo query. FT dashboard untouched (it ignores `zone` and still filters client-side by assigned retailers).
 - **Forecasting: subtract previous day's closing inventory from auto-indent (Feb 2026)**:
   - `_generate_auto_indent_v2` in `/app/backend/forecasting/service.py` now subtracts the retailer's `retailer_closing_inventory` on `target_date - 1` from the forecasted quantities BEFORE the indent is written. Prevents over-supplying products the shop still has in stock.
   - Split logic (`_split_closing_across_variants`): the closing table stores one combined number per product, but a forecast can have several variants for the same product (e.g. Onion 500gm + 1000gm). The combined number is split as evenly as possible across the forecasted variants; when the division is uneven, the +1 bonus goes to the SMALLER packs first. Weightless rows (piece/packet) always sort to the end. Explicit user spec: closing 7 across {500gm, 1000gm} -> 4 to 500gm, 3 to 1000gm.

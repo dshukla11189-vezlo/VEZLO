@@ -1922,19 +1922,23 @@ async def get_retailer_product_variants(
 
 # IMPORTANT: This route must be BEFORE the {retailer_id} route to prevent route matching issues
 @app.get("/api/retailer-closing-inventory/today-summary")
-async def get_todays_closing_summary(current_user: dict = Depends(get_current_user)):
-    """Get summary of all retailers' closing inventory for today.
+async def get_todays_closing_summary(
+    date: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Get summary of all retailers' closing inventory for a given date (defaults to today).
 
     Field team members get the same list; the frontend narrows it to the
     retailers assigned to the current user for the "Today's Closings"
-    badge.
+    badge. Admin uses the optional `date` query to pull yesterday's view.
     """
     if current_user["role"] not in ["admin", "staff", "field_team"]:
         raise HTTPException(status_code=403, detail="Not authorized")
-    
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    
-    # Get all closing inventory records for today
+
+    # IST calendar day. Falls back to today when not supplied.
+    today = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    # Get all closing inventory records for the target date
     closings = await db.retailer_closing_inventory.find(
         {"closing_date": today},
         {"_id": 0}
@@ -2031,6 +2035,17 @@ async def get_todays_closing_summary(current_user: dict = Depends(get_current_us
                     "status": "pending",
                 }
     
+    # Attach retailer zone (one batched query) so the admin UI can group
+    # the list by zone without a per-row lookup.
+    if retailer_summary:
+        zone_rows = await db.users.find(
+            {"id": {"$in": list(retailer_summary.keys())}},
+            {"_id": 0, "id": 1, "zone": 1},
+        ).to_list(len(retailer_summary))
+        zone_lookup = {r["id"]: (r.get("zone") or "Unassigned") for r in zone_rows}
+        for rid, row in retailer_summary.items():
+            row["zone"] = zone_lookup.get(rid, "Unassigned")
+
     # Convert to list and sort by retailer name
     result = list(retailer_summary.values())
     result.sort(key=lambda x: x.get("retailer_name", ""))

@@ -730,6 +730,12 @@ export default function RetailerOrders() {
   const [todayClosingSummaryLoading, setTodayClosingSummaryLoading] = useState(false);
   const [showClosingSummaryModal, setShowClosingSummaryModal] = useState(false);
   const [closingSummarySearch, setClosingSummarySearch] = useState('');
+  // Admin can toggle the modal between today's live summary and yesterday's
+  // retrospective view, grouped by zone. Yesterday is lazy-loaded on first open.
+  const [closingSummaryView, setClosingSummaryView] = useState('today'); // 'today' | 'yesterday'
+  const [yesterdayClosingSummary, setYesterdayClosingSummary] = useState([]);
+  const [yesterdayClosingSummaryLoading, setYesterdayClosingSummaryLoading] = useState(false);
+  const [yesterdayClosingLoaded, setYesterdayClosingLoaded] = useState(false);
   
   // Payment Summary state
   const [showPaymentSummaryModal, setShowPaymentSummaryModal] = useState(false);
@@ -2590,6 +2596,30 @@ export default function RetailerOrders() {
       setTodayClosingSummary([]);
     } finally {
       setTodayClosingSummaryLoading(false);
+    }
+  }, []);
+
+  // Yesterday's closing summary - lazy-loaded on first toggle to yesterday.
+  // Uses IST calendar day to match how closings are stored.
+  const loadYesterdayClosingSummary = useCallback(async () => {
+    setYesterdayClosingSummaryLoading(true);
+    try {
+      const istYesterday = (() => {
+        const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+        nowIst.setDate(nowIst.getDate() - 1);
+        const y = nowIst.getFullYear();
+        const m = String(nowIst.getMonth() + 1).padStart(2, '0');
+        const d = String(nowIst.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      })();
+      const res = await api.get(`/api/retailer-closing-inventory/today-summary?date=${istYesterday}`);
+      setYesterdayClosingSummary(res.data?.retailers || []);
+      setYesterdayClosingLoaded(true);
+    } catch (error) {
+      console.error("Failed to load yesterday's closing summary:", error);
+      setYesterdayClosingSummary([]);
+    } finally {
+      setYesterdayClosingSummaryLoading(false);
     }
   }, []);
   
@@ -16741,103 +16771,196 @@ export default function RetailerOrders() {
                     onClick={e => e.stopPropagation()}
                     data-testid="admin-closing-summary-modal"
                   >
-                    <div className="flex items-center justify-between p-4 border-b">
-                      <div>
-                        <h3 className="text-base font-semibold flex items-center gap-2">
-                          <ClipboardList size={18} className="text-emerald-600" />
-                          Today's Closing — {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}
-                        </h3>
-                        <p className="text-xs text-gray-500 mt-0.5">
-                          {todayClosingSummary.filter(x => x.status === 'complete').length} recorded / {todayClosingSummary.length} active retailers
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => setShowClosingSummaryModal(false)}
-                        className="p-1 hover:bg-gray-100 rounded"
-                        data-testid="admin-closing-summary-modal-close"
-                      >
-                        <X size={18} />
-                      </button>
-                    </div>
-                    <div className="px-4 pt-3">
-                      <Input
-                        type="text"
-                        placeholder="Search retailer..."
-                        value={closingSummarySearch}
-                        onChange={e => setClosingSummarySearch(e.target.value)}
-                        className="h-9 text-sm"
-                        data-testid="admin-closing-summary-search"
-                      />
-                    </div>
-                    <div className="p-4 overflow-y-auto flex-1">
-                      {(() => {
-                        const q = closingSummarySearch.trim().toLowerCase();
-                        const filtered = q
-                          ? todayClosingSummary.filter(r => (r.retailer_name || '').toLowerCase().includes(q))
-                          : todayClosingSummary;
-                        const sorted = [...filtered].sort((a, b) => {
+                    {(() => {
+                      const isYesterday = closingSummaryView === 'yesterday';
+                      const data = isYesterday ? yesterdayClosingSummary : todayClosingSummary;
+                      const dataLoading = isYesterday ? yesterdayClosingSummaryLoading : todayClosingSummaryLoading;
+                      const istDate = (() => {
+                        const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+                        if (isYesterday) d.setDate(d.getDate() - 1);
+                        return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                      })();
+                      const q = closingSummarySearch.trim().toLowerCase();
+                      const filtered = q
+                        ? data.filter(r => (r.retailer_name || '').toLowerCase().includes(q))
+                        : data;
+                      // Group by zone. Each zone block internally keeps the
+                      // "recorded first, then alphabetical" order admins expect.
+                      const byZone = {};
+                      filtered.forEach(r => {
+                        const z = r.zone || 'Unassigned';
+                        if (!byZone[z]) byZone[z] = [];
+                        byZone[z].push(r);
+                      });
+                      Object.values(byZone).forEach(arr =>
+                        arr.sort((a, b) => {
                           const sa = a.status === 'complete' ? 0 : 1;
                           const sb = b.status === 'complete' ? 0 : 1;
-                          if (sa !== sb) return sa - sb; // recorded first
+                          if (sa !== sb) return sa - sb;
                           return (a.retailer_name || '').localeCompare(b.retailer_name || '');
-                        });
-                        if (sorted.length === 0) {
-                          return (
-                            <p className="text-sm text-gray-500 text-center py-6">
-                              {q ? 'No retailer matches your search.' : 'No active retailers to show.'}
-                            </p>
-                          );
-                        }
-                        return (
-                          <ul className="divide-y border rounded">
-                            {sorted.map(r => {
-                              const done = r.status === 'complete';
-                              return (
-                                <li
-                                  key={r.retailer_id}
-                                  className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-gray-50"
-                                  data-testid={`admin-closing-summary-row-${r.retailer_id}`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-sm font-medium text-gray-800 truncate">
-                                      {r.retailer_name}
-                                    </div>
-                                    <div className="text-[11px] mt-0.5">
-                                      {done ? (
-                                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                                          <Check size={11} /> Recorded{r.total_items ? ` · ${r.total_items} items` : ''}
+                        })
+                      );
+                      // Fixed zone order so admins see the city consistently.
+                      const zonePreferredOrder = ['Pune East', 'Pune East 1', 'Pune East 2', 'Pune South', 'Pune West'];
+                      const zones = Object.keys(byZone).sort((a, b) => {
+                        const ai = zonePreferredOrder.indexOf(a);
+                        const bi = zonePreferredOrder.indexOf(b);
+                        if (ai === -1 && bi === -1) return a.localeCompare(b);
+                        if (ai === -1) return 1;
+                        if (bi === -1) return -1;
+                        return ai - bi;
+                      });
+                      const completed = data.filter(x => x.status === 'complete').length;
+
+                      return (
+                        <>
+                          <div className="flex items-center justify-between p-4 border-b">
+                            <div>
+                              <h3 className="text-base font-semibold flex items-center gap-2">
+                                <ClipboardList size={18} className="text-emerald-600" />
+                                {isYesterday ? "Yesterday's Closing" : "Today's Closing"} — {istDate}
+                              </h3>
+                              <p className="text-xs text-gray-500 mt-0.5">
+                                {completed} recorded / {data.length} active retailers
+                                {' '}· grouped by zone
+                              </p>
+                            </div>
+                            <button
+                              onClick={() => setShowClosingSummaryModal(false)}
+                              className="p-1 hover:bg-gray-100 rounded"
+                              data-testid="admin-closing-summary-modal-close"
+                            >
+                              <X size={18} />
+                            </button>
+                          </div>
+                          <div className="px-4 pt-3 flex items-center gap-2 flex-wrap">
+                            <div className="inline-flex rounded-md border overflow-hidden">
+                              <button
+                                type="button"
+                                onClick={() => setClosingSummaryView('today')}
+                                className={`px-3 py-1.5 text-xs font-medium ${closingSummaryView === 'today' ? 'bg-emerald-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+                                data-testid="admin-closing-summary-tab-today"
+                              >
+                                Today
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setClosingSummaryView('yesterday');
+                                  if (!yesterdayClosingLoaded) {
+                                    loadYesterdayClosingSummary();
+                                  }
+                                }}
+                                className={`px-3 py-1.5 text-xs font-medium border-l ${closingSummaryView === 'yesterday' ? 'bg-emerald-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'}`}
+                                data-testid="admin-closing-summary-tab-yesterday"
+                              >
+                                Yesterday
+                              </button>
+                            </div>
+                            <Input
+                              type="text"
+                              placeholder="Search retailer..."
+                              value={closingSummarySearch}
+                              onChange={e => setClosingSummarySearch(e.target.value)}
+                              className="h-9 text-sm flex-1 min-w-[180px]"
+                              data-testid="admin-closing-summary-search"
+                            />
+                          </div>
+                          <div className="p-4 overflow-y-auto flex-1">
+                            {dataLoading && data.length === 0 ? (
+                              <p className="text-sm text-gray-500 text-center py-6">Loading...</p>
+                            ) : zones.length === 0 ? (
+                              <p className="text-sm text-gray-500 text-center py-6">
+                                {q ? 'No retailer matches your search.' : (isYesterday ? 'No closings recorded for yesterday.' : 'No active retailers to show.')}
+                              </p>
+                            ) : (
+                              <div className="space-y-3">
+                                {zones.map(z => {
+                                  const rows = byZone[z];
+                                  const zComplete = rows.filter(r => r.status === 'complete').length;
+                                  return (
+                                    <div key={z} className="border rounded" data-testid={`admin-closing-summary-zone-${z.toLowerCase().replace(/\s+/g, '-')}`}>
+                                      <div className="flex items-center justify-between px-3 py-2 bg-gray-50 border-b">
+                                        <span className="text-xs font-semibold text-gray-700 uppercase tracking-wide">
+                                          <MapPin size={12} className="inline mr-1 -mt-0.5 text-gray-500" />
+                                          {z}
                                         </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
-                                          <Clock size={11} /> Pending
+                                        <span className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                                          zComplete === rows.length && rows.length > 0
+                                            ? 'bg-emerald-100 text-emerald-700'
+                                            : zComplete > 0
+                                              ? 'bg-amber-100 text-amber-700'
+                                              : 'bg-gray-200 text-gray-600'
+                                        }`}>
+                                          {zComplete}/{rows.length} recorded
                                         </span>
-                                      )}
+                                      </div>
+                                      <ul className="divide-y">
+                                        {rows.map(r => {
+                                          const done = r.status === 'complete';
+                                          return (
+                                            <li
+                                              key={r.retailer_id}
+                                              className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-gray-50"
+                                              data-testid={`admin-closing-summary-row-${r.retailer_id}`}
+                                            >
+                                              <div className="min-w-0 flex-1">
+                                                <div className="text-sm font-medium text-gray-800 truncate">
+                                                  {r.retailer_name}
+                                                </div>
+                                                <div className="text-[11px] mt-0.5">
+                                                  {done ? (
+                                                    <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                                      <Check size={11} /> Recorded{r.total_items ? ` · ${r.total_items} items` : ''}
+                                                    </span>
+                                                  ) : (
+                                                    <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
+                                                      <Clock size={11} /> Pending
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <Button
+                                                size="sm"
+                                                variant={done ? 'outline' : 'default'}
+                                                className={done
+                                                  ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'
+                                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                                }
+                                                onClick={() => {
+                                                  setClosingInventoryRetailer(r.retailer_id);
+                                                  // Load the matching date so admins can read the exact
+                                                  // snapshot they clicked from.
+                                                  if (isYesterday) {
+                                                    const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+                                                    nowIst.setDate(nowIst.getDate() - 1);
+                                                    const y = nowIst.getFullYear();
+                                                    const m = String(nowIst.getMonth() + 1).padStart(2, '0');
+                                                    const d = String(nowIst.getDate()).padStart(2, '0');
+                                                    setClosingInventoryDate(`${y}-${m}-${d}`);
+                                                  } else {
+                                                    setClosingInventoryDate(getISTDate());
+                                                  }
+                                                  setShowClosingSummaryModal(false);
+                                                  setTimeout(() => loadStockClosingData(), 100);
+                                                }}
+                                                data-testid={`admin-closing-summary-open-${r.retailer_id}`}
+                                              >
+                                                {done ? 'View / Edit' : (isYesterday ? 'View' : 'Record')}
+                                              </Button>
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
                                     </div>
-                                  </div>
-                                  <Button
-                                    size="sm"
-                                    variant={done ? 'outline' : 'default'}
-                                    className={done
-                                      ? 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'
-                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                    }
-                                    onClick={() => {
-                                      setClosingInventoryRetailer(r.retailer_id);
-                                      setClosingInventoryDate(getISTDate());
-                                      setShowClosingSummaryModal(false);
-                                      setTimeout(() => loadStockClosingData(), 100);
-                                    }}
-                                    data-testid={`admin-closing-summary-open-${r.retailer_id}`}
-                                  >
-                                    {done ? 'View / Edit' : 'Record'}
-                                  </Button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        );
-                      })()}
-                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

@@ -742,6 +742,9 @@ export default function RetailerOrders() {
   const [yesterdayClosingSummary, setYesterdayClosingSummary] = useState([]);
   const [yesterdayClosingSummaryLoading, setYesterdayClosingSummaryLoading] = useState(false);
   const [yesterdayClosingLoaded, setYesterdayClosingLoaded] = useState(false);
+  // Which zones are expanded inside the Today/Yesterday closing summary
+  // modal. Default: collapsed. Keys are zone names, values are booleans.
+  const [closingSummaryZoneExpanded, setClosingSummaryZoneExpanded] = useState({});
   
   // Payment Summary state
   const [showPaymentSummaryModal, setShowPaymentSummaryModal] = useState(false);
@@ -2598,19 +2601,60 @@ export default function RetailerOrders() {
         // Build opening data from yesterday's closing
         const openingMap = {};
         const closingMap = {};
+        // Track product-level closings (entries with no variant_id) so we
+        // can hoist them onto the FIRST catalogue variant row at render
+        // time. The field-team flow saves one combined row per product
+        // with variant_id="" / null; the admin matrix is per-variant, so
+        // without this hoist those closings would never match a row key
+        // and the admin would see all zeros even though the summary
+        // counter at the bottom reports data as present.
+        const productLevelClosing = {};
         
         // API returns { items: [...], closing_date: ..., has_closing_data: ... }
         const items = closingRes.data?.items || closingRes.data || [];
         
         items.forEach(item => {
-          // Create key matching our format
-          const key = `${item.product_id}_${item.variant_id || 'default'}`;
+          const vid = item.variant_id || null;
+          const key = `${item.product_id}_${vid || 'default'}`;
           openingMap[key] = item.opening_qty || 0;
           if (item.closing_qty !== null && item.closing_qty !== undefined) {
             closingMap[key] = item.closing_qty.toString();
+            if (!vid) {
+              // Keep an aggregate at product level so the renderer can
+              // place it on the right variant row.
+              productLevelClosing[item.product_id] =
+                (productLevelClosing[item.product_id] || 0) + (item.closing_qty || 0);
+            }
           }
         });
-        
+
+        // Hoist each product-level closing onto the FIRST catalogue variant
+        // for that product. Why swap (not duplicate)?
+        //  * The admin save path POSTs ALL non-empty stockClosingData keys
+        //    to /retailer-closing-inventory/record, which deletes-then-
+        //    inserts for retailer+date. If we kept both `_default` AND
+        //    `_<variant>` in the map, a save would persist two records
+        //    (one empty variant_id, one real) and double-count.
+        //  * The field-team summary (/field-team/.../closing-summary) sums
+        //    rows per product_id, so persisting the hoisted value under
+        //    the real variant_id still returns the same combined total.
+        parsedCatalogue.forEach((cat) => {
+          const pid = cat.product_id;
+          if (productLevelClosing[pid] === undefined) return;
+          const variants = Array.isArray(cat.variants) ? cat.variants : [];
+          const displayVariants = variants.some((v) => v && !v.startsWith('unit_'))
+            ? variants.filter((v) => v && !v.startsWith('unit_'))
+            : variants;
+          if (displayVariants.length === 0) return;
+          const anchorVariantId = displayVariants[0];
+          const anchorKey = `${pid}_${anchorVariantId}`;
+          // Don't clobber an admin-entered per-variant row.
+          if (closingMap[anchorKey] === undefined) {
+            closingMap[anchorKey] = productLevelClosing[pid].toString();
+            delete closingMap[`${pid}_default`];
+          }
+        });
+
         setStockClosingOpeningData(openingMap);
         setStockClosingData(closingMap);
         setStockClosingHasChanges(false);
@@ -16926,11 +16970,24 @@ export default function RetailerOrders() {
                                 {zones.map(z => {
                                   const rows = byZone[z];
                                   const zComplete = rows.filter(r => r.status === 'complete').length;
+                                  // When a search term is active, auto-expand all matching zones.
+                                  // Otherwise respect the user's manual toggle (default = collapsed).
+                                  const isOpen = q
+                                    ? true
+                                    : !!closingSummaryZoneExpanded[z];
                                   return (
                                     <div key={z} className="border rounded" data-testid={`admin-closing-summary-zone-${z.toLowerCase().replace(/\s+/g, '-')}`}>
-                                      <div className="flex items-center justify-between px-3 py-2 bg-gray-50 border-b">
-                                        <span className="text-xs font-semibold text-gray-700 uppercase tracking-wide">
-                                          <MapPin size={12} className="inline mr-1 -mt-0.5 text-gray-500" />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setClosingSummaryZoneExpanded(prev => ({ ...prev, [z]: !prev[z] }))
+                                        }
+                                        className="w-full flex items-center justify-between px-3 py-2 bg-gray-50 hover:bg-gray-100 border-b transition-colors"
+                                        data-testid={`admin-closing-summary-zone-toggle-${z.toLowerCase().replace(/\s+/g, '-')}`}
+                                      >
+                                        <span className="text-xs font-semibold text-gray-700 uppercase tracking-wide flex items-center gap-1">
+                                          {isOpen ? <ChevronDown size={14} className="text-gray-500" /> : <ChevronRight size={14} className="text-gray-500" />}
+                                          <MapPin size={12} className="text-gray-500" />
                                           {z}
                                         </span>
                                         <span className={`text-[11px] font-medium px-2 py-0.5 rounded ${
@@ -16942,7 +16999,8 @@ export default function RetailerOrders() {
                                         }`}>
                                           {zComplete}/{rows.length} recorded
                                         </span>
-                                      </div>
+                                      </button>
+                                      {isOpen && (
                                       <ul className="divide-y">
                                         {rows.map(r => {
                                           const done = r.status === 'complete';
@@ -17000,6 +17058,7 @@ export default function RetailerOrders() {
                                           );
                                         })}
                                       </ul>
+                                      )}
                                     </div>
                                   );
                                 })}

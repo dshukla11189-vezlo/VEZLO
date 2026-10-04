@@ -12,6 +12,10 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Admin Closing Inventory bugfix + modal polish (Feb 2026)**:
+  - **Bug 1 - closing column was always 0**: The admin matrix uses variant-level row keys (`${pid}_${variantId}`), but the Field Team save path stores one combined row per product with `variant_id=""`. Loader keyed those rows as `${pid}_default` so every per-variant row lookup missed and the admin saw zeros even though the bottom "N items recorded" counter was correct. Fix: in `loadStockClosingData`, hoist each product-level closing onto the FIRST catalogue variant row for that product and delete the `_default` entry. A later admin save then persists against the real variant_id (no double counts).
+  - **Bug 2 - zones in Today/Yesterday modal were always open**: With 60+ retailers across 5 zones the modal was a long scroll. Zones now collapse by default; clicking the zone header toggles that section open with a chevron. Searching auto-expands all matching zones.
+  - Verified: loader simulation on Jai Bhawani Oct 3 produces variant-keyed closings 14.25 (Apple Royal Gala) and 20.0 (Baby Corn) that match row keys. Modal screenshot shows all 5 zones collapsed on open; clicking Pune East 1 expands only that section with 14 rows.
 - **Credit balance standardization: one live-derived formula everywhere (Feb 2026)**:
   - `GET /retailer-credit-notes/pending/{retailer_id}` now returns CNs where `amount - adjusted_amount > 0` with no status filter and sums the same residual (previously filtered to status=pending/partial and summed stored `pending_amount`, which drifted whenever stored values went stale). The returned CNs overlay the live residual onto `pending_amount` so existing UI code keeps working.
   - Admin `RetailerOrders.js` (`totalPendingCredit`): removed the `status === 'pending'/'partial'` gate, switched to `sum(amount - adjusted_amount)` across CNs with residual > 0.

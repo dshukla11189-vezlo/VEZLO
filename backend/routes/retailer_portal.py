@@ -2991,18 +2991,37 @@ async def get_retailer_credit_notes(
 
 @router.get("/retailer-credit-notes/pending/{retailer_id}")
 async def get_pending_credit_notes(retailer_id: str, current_user: dict = Depends(get_current_user)):
-    """Get pending and partial credit notes for a retailer (for payment collection)"""
-    credit_notes = await db.retailer_credit_notes.find(
-        {"retailer_id": retailer_id, "status": {"$in": ["pending", "partial"]}},
+    """Credit notes with a residual > 0 for payment collection.
+
+    Live-derived: residual = amount - adjusted_amount. Filtered by residual
+    only, NOT by the stored `status` field (which can go stale when
+    adjustments are made outside the main adjust-against-invoice flow). This
+    mirrors the summary endpoint used by the Retailer Portal so admin and
+    retailer views agree.
+    """
+    cns = await db.retailer_credit_notes.find(
+        {"retailer_id": retailer_id},
         {"_id": 0}
-    ).sort("created_at", 1).to_list(100)
-    
-    total_pending = sum(cn.get("pending_amount", cn.get("amount", 0)) for cn in credit_notes)
-    
+    ).sort("created_at", 1).to_list(10000)
+
+    outstanding = []
+    total_pending = 0.0
+    for cn in cns:
+        amt = cn.get("amount", 0) or 0
+        adj = cn.get("adjusted_amount", 0) or 0
+        residual = amt - adj
+        if residual > 0:
+            # Overlay the live residual onto `pending_amount` so UI code
+            # that already reads this field keeps working with no change.
+            cn_out = dict(cn)
+            cn_out["pending_amount"] = round(residual, 2)
+            outstanding.append(cn_out)
+            total_pending += residual
+
     return {
-        "credit_notes": credit_notes,
+        "credit_notes": outstanding,
         "total_pending_credit": round(total_pending, 2),
-        "count": len(credit_notes)
+        "count": len(outstanding)
     }
 
 
@@ -4335,8 +4354,16 @@ async def diagnose_cn_invoice_sync_issues(
         cn_number = cn.get("credit_note_number")
         cn_amount = cn.get("amount", 0)
         
-        # Get all adjustments (from both field names)
-        adjustments = cn.get("adjusted_in_invoices", []) + cn.get("adjusted_against_invoices", [])
+        # Get all adjustments (from both field names). Some legacy CN docs
+        # have these fields stored as a string instead of a list; coerce
+        # to list before concatenating or the endpoint 500s on first bad row.
+        adj_a = cn.get("adjusted_in_invoices", [])
+        adj_b = cn.get("adjusted_against_invoices", [])
+        if not isinstance(adj_a, list):
+            adj_a = []
+        if not isinstance(adj_b, list):
+            adj_b = []
+        adjustments = adj_a + adj_b
         
         for adj in adjustments:
             invoice_id = adj.get("invoice_id")
@@ -4517,8 +4544,16 @@ async def fix_cn_invoice_sync_issues(
         cn_id = cn.get("id")
         cn_number = cn.get("credit_note_number")
         
-        # Get all adjustments (from both field names)
-        adjustments = cn.get("adjusted_in_invoices", []) + cn.get("adjusted_against_invoices", [])
+        # Get all adjustments (from both field names). Some legacy CN docs
+        # have these fields stored as a string instead of a list; coerce
+        # to list before concatenating or the endpoint 500s on first bad row.
+        adj_a = cn.get("adjusted_in_invoices", [])
+        adj_b = cn.get("adjusted_against_invoices", [])
+        if not isinstance(adj_a, list):
+            adj_a = []
+        if not isinstance(adj_b, list):
+            adj_b = []
+        adjustments = adj_a + adj_b
         
         for adj in adjustments:
             invoice_id = adj.get("invoice_id")
@@ -4681,10 +4716,75 @@ async def fix_cn_invoice_sync_issues(
         
         fixed_count += 1
         fixed_details.append(fix_detail)
-    
+
+    # --- Second pass: realign retailer_credit_notes.pending_amount + status ---
+    # The pending endpoint and the admin credit-total are now live-derived
+    # (amount - adjusted_amount, no status filter), so stored pending_amount
+    # and status on retailer_credit_notes must mirror that same formula or
+    # legacy readers will diverge. This loop walks every CN (or every CN
+    # for a specific retailer when retailer_id is scoped) and rewrites the
+    # stored values when they differ from the live residual.
+    cn_scope: dict = {}
+    if retailer_id:
+        cn_scope["retailer_id"] = retailer_id
+    all_cns_for_sync = await db.retailer_credit_notes.find(
+        cn_scope, {"_id": 0}
+    ).to_list(50000)
+    cn_realigned = 0
+    cn_realigned_details = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for cn in all_cns_for_sync:
+        # Preserve terminal/manually-set statuses. "voided", "cancelled",
+        # "refunded" are not derivable from residual - they're explicit
+        # admin states that must survive the realignment.
+        current_status = cn.get("status")
+        if current_status in ("voided", "cancelled", "refunded"):
+            continue
+        amt = cn.get("amount", 0) or 0
+        adj = cn.get("adjusted_amount", 0) or 0
+        residual = round(amt - adj, 2)
+        if residual < 0:
+            residual = 0.0
+        # Derive status from the same residual so admin/UI never see a
+        # "pending" CN that has no residual left.
+        if residual <= 0.01:
+            new_cn_status = "adjusted"
+        elif adj > 0:
+            new_cn_status = "partial"
+        else:
+            new_cn_status = "pending"
+        stored_pending = cn.get("pending_amount")
+        stored_status = cn.get("status")
+        needs_pending = stored_pending is None or abs((stored_pending or 0) - residual) > 0.01
+        needs_status = stored_status != new_cn_status
+        if not (needs_pending or needs_status):
+            continue
+        if not dry_run:
+            await db.retailer_credit_notes.update_one(
+                {"id": cn.get("id")},
+                {"$set": {
+                    "pending_amount": residual,
+                    "status": new_cn_status,
+                    "cn_realigned_at": now_iso,
+                }},
+            )
+        cn_realigned += 1
+        if len(cn_realigned_details) < 500:  # cap payload size
+            cn_realigned_details.append({
+                "credit_note_id": cn.get("id"),
+                "credit_note_number": cn.get("credit_note_number"),
+                "retailer_id": cn.get("retailer_id"),
+                "amount": amt,
+                "adjusted_amount": adj,
+                "old_pending": stored_pending,
+                "new_pending": residual,
+                "old_status": stored_status,
+                "new_status": new_cn_status,
+            })
+
     action = "Would fix" if dry_run else "Fixed"
     return {
-        "message": f"{action} {fixed_count} invoices with CN sync issues",
+        "message": f"{action} {fixed_count} invoices with CN sync issues; realigned {cn_realigned} credit notes",
         "dry_run": dry_run,
         "summary": {
             "invoices_fixed": fixed_count,
@@ -4692,9 +4792,12 @@ async def fix_cn_invoice_sync_issues(
             "invoices_fixed_stale_totals_only": stale_totals_fixed,
             "invoices_not_found": skipped_not_found,
             "invoices_already_correct": skipped_already_correct,
-            "total_invoices_checked": len(invoice_cn_map)
+            "total_invoices_checked": len(invoice_cn_map),
+            "credit_notes_realigned": cn_realigned,
+            "total_credit_notes_checked": len(all_cns_for_sync),
         },
-        "fixed_details": fixed_details
+        "fixed_details": fixed_details,
+        "cn_realigned_details": cn_realigned_details,
     }
 
 

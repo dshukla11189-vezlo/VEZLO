@@ -503,6 +503,12 @@ export default function RetailerOrders() {
   const [creditNoteRetailerFilter, setCreditNoteRetailerFilter] = useState('');
   const [creditNoteRetailerSearch, setCreditNoteRetailerSearch] = useState('');
   const [showCreditNoteRetailerDropdown, setShowCreditNoteRetailerDropdown] = useState(false);
+  // Separate, NON-date-windowed credit-note list used ONLY to compute the
+  // "pending credit available" headline on the Payment Details card.
+  // Totals must not be filtered by the UI's date range (which defaults to
+  // the last 3 days) so the headline here matches the retailer-portal
+  // /retailer-credit-notes/summary endpoint.
+  const [creditNotesForTotal, setCreditNotesForTotal] = useState([]);
   
   // Credit Note Adjustment state (for payment modal)
   const [pendingCreditNotesForPayment, setPendingCreditNotesForPayment] = useState([]);
@@ -1300,12 +1306,47 @@ export default function RetailerOrders() {
       if (creditNoteDateFrom) params.append('start_date', creditNoteDateFrom);
       if (creditNoteDateTo) params.append('end_date', creditNoteDateTo);
       params.append('page_size', '1000');
-      const response = await api.get(`/api/retailer-credit-notes?${params.toString()}`);
-      setCreditNotes(response.data || []);
+      const [listRes] = await Promise.all([
+        api.get(`/api/retailer-credit-notes?${params.toString()}`),
+        // Fire the non-date-windowed total loader in parallel so the
+        // "pending credit available" headline stays live after every
+        // mutation path that refreshes the main CN list. Scoped to the
+        // same retailer_id so costs stay bounded.
+        (async () => {
+          try {
+            const tp = new URLSearchParams();
+            if (selectedRetailer) tp.append('retailer_id', selectedRetailer);
+            tp.append('page_size', '10000');
+            const totalRes = await api.get(`/api/retailer-credit-notes?${tp.toString()}`);
+            setCreditNotesForTotal(totalRes.data || []);
+          } catch (e) {
+            // Non-fatal: the main list still loads.
+            console.error('Failed to refresh credit-note total alongside list:', e);
+          }
+        })(),
+      ]);
+      setCreditNotes(listRes.data || []);
     } catch (error) {
       console.error('Failed to load credit notes:', error);
     }
   }, [selectedRetailer, creditNoteRetailerFilter, creditNoteFilter.status, creditNoteDateFrom, creditNoteDateTo]);
+
+  // Load the NON-date-windowed credit-note list used ONLY for the
+  // "pending credit available" headline on the Payment Details card.
+  // Scoped to selectedRetailer when a retailer is selected; otherwise
+  // pulls all retailers' CNs so the "All Retailers" total is complete.
+  const loadCreditNotesForTotal = useCallback(async () => {
+    try {
+      const params = new URLSearchParams();
+      if (selectedRetailer) params.append('retailer_id', selectedRetailer);
+      params.append('page_size', '10000');
+      const response = await api.get(`/api/retailer-credit-notes?${params.toString()}`);
+      setCreditNotesForTotal(response.data || []);
+    } catch (error) {
+      console.error('Failed to load credit notes for total:', error);
+      setCreditNotesForTotal([]);
+    }
+  }, [selectedRetailer]);
 
   // Scoped refresh: after create/update/delete for a single retailer, re-fetch
   // ONLY that retailer's rows for the given collection instead of dragging the
@@ -3065,10 +3106,11 @@ export default function RetailerOrders() {
       loadRejections();
       loadPayments();
       loadCreditNotes();
+      loadCreditNotesForTotal();
       loadRetailerStats();
     };
     loadAll();
-  }, [loadBaseData, loadIndents, loadDispatches, loadInvoices, loadRejections, loadPayments, loadStaffUsers, loadImmediatelyPayable, loadCreditNotes, loadRetailerStats]);
+  }, [loadBaseData, loadIndents, loadDispatches, loadInvoices, loadRejections, loadPayments, loadStaffUsers, loadImmediatelyPayable, loadCreditNotes, loadCreditNotesForTotal, loadRetailerStats]);
 
   // Server handles date filtering now - just pass through indents
   useEffect(() => {
@@ -11369,20 +11411,26 @@ export default function RetailerOrders() {
           const upfrontPct = selectedRetailerData?.upfront_collection_percentage || 50;
           const isFullUpfront = upfrontPct === 100;
           
-          // Get pending credit notes - filter by retailer only if one is selected
-          // Only include pending/partial status (unadjusted credit notes)
-          const retailerCreditNotes = creditNotes.filter(cn => {
-            const isUnadjusted = cn.status === 'pending' || cn.status === 'partial';
-            if (!isUnadjusted) return false;
+          // Get credit notes with residual > 0 (status gate removed).
+          // Pulls from the NON-date-windowed `creditNotesForTotal` list so
+          // the headline isn't trimmed to the last 3 days like the main
+          // list on the Credit Notes tab. Matches the retailer-portal
+          // /retailer-credit-notes/summary endpoint (amount - adjusted_amount).
+          const retailerCreditNotes = creditNotesForTotal.filter(cn => {
+            const residual = (cn.amount || 0) - (cn.adjusted_amount || 0);
+            if (residual <= 0) return false;
             // If a specific retailer is selected, filter by that retailer
             if (selectedRetailer) {
               return cn.retailer_id === selectedRetailer;
             }
-            // If "All Retailers", include all pending credit notes
+            // If "All Retailers", include all retailers' outstanding credit notes
             return true;
           });
-          // Sum up the pending_amount (unadjusted portion) of each credit note
-          const totalPendingCredit = retailerCreditNotes.reduce((sum, cn) => sum + (cn.pending_amount || cn.amount || 0), 0);
+          // Sum live residual (amount - adjusted_amount), not stored pending_amount.
+          const totalPendingCredit = retailerCreditNotes.reduce(
+            (sum, cn) => sum + ((cn.amount || 0) - (cn.adjusted_amount || 0)),
+            0,
+          );
           
           return (
           <div className={`rounded-lg border p-4 mb-4 ${isFullUpfront ? 'bg-gradient-to-r from-purple-50 to-blue-50 border-purple-200' : 'bg-gradient-to-r from-red-50 to-orange-50 border-red-200'}`}>

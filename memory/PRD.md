@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Credit balance standardization: one live-derived formula everywhere (Feb 2026)**:
+  - `GET /retailer-credit-notes/pending/{retailer_id}` now returns CNs where `amount - adjusted_amount > 0` with no status filter and sums the same residual (previously filtered to status=pending/partial and summed stored `pending_amount`, which drifted whenever stored values went stale). The returned CNs overlay the live residual onto `pending_amount` so existing UI code keeps working.
+  - Admin `RetailerOrders.js` (`totalPendingCredit`): removed the `status === 'pending'/'partial'` gate, switched to `sum(amount - adjusted_amount)` across CNs with residual > 0.
+  - "Pending credit available" headline is now driven by a NEW non-date-windowed loader `loadCreditNotesForTotal` -> `creditNotesForTotal` state. The main CN list loader kicks the total loader in parallel so every mutation path refreshes both. Prevents the ~3-day date window from silently clamping the headline.
+  - `POST /retailer-credit-notes/fix-sync-issues` extended with a second pass that rewrites `retailer_credit_notes.pending_amount` and `.status` to match the live residual. Protects `voided`/`cancelled`/`refunded` which are explicit admin states. Pre-existing endpoint bug (string-vs-list legacy adjustments field) hardened at the same time.
+  - Reconciliation run across the preview DB: 2 zero-amount CNs flipped `pending -> adjusted`; no invoice-side fixes needed. Both `/summary/{id}` and `/pending/{id}` now agree dollar-for-dollar (verified on a retailer carrying Rs 3000.50 pending across 39 CNs).
+  - Regression: `/app/backend/tests/test_credit_note_pending_formula.py` -> 5 pytest cases: summary vs pending equality, residual-only filtering, no status gate, idempotency, voided-status preservation. All pass.
 - **Admin Closing Inventory: Today/Yesterday toggle + grouped by zone (Feb 2026)**:
   - Modal now has a Today / Yesterday toggle. Today keeps the existing live summary; Yesterday is lazy-loaded on first click, so no extra request if the admin never opens it.
   - Retailers are grouped by zone (Pune East / East 1 / East 2 / South / West / Unassigned) with each zone shown as its own block carrying a "X/Y recorded" chip (emerald when complete, amber partial, gray none). Within each zone, recorded retailers pin at the top with the item count, pending retailers follow in alphabetical order. Zone order is a fixed city-ring layout for muscle memory.

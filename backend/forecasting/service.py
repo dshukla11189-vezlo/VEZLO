@@ -848,11 +848,16 @@ async def _generate_auto_indent_v2(
     target_date: date,
     today: date,
     extra_buffer_pct: float = 0.0,
+    adjust_closing: bool = False,
 ) -> dict:
     """
     Build an indent for a retailer on target_date using the v2 statistical model.
     Delegates suggestion computation to _compute_order_suggestions(), then
     inserts the resulting items as a retailer_indents document.
+
+    `adjust_closing` controls whether the previous day's closing inventory is
+    subtracted from the forecasted quantities. Default False (admin opts in
+    via the "Adjust Closing" checkbox on the Auto Indent Creation modal).
     """
     retailer_id = retailer["id"]
     retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
@@ -1038,35 +1043,41 @@ async def _generate_auto_indent_v2(
             "filtered_products": filtered_products,
         }
 
-    # --- Subtract previous day's closing inventory ---
-    # If the retailer has recorded closing stock for (target_date - 1),
-    # that leftover should not be re-supplied today. The closing table
-    # stores one combined number per product, which we split evenly across
-    # the forecasted variants of that product. Smallest pack picks up the
-    # +1 bonus when the number is odd. See _split_closing_across_variants
-    # for the exact tie-break logic.
-    closing_offset_summary = await _apply_closing_inventory_offset(
-        db, retailer_id, target_date, items
-    )
-    if closing_offset_summary.get("applied") and closing_offset_summary.get("offset_products"):
-        log.info(
-            f"[AUTO_INDENT] {retailer_name}: closing-inventory offset -"
-            f"{closing_offset_summary['offset_qty']} units across "
-            f"{closing_offset_summary['offset_products']} products "
-            f"(from {closing_offset_summary['prev_date']})"
+    # --- Subtract previous day's closing inventory (opt-in) ---
+    # Only runs when `adjust_closing=True` (admin ticks "Adjust Closing" on
+    # the auto-indent modal). When off, the forecast is returned as-is - no
+    # closing lookup, no items dropped. The audit summary carries the
+    # opt-in flag so stored indents can be traced back to the choice.
+    if adjust_closing:
+        closing_offset_summary = await _apply_closing_inventory_offset(
+            db, retailer_id, target_date, items
         )
-    # Drop any item whose quantity dropped to 0 after the offset.
-    items = [it for it in items if int(it.get("quantity") or 0) > 0]
+        if closing_offset_summary.get("applied") and closing_offset_summary.get("offset_products"):
+            log.info(
+                f"[AUTO_INDENT] {retailer_name}: closing-inventory offset -"
+                f"{closing_offset_summary['offset_qty']} units across "
+                f"{closing_offset_summary['offset_products']} products "
+                f"(from {closing_offset_summary['prev_date']})"
+            )
+        # Drop any item whose quantity dropped to 0 after the offset.
+        items = [it for it in items if int(it.get("quantity") or 0) > 0]
 
-    if not items:
-        return {
-            "success": False,
-            "message": (
-                f"After subtracting {retailer_name}'s closing inventory from "
-                f"{closing_offset_summary.get('prev_date')}, nothing remains "
-                "to indent today - the retailer already has sufficient stock."
-            ),
-            "filtered_products": filtered_products,
+        if not items:
+            return {
+                "success": False,
+                "message": (
+                    f"After subtracting {retailer_name}'s closing inventory from "
+                    f"{closing_offset_summary.get('prev_date')}, nothing remains "
+                    "to indent today - the retailer already has sufficient stock."
+                ),
+                "filtered_products": filtered_products,
+            }
+    else:
+        closing_offset_summary = {
+            "applied": False,
+            "requested": False,
+            "offset_products": 0,
+            "offset_qty": 0,
         }
 
     # --- Compose remarks with model metadata ---
@@ -1145,6 +1156,7 @@ async def generate_auto_indent_for_retailer(
     target_date: date,
     today: Optional[date] = None,
     extra_buffer_pct: float = 0.0,
+    adjust_closing: bool = False,
 ) -> dict:
     """
     Generate an auto-indent for a single retailer for target_date.
@@ -1157,6 +1169,9 @@ async def generate_auto_indent_for_retailer(
         today: reference date for settlement calc (default: date.today())
         extra_buffer_pct: user-selected additional safety buffer on top of
             the default AUTO_INDENT_BUFFER_PCT (e.g. 10 => +10%).
+        adjust_closing: when True, subtract the retailer's recorded closing
+            inventory for (target_date - 1) from the forecasted qty. Opt-in
+            so cron/background runs don't silently trim indents. Default False.
 
     Returns:
         dict {success, message, ...}
@@ -1169,5 +1184,11 @@ async def generate_auto_indent_for_retailer(
         return await generate_auto_indent_v1(db, retailer, target_date)
 
     # Default: v2 statistical
-    return await _generate_auto_indent_v2(db, retailer, target_date, today,
-                                          extra_buffer_pct=extra_buffer_pct)
+    return await _generate_auto_indent_v2(
+        db,
+        retailer,
+        target_date,
+        today,
+        extra_buffer_pct=extra_buffer_pct,
+        adjust_closing=adjust_closing,
+    )

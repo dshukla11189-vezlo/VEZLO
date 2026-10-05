@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Auto Indent: "Adjust Closing" is now opt-in (Feb 2026)**:
+  - Previous build subtracted the previous day's closing inventory from the forecasted qty on every auto-indent run. Admin reported this was too aggressive as a default. Now the subtraction is gated behind a new "Adjust Closing" checkbox on the Auto Indent Creation modal, OFF by default.
+  - Backend: `generate_auto_indent_for_retailer` and `_generate_auto_indent_v2` now take an `adjust_closing: bool = False` kwarg. Both `/api/admin/generate-auto-indent` routes (admin.py + retailer_portal.py duplicate) accept and forward the flag. When False, the forecast is written verbatim with `closing_offset_summary={applied: False, requested: False}` for audit; when True, the full offset logic runs as before (split-across-variants + floor at 0 + drop-zero + remarks fragment).
+  - Frontend: `autoIndentAdjustClosing` state (default False) + checkbox in the modal only visible for the `sales` basis (the `plan` basis already subtracts closing). The purple summary bubble updates when ticked to call out "Closing inventory from the previous day will be subtracted from the forecasted qty."
+  - Verified live on Jai Bhawani Oct 5 generation: with checkbox OFF -> Onion 500gm=10, 1000gm=3 (raw forecast); with checkbox ON and 50-unit Onion closing seeded on Oct 4 -> both Onion lines floor to 0 and drop, remarks reads "closing offset -13 units across 1 products (from 2026-10-04)".
 - **Tickets: By Category grouped view with collapsible sections (Feb 2026)**:
   - Added a view-mode toggle on the Tickets list (`By Category` default / `Flat` old behavior). Choice is persisted in localStorage so each user keeps the view they prefer.
   - Grouped view clubs tickets by `category` (Quality / Invoicing / Field Visit / General / etc) into collapsible sections. Collapsed by default; clicking a category header toggles it. Expand all / Collapse all controls are available.

@@ -42,6 +42,7 @@ async def generate_single_auto_indent(
 
     retailer_id = request.get("retailer_id")
     target_date_str = request.get("target_date")
+    adjust_closing = bool(request.get("adjust_closing") or False)
     try:
         extra_buffer_pct = float(request.get("buffer_pct") or 0)
     except (TypeError, ValueError):
@@ -95,6 +96,7 @@ async def generate_single_auto_indent(
             retailer=retailer,
             target_date=target_date,
             extra_buffer_pct=extra_buffer_pct,
+            adjust_closing=adjust_closing,
         )
         return result
 

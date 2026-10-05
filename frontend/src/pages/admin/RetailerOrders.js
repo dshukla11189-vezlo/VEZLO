@@ -803,6 +803,10 @@ export default function RetailerOrders() {
   const [autoIndentLoading, setAutoIndentLoading] = useState(false);
   const [autoIndentBasis, setAutoIndentBasis] = useState('sales'); // 'sales' or 'plan'
   const [autoIndentBufferPct, setAutoIndentBufferPct] = useState(0); // Default 0 — user opts into any increase
+  // Opt-in: subtract previous day's closing inventory from forecasted qty.
+  // Off by default so a user has to tick the "Adjust Closing" checkbox to
+  // reduce supply by yesterday's leftover stock.
+  const [autoIndentAdjustClosing, setAutoIndentAdjustClosing] = useState(false);
 
   // Daily Requirement state
   const [dailyReqDate, setDailyReqDate] = useState(getISTDate());
@@ -5098,6 +5102,7 @@ export default function RetailerOrders() {
             target_date: autoIndentDate,
             basis: autoIndentBasis,
             buffer_pct: autoIndentBufferPct,
+            adjust_closing: autoIndentAdjustClosing,
           });
           if (response.data.success) {
             created += 1;
@@ -5157,7 +5162,8 @@ export default function RetailerOrders() {
             retailer_id: r.id,
             target_date: autoIndentDate,
             basis: autoIndentBasis,
-            buffer_pct: autoIndentBufferPct
+            buffer_pct: autoIndentBufferPct,
+            adjust_closing: autoIndentAdjustClosing,
           });
           if (response.data.success) created += 1;
           else skipped.push(rName); // already exists for that date / no history
@@ -22910,6 +22916,31 @@ export default function RetailerOrders() {
                     </p>
                   </div>
                 )}
+
+                {/* Opt-in: subtract previous day's closing inventory from the
+                    forecasted qty. Shown for the "sales" basis only - the
+                    "plan" basis already deducts closing inventory. */}
+                {autoIndentBasis === 'sales' && (
+                  <label
+                    className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer select-none"
+                    data-testid="auto-indent-adjust-closing-label"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoIndentAdjustClosing}
+                      onChange={(e) => setAutoIndentAdjustClosing(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500"
+                      data-testid="auto-indent-adjust-closing-checkbox"
+                    />
+                    <span>
+                      <span className="font-medium">Adjust Closing</span>
+                      <span className="block text-xs text-gray-500">
+                        Subtract the retailer's recorded closing inventory from the previous day
+                        (prevents over-supply when stock is leftover). Off by default.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 
                 <div className={`text-sm p-3 rounded-lg ${
                   autoIndentBasis === 'sales' 
@@ -22917,7 +22948,7 @@ export default function RetailerOrders() {
                     : 'bg-green-50 text-green-700'
                 }`}>
                   {autoIndentBasis === 'sales' ? (
-                    <>This will create an indent using the <strong>v2 statistical demand model</strong> (Zone-Prior / ETS / LightGBM based on retailer maturity), with outlier taming and zone-aware caps. Buffer added: <strong>{autoIndentBufferPct}%</strong>.</>
+                    <>This will create an indent using the <strong>v2 statistical demand model</strong> (Zone-Prior / ETS / LightGBM based on retailer maturity), with outlier taming and zone-aware caps. Buffer added: <strong>{autoIndentBufferPct}%</strong>.{autoIndentAdjustClosing && <> Closing inventory from the previous day will be <strong>subtracted</strong> from the forecasted qty.</>}</>
                   ) : (
                     <>This will create an indent based on the <strong>subscribed Retail Plan quantities minus yesterday's closing inventory</strong>. Closing inventory is required.</>
                   )}

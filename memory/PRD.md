@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Cashflow Payables/Receivables: Total/Paid/Unpaid lens tabs (Feb 2026)**:
+  - Previous build showed only the "pending" portion on each card ("To Pay" and "To Receive"), hiding what was actually paid/received for the period. Admin now sees the original full exposure by default and can switch lenses inline.
+  - Payables card: added Total | Paid | Unpaid tabs. Default = Total. The right-corner status chip and all 4 sub-rows (Procurement / Variable Expenses / Fixed Expenses / Labour Costs) update when the lens changes. Labour special-cases: counts as `total` under both Total and Paid, and as `total` under Unpaid too (preserves prior "To Pay" meaning that labour is a daily cash obligation).
+  - Receivables card: added Total | Received | Pending tabs. Default = Total. Right-corner chip and 2 sub-rows (Retail Invoices / QC Ninjacart) update per lens.
+  - Net Cashflow headline is still computed from pending vs pending so the Surplus/Deficit tile keeps its original meaning.
+  - Verified live on admin cashflow page: default view shows "Total" badge on both cards; clicking Paid/Unpaid/Received/Pending flips the badge, the sub-row amounts, and the headline accordingly.
 - **Auto Indent: "Adjust Closing" is now opt-in (Feb 2026)**:
   - Previous build subtracted the previous day's closing inventory from the forecasted qty on every auto-indent run. Admin reported this was too aggressive as a default. Now the subtraction is gated behind a new "Adjust Closing" checkbox on the Auto Indent Creation modal, OFF by default.
   - Backend: `generate_auto_indent_for_retailer` and `_generate_auto_indent_v2` now take an `adjust_closing: bool = False` kwarg. Both `/api/admin/generate-auto-indent` routes (admin.py + retailer_portal.py duplicate) accept and forward the flag. When False, the forecast is written verbatim with `closing_offset_summary={applied: False, requested: False}` for audit; when True, the full offset logic runs as before (split-across-variants + floor at 0 + drop-zero + remarks fragment).

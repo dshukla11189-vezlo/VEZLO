@@ -835,16 +835,59 @@ export default function Cashflow() {
   };
 
   // Calculate totals
-  const totalPayables = 
-    payablesSummary.procurement.pending + 
-    payablesSummary.variableExpenses.pending + 
+  // Each sub-row carries {total, paid|received, pending}. The card headline
+  // used to show the "pending" number only; now the admin can switch between
+  // Total / Paid / Unpaid (payables) or Total / Received / Pending
+  // (receivables) via the inline tabs below. Default is Total so the admin
+  // sees the full liability/exposure first.
+  // Labour is always considered "due" (paid daily, no outstanding),
+  // but it is also always "paid" at the point of recording - keep that
+  // dual role when computing totals.
+  const payablesTotalAll =
+    payablesSummary.procurement.total +
+    payablesSummary.variableExpenses.total +
+    payablesSummary.fixedExpenses.total +
+    payablesSummary.labourCosts.total;
+  const payablesPaidAll =
+    payablesSummary.procurement.paid +
+    payablesSummary.variableExpenses.paid +
+    payablesSummary.fixedExpenses.paid +
+    payablesSummary.labourCosts.paid;
+  const payablesPendingAll =
+    payablesSummary.procurement.pending +
+    payablesSummary.variableExpenses.pending +
     payablesSummary.fixedExpenses.pending +
-    payablesSummary.labourCosts.total;  // Labour is always "due" (paid daily)
-    
-  const totalReceivables = 
-    receivablesSummary.retailInvoices.pending + 
+    payablesSummary.labourCosts.total; // Labour is always due
+
+  const receivablesTotalAll =
+    receivablesSummary.retailInvoices.total +
+    receivablesSummary.qcGrn.total;
+  const receivablesReceivedAll =
+    receivablesSummary.retailInvoices.received +
+    receivablesSummary.qcGrn.received;
+  const receivablesPendingAll =
+    receivablesSummary.retailInvoices.pending +
     receivablesSummary.qcGrn.pending;
-    
+
+  // Lens drives the headline + sub-row amounts for both cards. Default
+  // 'total' (admin asked to see the full exposure first on page load).
+  const [payablesLens, setPayablesLens] = useState('total'); // 'total' | 'paid' | 'pending'
+  const [receivablesLens, setReceivablesLens] = useState('total'); // 'total' | 'received' | 'pending'
+
+  const payablesHeadline =
+    payablesLens === 'paid' ? payablesPaidAll
+    : payablesLens === 'pending' ? payablesPendingAll
+    : payablesTotalAll;
+  const receivablesHeadline =
+    receivablesLens === 'received' ? receivablesReceivedAll
+    : receivablesLens === 'pending' ? receivablesPendingAll
+    : receivablesTotalAll;
+
+  // Net cashflow is only meaningful on pending-vs-pending so keep that
+  // formula intact regardless of the lenses above.
+  const totalPayables = payablesPendingAll;
+  const totalReceivables = receivablesPendingAll;
+
   const netCashflow = totalReceivables - totalPayables;
 
   const getStatusBadge = (status) => {
@@ -920,28 +963,55 @@ export default function Cashflow() {
                 </div>
                 <span className="font-medium text-red-900">Payables</span>
               </div>
-              <span className="text-xs text-red-600 bg-red-200 px-2 py-1 rounded-full">To Pay</span>
+              <span className="text-xs text-red-600 bg-red-200 px-2 py-1 rounded-full">
+                {payablesLens === 'paid' ? 'Paid' : payablesLens === 'pending' ? 'To Pay' : 'Total'}
+              </span>
             </div>
-            <div className="text-3xl font-bold text-red-700 mb-2">
-              {formatCurrency(totalPayables)}
+            <div className="text-3xl font-bold text-red-700 mb-2" data-testid="cashflow-payables-headline">
+              {formatCurrency(payablesHeadline)}
+            </div>
+            {/* Lens tabs: Total / Paid / Unpaid */}
+            <div className="inline-flex rounded-md border border-red-300 overflow-hidden text-[11px] mb-3" data-testid="cashflow-payables-tabs">
+              {[
+                { k: 'total', l: 'Total' },
+                { k: 'paid', l: 'Paid' },
+                { k: 'pending', l: 'Unpaid' },
+              ].map((t, i) => (
+                <button
+                  key={t.k}
+                  type="button"
+                  onClick={() => setPayablesLens(t.k)}
+                  className={`px-2.5 py-1 font-medium ${i > 0 ? 'border-l border-red-300' : ''} ${
+                    payablesLens === t.k
+                      ? 'bg-red-500 text-white'
+                      : 'bg-white text-red-700 hover:bg-red-50'
+                  }`}
+                  data-testid={`cashflow-payables-lens-${t.k}`}
+                >
+                  {t.l}
+                </button>
+              ))}
             </div>
             <div className="space-y-1 text-sm">
-              <div className="flex justify-between text-red-600">
-                <span>Procurement</span>
-                <span>{formatCurrency(payablesSummary.procurement.pending)}</span>
-              </div>
-              <div className="flex justify-between text-red-600">
-                <span>Variable Expenses</span>
-                <span>{formatCurrency(payablesSummary.variableExpenses.pending)}</span>
-              </div>
-              <div className="flex justify-between text-red-600">
-                <span>Fixed Expenses</span>
-                <span>{formatCurrency(payablesSummary.fixedExpenses.pending)}</span>
-              </div>
-              <div className="flex justify-between text-red-600">
-                <span>Labour Costs</span>
-                <span>{formatCurrency(payablesSummary.labourCosts.total)}</span>
-              </div>
+              {[
+                { label: 'Procurement', row: payablesSummary.procurement, keyLabel: 'paid' },
+                { label: 'Variable Expenses', row: payablesSummary.variableExpenses, keyLabel: 'paid' },
+                { label: 'Fixed Expenses', row: payablesSummary.fixedExpenses, keyLabel: 'paid' },
+                // Labour: paid=total (daily), pending=0 by assumption above.
+                { label: 'Labour Costs', row: payablesSummary.labourCosts, keyLabel: 'paid' },
+              ].map(({ label, row }) => {
+                const val =
+                  payablesLens === 'paid' ? row.paid
+                  : payablesLens === 'pending'
+                    ? (label === 'Labour Costs' ? row.total : row.pending)
+                    : row.total;
+                return (
+                  <div key={label} className="flex justify-between text-red-600">
+                    <span>{label}</span>
+                    <span>{formatCurrency(val)}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -954,10 +1024,34 @@ export default function Cashflow() {
                 </div>
                 <span className="font-medium text-green-900">Receivables</span>
               </div>
-              <span className="text-xs text-green-600 bg-green-200 px-2 py-1 rounded-full">To Receive</span>
+              <span className="text-xs text-green-600 bg-green-200 px-2 py-1 rounded-full">
+                {receivablesLens === 'received' ? 'Received' : receivablesLens === 'pending' ? 'To Receive' : 'Total'}
+              </span>
             </div>
-            <div className="text-3xl font-bold text-green-700 mb-2">
-              {formatCurrency(totalReceivables)}
+            <div className="text-3xl font-bold text-green-700 mb-2" data-testid="cashflow-receivables-headline">
+              {formatCurrency(receivablesHeadline)}
+            </div>
+            {/* Lens tabs: Total / Received / Pending */}
+            <div className="inline-flex rounded-md border border-green-300 overflow-hidden text-[11px] mb-3" data-testid="cashflow-receivables-tabs">
+              {[
+                { k: 'total', l: 'Total' },
+                { k: 'received', l: 'Received' },
+                { k: 'pending', l: 'Pending' },
+              ].map((t, i) => (
+                <button
+                  key={t.k}
+                  type="button"
+                  onClick={() => setReceivablesLens(t.k)}
+                  className={`px-2.5 py-1 font-medium ${i > 0 ? 'border-l border-green-300' : ''} ${
+                    receivablesLens === t.k
+                      ? 'bg-green-500 text-white'
+                      : 'bg-white text-green-700 hover:bg-green-50'
+                  }`}
+                  data-testid={`cashflow-receivables-lens-${t.k}`}
+                >
+                  {t.l}
+                </button>
+              ))}
             </div>
             <div className="space-y-1 text-sm">
               <div className="flex justify-between text-green-600">
@@ -970,11 +1064,27 @@ export default function Cashflow() {
                 >
                   Retail Invoices
                 </button>
-                <span>{formatCurrency(receivablesSummary.retailInvoices.pending)}</span>
+                <span>
+                  {formatCurrency(
+                    receivablesLens === 'received'
+                      ? receivablesSummary.retailInvoices.received
+                      : receivablesLens === 'pending'
+                        ? receivablesSummary.retailInvoices.pending
+                        : receivablesSummary.retailInvoices.total
+                  )}
+                </span>
               </div>
               <div className="flex justify-between text-green-600">
                 <span>QC (Ninjacart)</span>
-                <span>{formatCurrency(receivablesSummary.qcGrn.pending)}</span>
+                <span>
+                  {formatCurrency(
+                    receivablesLens === 'received'
+                      ? receivablesSummary.qcGrn.received
+                      : receivablesLens === 'pending'
+                        ? receivablesSummary.qcGrn.pending
+                        : receivablesSummary.qcGrn.total
+                  )}
+                </span>
               </div>
             </div>
           </div>

@@ -4102,6 +4102,17 @@ export default function RetailerOrders() {
     return `₹${(amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
+  // formatCurrencyWhole: used ONLY for the FINAL invoice numbers (Receivable
+  // after CN, Paid, Pending, and the PDF's FINAL PAYABLE line). Everything
+  // upstream (per-item amounts, gross, commission, CN deductions) is kept at
+  // 2 decimals so the arithmetic trail stays visible. Rounding is "half up"
+  // via Math.round, which matches the business rule: 1452.4 -> 1452,
+  // 1452.5 -> 1453, 1452.7 -> 1453.
+  const formatCurrencyWhole = (amount) => {
+    const n = Math.round(Number(amount) || 0);
+    return `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  };
+
   // Calculate rejection amount from invoice items (when rejection_amount field is null/missing)
   const getInvoiceRejectionAmount = (invoice) => {
     if (invoice.rejection_amount !== null && invoice.rejection_amount !== undefined) {
@@ -9204,11 +9215,11 @@ export default function RetailerOrders() {
             <div style="text-align: right;">
               <div style="margin-bottom: 5px;">Total MRP Value: <strong>₹${totalMrpValue.toFixed(2)}</strong></div>
               <div style="margin-bottom: 5px; color: #15803d;">Commission (${invoice.commission_percentage}%): <strong>-₹${commissionAmount.toFixed(2)}</strong></div>
-              <div style="font-size: 14px; font-weight: bold; border-top: 2px solid #14532D; padding-top: 5px;">Invoice Amount: ₹${netPayable.toFixed(2)}</div>
+              <div style="font-size: 14px; font-weight: bold; border-top: 2px solid #14532D; padding-top: 5px;">Invoice Amount: ₹${Math.round(netPayable || 0).toLocaleString('en-IN')}</div>
               ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
                 <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #999;">
                   <div style="margin-bottom: 5px; color: #c62828; font-weight: bold;">(-) Credit Notes Adjusted: <strong>-₹${invoice.total_credit_adjusted.toFixed(2)}</strong></div>
-                  <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${(invoice.final_payable ?? netPayable).toFixed(2)}</div>
+                  <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${Math.round((invoice.final_payable ?? netPayable) || 0).toLocaleString('en-IN')}</div>
                 </div>
               ` : ''}
             </div>
@@ -9354,7 +9365,7 @@ export default function RetailerOrders() {
         ` : ''}
         
         <div class="amount-words-section">
-          <strong>Total Amount in words:</strong> ${numberToWords(invoice.final_payable ?? invoice.net_payable)}
+          <strong>Total Amount in words:</strong> ${numberToWords(Math.round((invoice.final_payable ?? invoice.net_payable) || 0))}
         </div>
         
         <div class="footer-section">
@@ -14919,21 +14930,21 @@ export default function RetailerOrders() {
                                 <div className="text-xs">
                                   <div className="text-gray-500 line-through">{formatCurrency(netPayable)}</div>
                                   <div className="text-red-500">- {formatCurrency(creditAdjusted)} CN</div>
-                                  <div className="font-semibold text-green-700">{formatCurrency(actualReceivable)}</div>
+                                  <div className="font-semibold text-green-700">{formatCurrencyWhole(actualReceivable)}</div>
                                 </div>
                               ) : (
-                                <span className="font-semibold">{formatCurrency(netPayable)}</span>
+                                <span className="font-semibold">{formatCurrencyWhole(netPayable)}</span>
                               )}
                             </td>
-                            <td className="p-3 text-right text-green-600 font-medium">{formatCurrency(paidAmount)}</td>
+                            <td className="p-3 text-right text-green-600 font-medium">{formatCurrencyWhole(paidAmount)}</td>
                             <td className="p-3 text-right text-amber-600 font-medium">
                               {/* For cleaned-up invoices, show "-" instead of pending amount */}
                               {invoice.savtamali_cleanup ? (
                                 <span className="text-gray-400">-</span>
                               ) : isExcessPaid ? (
-                                <span className="text-purple-600">{formatCurrency(excessAmount)} excess</span>
+                                <span className="text-purple-600">{formatCurrencyWhole(excessAmount)} excess</span>
                               ) : pendingAmount > 0 ? (
-                                formatCurrency(pendingAmount)
+                                formatCurrencyWhole(pendingAmount)
                               ) : '-'}
                             </td>
                             <td className="p-3 text-center">

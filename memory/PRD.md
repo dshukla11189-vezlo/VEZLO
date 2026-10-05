@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Invoices: whole-rupee display at the final step (Feb 2026)**:
+  - Admin asked for Receivable / Paid / Pending on the invoice list and the FINAL PAYABLE line on the printed invoice to show whole rupees (0.5 rounds up). Rule: round at the LAST step only; keep per-item amounts, gross, commission, and CN deductions at 2dp so the arithmetic trail stays visible.
+  - Added `formatCurrencyWhole()` helper in `RetailerOrders.js` (uses `Math.round` which is half-up for positives → 1452.4 to 1452, 1452.5 to 1453, 1452.7 to 1453).
+  - Applied at 5 display sites: the invoice table's Receivable, Paid, Pending, and Excess columns, and the printed invoice PDF's "Invoice Amount" + "FINAL PAYABLE" headlines + "Total Amount in words". The strikethrough gross and `- CN` deductions stay 2dp.
+  - Verified live via Playwright on preview Sep 25 to 28 (24 rows scanned, 0 with decimals in final columns). E.g. Welcome Supermart invoice reads 3,206 / 0 / 3,206 instead of 3,206.40.
+  - Backend DB values untouched; this is a display-only rule.
 - **COGS "Thin Margin" flag: inverted predicate (Feb 2026 patch)**:
   - Admin reported the row highlight was firing on the wrong rows after prod deploy. Original logic flagged `dispatch_qty < min_wholesale_qty AND sp_cp_multiplier < 2.5` (small dispatch at thin margin). Correct business signal is the opposite: a WHOLESALE-sized dispatch at a thin margin, because that is where the absolute cash exposure is large.
   - Fix: single boolean flip in `Dashboard.js` COGS row renderer: `belowFloor = (dispQ || 0) < minWQ` → `wholesaleSized = (dispQ || 0) >= minWQ`. Flag text + tooltip updated to match the new meaning.

@@ -4551,6 +4551,13 @@ export default function AdminDashboard() {
                               }}>
                             DISPATCHED QTY {cogsSortField === 'dispatch_qty' && (cogsSortAsc ? '▲' : '▼')}
                           </th>
+                          <th className="p-2 text-right font-medium text-gray-500 cursor-pointer hover:bg-gray-100"
+                              onClick={() => {
+                                if (cogsSortField === 'min_wholesale_qty') setCogsSortAsc(!cogsSortAsc);
+                                else { setCogsSortField('min_wholesale_qty'); setCogsSortAsc(false); }
+                              }}>
+                            MIN WHOLESALE QTY {cogsSortField === 'min_wholesale_qty' && (cogsSortAsc ? '▲' : '▼')}
+                          </th>
                           <th className="p-2 text-center font-medium text-gray-500 cursor-pointer hover:bg-gray-100"
                               onClick={() => {
                                 if (cogsSortField === 'unit') setCogsSortAsc(!cogsSortAsc);
@@ -4576,14 +4583,43 @@ export default function AdminDashboard() {
                       </thead>
                       <tbody>
                         {filteredCogsProducts.length === 0 ? (
-                          <tr><td colSpan={8} className="p-8 text-center text-gray-400">
+                          <tr><td colSpan={9} className="p-8 text-center text-gray-400">
                             {cogsSearch ? 'No products match your search' : 'No items sold on this date'}
                           </td></tr>
                         ) : (
-                          filteredCogsProducts.map((product, idx) => (
-                            <tr key={idx} className="border-b hover:bg-gray-50">
+                          filteredCogsProducts.map((product, idx) => {
+                            // Row flag: dispatch is below the wholesale floor AND
+                            // margin is thin (SP/CP < 2.5x). The whole row gets
+                            // a red tint + left border so an admin can spot the
+                            // "we sold a tiny qty at thin margin" cases at a glance.
+                            const minWQ = product.min_wholesale_qty ?? 15;
+                            const dispQ = product.dispatch_qty ?? 0;
+                            const mult = product.sp_cp_multiplier;
+                            const belowFloor = (dispQ || 0) < minWQ;
+                            const thinMargin = mult != null && mult < 2.5;
+                            const flagged = belowFloor && thinMargin;
+                            return (
+                            <tr
+                              key={idx}
+                              className={`border-b ${
+                                flagged
+                                  ? 'bg-red-50 border-l-4 border-l-red-500 hover:bg-red-100'
+                                  : 'hover:bg-gray-50'
+                              }`}
+                              data-testid={flagged ? `cogs-row-flagged-${idx}` : `cogs-row-${idx}`}
+                            >
                               <td className="p-2 text-center text-gray-400">{idx + 1}</td>
-                              <td className="p-2 font-medium">{product.product_name}</td>
+                              <td className="p-2 font-medium">
+                                {product.product_name}
+                                {flagged && (
+                                  <span
+                                    className="ml-2 inline-block px-1.5 py-0.5 text-[10px] font-semibold bg-red-500 text-white rounded"
+                                    title="Dispatched below the wholesale floor at a thin margin (<2.5x SP/CP)"
+                                  >
+                                    THIN MARGIN
+                                  </span>
+                                )}
+                              </td>
                               <td className="p-2 text-right">
                                 {product.pp_per_kg != null
                                   ? <span className="font-medium">₹{product.pp_per_kg.toLocaleString()}</span>
@@ -4596,8 +4632,13 @@ export default function AdminDashboard() {
                               </td>
                               <td className="p-2 text-right">
                                 {product.dispatch_qty != null
-                                  ? <span className="font-medium">{product.dispatch_qty.toLocaleString()}</span>
+                                  ? <span className={`font-medium ${flagged ? 'text-red-700' : ''}`}>{product.dispatch_qty.toLocaleString()}</span>
                                   : <span className="text-gray-300">—</span>}
+                              </td>
+                              <td className="p-2 text-right">
+                                <span className={`font-medium ${flagged ? 'text-red-700' : 'text-gray-600'}`}>
+                                  {minWQ}
+                                </span>
                               </td>
                               <td className="p-2 text-center text-gray-500">{product.unit || 'Kg'}</td>
                               <td className="p-2 text-right">
@@ -4609,7 +4650,8 @@ export default function AdminDashboard() {
                                 {product.last_updated || '—'}
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         )}
                       </tbody>
                     </table>

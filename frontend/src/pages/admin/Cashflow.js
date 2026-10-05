@@ -883,12 +883,18 @@ export default function Cashflow() {
     : receivablesLens === 'pending' ? receivablesPendingAll
     : receivablesTotalAll;
 
-  // Net cashflow is only meaningful on pending-vs-pending so keep that
-  // formula intact regardless of the lenses above.
-  const totalPayables = payablesPendingAll;
-  const totalReceivables = receivablesPendingAll;
+  // Net cashflow mirrors whatever lens the admin picks on each card. By
+  // default both lenses are 'total', so the card shows
+  // Total Receivables - Total Payables. Switching either lens (Paid /
+  // Unpaid on Payables, or Received / Pending on Receivables) instantly
+  // updates the Net Cashflow headline to use the lens-selected values
+  // visible on the cards. This keeps all three cards in sync.
+  const payablesLensLabel =
+    payablesLens === 'paid' ? 'Paid' : payablesLens === 'pending' ? 'Unpaid' : 'Total';
+  const receivablesLensLabel =
+    receivablesLens === 'received' ? 'Received' : receivablesLens === 'pending' ? 'Pending' : 'Total';
 
-  const netCashflow = totalReceivables - totalPayables;
+  const netCashflow = receivablesHeadline - payablesHeadline;
 
   const getStatusBadge = (status) => {
     switch(status) {
@@ -1102,11 +1108,11 @@ export default function Cashflow() {
                 {netCashflow >= 0 ? 'Surplus' : 'Deficit'}
               </span>
             </div>
-            <div className={`text-3xl font-bold mb-2 ${netCashflow >= 0 ? 'text-blue-700' : 'text-amber-700'}`}>
+            <div className={`text-3xl font-bold mb-2 ${netCashflow >= 0 ? 'text-blue-700' : 'text-amber-700'}`} data-testid="cashflow-net-headline">
               {netCashflow >= 0 ? '' : '-'}{formatCurrency(Math.abs(netCashflow))}
             </div>
-            <div className={`text-sm ${netCashflow >= 0 ? 'text-blue-600' : 'text-amber-600'}`}>
-              Receivables - Payables
+            <div className={`text-sm ${netCashflow >= 0 ? 'text-blue-600' : 'text-amber-600'}`} data-testid="cashflow-net-formula">
+              {receivablesLensLabel} Receivables − {payablesLensLabel} Payables
             </div>
           </div>
         </div>

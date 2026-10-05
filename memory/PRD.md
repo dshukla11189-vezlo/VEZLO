@@ -12,11 +12,15 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Cashflow Net card: reactive to lens selections (Feb 2026)**:
+  - Net Cashflow headline now mirrors whichever lens the admin picks on each of the two sibling cards. On page load both lenses are `total`, so the headline shows `Total Receivables − Total Payables` (the full-exposure view admin asked for).
+  - Switching the Payables lens to Paid/Unpaid or the Receivables lens to Received/Pending instantly updates the Net Cashflow value AND its sub-label (e.g. "Received Receivables − Paid Payables"), keeping all three cards in sync without a dedicated toggle on the Net card.
+  - Code: replaced the hard-coded `pending - pending` formula in `Cashflow.js` with `receivablesHeadline - payablesHeadline` so the number tracks the lens headlines directly. Added `data-testid="cashflow-net-headline"` and `cashflow-net-formula` for test coverage.
+  - Verified live via screenshot script: at Default/Paid-Total/Paid-Received/Unpaid-Pending the formula label flips exactly as expected (Total→Paid→Received→Pending wording).
 - **Cashflow Payables/Receivables: Total/Paid/Unpaid lens tabs (Feb 2026)**:
   - Previous build showed only the "pending" portion on each card ("To Pay" and "To Receive"), hiding what was actually paid/received for the period. Admin now sees the original full exposure by default and can switch lenses inline.
   - Payables card: added Total | Paid | Unpaid tabs. Default = Total. The right-corner status chip and all 4 sub-rows (Procurement / Variable Expenses / Fixed Expenses / Labour Costs) update when the lens changes. Labour special-cases: counts as `total` under both Total and Paid, and as `total` under Unpaid too (preserves prior "To Pay" meaning that labour is a daily cash obligation).
   - Receivables card: added Total | Received | Pending tabs. Default = Total. Right-corner chip and 2 sub-rows (Retail Invoices / QC Ninjacart) update per lens.
-  - Net Cashflow headline is still computed from pending vs pending so the Surplus/Deficit tile keeps its original meaning.
   - Verified live on admin cashflow page: default view shows "Total" badge on both cards; clicking Paid/Unpaid/Received/Pending flips the badge, the sub-row amounts, and the headline accordingly.
 - **Auto Indent: "Adjust Closing" is now opt-in (Feb 2026)**:
   - Previous build subtracted the previous day's closing inventory from the forecasted qty on every auto-indent run. Admin reported this was too aggressive as a default. Now the subtraction is gated behind a new "Adjust Closing" checkbox on the Auto Indent Creation modal, OFF by default.

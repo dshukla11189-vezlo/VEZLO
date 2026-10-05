@@ -56,9 +56,20 @@ async def get_cogs_snapshot(
     # Get all products
     products = await db.products.find(
         {},
-        {"_id": 0, "id": 1, "name": 1, "unit": 1, "is_combo": 1, "components": 1}
+        {"_id": 0, "id": 1, "name": 1, "unit": 1, "is_combo": 1, "components": 1, "min_wholesale_qty": 1}
     ).to_list(500)
-    product_map = {p["name"]: {"id": p.get("id"), "unit": p.get("unit", "Kg")} for p in products}
+    product_map = {
+        p["name"]: {
+            "id": p.get("id"),
+            "unit": p.get("unit", "Kg"),
+            # min_wholesale_qty: minimum qty (kg) below which this product
+            # is considered a non-viable retail sale when SP/CP margin is
+            # thin. 15 kg is the business default; stored per-product in
+            # the products collection.
+            "min_wholesale_qty": p.get("min_wholesale_qty", 15),
+        }
+        for p in products
+    }
     # Look-up for combo products so we can synthesize PP/kg from components
     # (combo products have no direct procurement so daily_cogs is 0 for them).
     combo_products = {
@@ -396,6 +407,7 @@ async def get_cogs_snapshot(
                 "product_name": pname,
                 "product_id": pinfo.get("id"),
                 "unit": pinfo.get("unit", "Kg"),
+                "min_wholesale_qty": pinfo.get("min_wholesale_qty", 15),
                 "pp_per_kg": round(pp_value, 2) if pp_value > 0 else None,
                 "pp_date": pp_data.get("date"),
                 "pp_change": pp_change,

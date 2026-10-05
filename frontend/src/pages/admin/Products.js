@@ -471,7 +471,8 @@ export default function Products() {
     image_url: '',  // Product image URL
     is_combo: false,  // Is this a combo product with components?
     components: [],  // BOM: [{product_id, product_name, weight_gm}]
-    aliases: []  // Alternative names for GRN matching
+    aliases: [],  // Alternative names for GRN matching
+    min_wholesale_qty: 15,  // Default wholesale floor in kg; flags thin-margin dispatches on COGS tab
   });
   
   // Combo component editor state
@@ -1338,7 +1339,7 @@ export default function Products() {
       }
       setOpen(false);
       setEditProduct(null);
-      setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [] });
+      setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15 });
       setImageFile(null);
       setImagePreview(null);
       setNewComponentProductId('');
@@ -1447,7 +1448,8 @@ export default function Products() {
       image_url: imageUrl,
       is_combo: product.is_combo || false,
       components: product.components || [],
-      aliases: product.aliases || []
+      aliases: product.aliases || [],
+      min_wholesale_qty: product.min_wholesale_qty ?? 15,
     });
     setImageFile(null);
     setImagePreview(imageUrl || null);
@@ -1694,7 +1696,7 @@ export default function Products() {
           setOpen(val);
           if (!val) {
             setEditProduct(null);
-            setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '' });
+            setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15 });
             setImageFile(null);
             setImagePreview(null);
           }
@@ -1862,6 +1864,28 @@ export default function Products() {
                   <option value="high">High (7 Days)</option>
                 </select>
                 <p className="text-xs text-gray-500 mt-1">How long the product stays fresh - critical for retail invoicing</p>
+              </div>
+              {/* Min Wholesale Qty - Mandatory, default 15 kg */}
+              <div>
+                <Label htmlFor="min_wholesale_qty">Min Wholesale Qty (kg) *</Label>
+                <Input
+                  id="min_wholesale_qty"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  required
+                  value={formData.min_wholesale_qty ?? 15}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      min_wholesale_qty: e.target.value === '' ? '' : Number(e.target.value),
+                    })
+                  }
+                  data-testid="product-min-wholesale-qty-input"
+                />
+                <p className="text-xs text-gray-500 mt-1">
+                  Daily dispatch floor used by the COGS tab to flag thin-margin sales. Default 15 kg.
+                </p>
               </div>
               {/* Cost Alias Field - For P&L calculation */}
               <div>
@@ -2149,6 +2173,7 @@ export default function Products() {
               <th>STORAGE</th>
               <th>CATEGORY</th>
               <th>LIFECYCLE</th>
+              <th>MIN WHOLESALE QTY</th>
               <th className="text-center">ACTIONS</th>
             </tr>
           </thead>
@@ -2215,6 +2240,11 @@ export default function Products() {
                        product.lifecycle_duration === 'high' ? '7 Days' : '-'}
                     </span>
                   ) : '-'}
+                </td>
+                <td data-testid={`product-min-wholesale-qty-${product.id}`}>
+                  <span className="px-2 py-0.5 rounded text-xs font-medium bg-indigo-100 text-indigo-700">
+                    {(product.min_wholesale_qty ?? 15)} kg
+                  </span>
                 </td>
                 <td>
                   <div className="flex items-center justify-center gap-2">

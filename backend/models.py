@@ -157,6 +157,10 @@ class Product(BaseModel):
     is_combo: bool = False  # True if this is a combo product with components
     components: Optional[List[ComboComponent]] = None  # Bill of materials for combo products
     aliases: Optional[List[str]] = None  # Alternative names/SKUs for GRN matching (e.g., Ninjacart SKU names)
+    # Minimum qty (in kg) considered the wholesale floor. If a day's
+    # dispatched qty is BELOW this AND the SP/CP multiplier is tight,
+    # the row is flagged on the COGS tab. Business default: 15 kg.
+    min_wholesale_qty: float = 15.0
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class ProductCreate(BaseModel):
@@ -177,6 +181,7 @@ class ProductCreate(BaseModel):
     is_combo: bool = False
     components: Optional[List[ComboComponent]] = None
     aliases: Optional[List[str]] = None
+    min_wholesale_qty: float = 15.0
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -196,6 +201,7 @@ class ProductUpdate(BaseModel):
     is_combo: Optional[bool] = None
     components: Optional[List[ComboComponent]] = None
     aliases: Optional[List[str]] = None
+    min_wholesale_qty: Optional[float] = None
 
 # Farmer Models
 class Farmer(BaseModel):

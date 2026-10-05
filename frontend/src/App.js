@@ -1,7 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from './components/ui/sonner';
-import { isAuthenticated, getUser } from './utils/auth';
+import { isAuthenticated, getUser, canEditProducts } from './utils/auth';
 import Login from './pages/Login';
 import AdminDashboard from './pages/admin/Dashboard';
 import Products from './pages/admin/Products';
@@ -27,13 +27,20 @@ import TicketDetail from './pages/tickets/TicketDetail';
 import TeamDashboard from './pages/tickets/TeamDashboard';
 import './App.css';
 
-function ProtectedRoute({ children, allowedRoles }) {
+function ProtectedRoute({ children, allowedRoles, check }) {
   if (!isAuthenticated()) {
     return <Navigate to="/login" replace />;
   }
 
   const user = getUser();
   if (allowedRoles && !allowedRoles.includes(user?.role)) {
+    return <Navigate to="/" replace />;
+  }
+  // Optional per-route predicate for finer-grained allowlists (e.g. the
+  // Products tab is role=admin + a named staff allowlist). The predicate
+  // runs AFTER allowedRoles has already passed, so pages can keep using
+  // the plain allowedRoles prop when no extra check is needed.
+  if (typeof check === 'function' && !check(user)) {
     return <Navigate to="/" replace />;
   }
 
@@ -80,7 +87,7 @@ function App() {
           <Route
             path="/admin/products"
             element={
-              <ProtectedRoute allowedRoles={['admin', 'staff']}>
+              <ProtectedRoute allowedRoles={['admin', 'staff']} check={canEditProducts}>
                 <Products />
               </ProtectedRoute>
             }

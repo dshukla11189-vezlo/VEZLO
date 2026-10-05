@@ -1,7 +1,7 @@
 import React, { useEffect, useCallback, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { logout, getUser } from '../utils/auth';
+import { logout, getUser, canEditProducts } from '../utils/auth';
 import api from '../utils/api';
 import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes, Ticket } from 'lucide-react';
 
@@ -72,7 +72,9 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
   ];
 
   // Staff access: Procurement, Stock Status, Quick Commerce, Retailer Orders, Wastage Dashboard, Variable Expenses, Attendance
-  // NOTE: Products tab removed from staff - admin only
+  // NOTE: Products tab is admin-only EXCEPT for the explicit allowlist in
+  // canEditProducts (currently Shradha Salunke). The link below is appended
+  // conditionally after the base staffLinks array.
   const staffLinks = [
     { path: '/admin/stock-status', icon: ClipboardList, labelKey: 'app.stockStatus' },
     { path: '/admin/procurement', icon: TruckIcon, labelKey: 'app.procurement' },
@@ -83,6 +85,11 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     { path: '/tickets', icon: Ticket, label: 'Tickets' },
     { path: '/staff/attendance', icon: UserCheck, labelKey: 'app.attendance' },
   ];
+  if (user?.role === 'staff' && canEditProducts(user)) {
+    // Insert Products at the top so the allowlisted staff see it in the same
+    // position as admins do.
+    staffLinks.unshift({ path: '/admin/products', icon: Leaf, labelKey: 'app.products' });
+  }
 
   // Retailer has their own portal (to be built)
   const retailerLinks = [

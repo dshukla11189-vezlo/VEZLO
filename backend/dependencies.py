@@ -265,6 +265,24 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         raise HTTPException(status_code=401, detail="Invalid token")
 
 
+# Staff emails explicitly granted write access to the Products tab (and
+# QC Packaging CRUD, which is driven from the same page). Business rule
+# is "only this named person", not a role, so we keep it as a hardcoded
+# allowlist. Mirror this in frontend/src/utils/auth.js.
+PRODUCTS_STAFF_ALLOWLIST = {"samrathsalunke2@gmail.com"}
+
+
+def can_edit_products(user: dict) -> bool:
+    """True for admin, or for staff on the Products allowlist."""
+    if not user:
+        return False
+    if user.get("role") == "admin":
+        return True
+    if user.get("role") == "staff":
+        return (user.get("email") or "").lower() in PRODUCTS_STAFF_ALLOWLIST
+    return False
+
+
 def generate_referral_code() -> str:
     """Generate a unique 5-digit referral code"""
     return ''.join(random.choices(string.digits, k=5))

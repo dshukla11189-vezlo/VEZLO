@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Products tab: named-staff allowlist (Feb 2026)**:
+  - Business rule: Products tab is admin-only, with ONE named exception (Shradha Salunke, email `samrathsalunke2@gmail.com`). No other staff can see or edit Products / Units / Categories / Product Types / QC Packaging.
+  - Centralized the check: added `PRODUCTS_STAFF_ALLOWLIST` + `can_edit_products(user)` helpers in both `backend/dependencies.py` and `frontend/src/utils/auth.js` so the list lives in exactly two mirrored places.
+  - Frontend sidebar (`Sidebar.js`): the Products link is appended to `staffLinks` only when `canEditProducts(user)` is true, so Shradha sees it in the same top-of-sidebar position as admins.
+  - Frontend router (`App.js`): `ProtectedRoute` now accepts an optional `check(user)` predicate run after `allowedRoles`. The `/admin/products` route uses `check={canEditProducts}` so other staff deep-linking to `/admin/products` are redirected to their default page.
+  - Backend: `products_packaging.py` is the live router (not `products.py`, which is dead code but was updated for consistency). All 10 UI-driven write endpoints (`POST/PUT /products`, `DELETE /products/{id}`, `/products/delete-image`, `POST/PUT /units`, `POST/PUT /product-categories`, `POST/PUT /product-types`, `POST/PUT/DELETE /qc-packaging`, `POST /products/upload-image`) now call `can_edit_products` instead of `role in [admin, staff]`. Destructive maintenance endpoints (bulk-update-storage, migrate-to-cloud, sync-weights, delete-with-replacement, etc.) stay admin-only.
+  - Verified via curl: admin + Shradha get 200 on edit/delete; Vanita gets 403 on every write but still 200 on `GET /products` (catalogue read is open). Verified via Playwright: Shradha sees Products link + full page; Vanita has no link in sidebar and `/admin/products` deep-link redirects to `/admin/stock-status`.
 - **Cashflow Net card: reactive to lens selections (Feb 2026)**:
   - Net Cashflow headline now mirrors whichever lens the admin picks on each of the two sibling cards. On page load both lenses are `total`, so the headline shows `Total Receivables − Total Payables` (the full-exposure view admin asked for).
   - Switching the Payables lens to Paid/Unpaid or the Receivables lens to Received/Pending instantly updates the Net Cashflow value AND its sub-label (e.g. "Received Receivables − Paid Payables"), keeping all three cards in sync without a dedicated toggle on the Net card.

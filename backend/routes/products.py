@@ -2,7 +2,7 @@
 Products and QC Packaging Routes
 """
 from fastapi import APIRouter, HTTPException, Depends, status
-from dependencies import db, get_current_user, HINDI_PRODUCT_NAMES
+from dependencies import db, get_current_user, HINDI_PRODUCT_NAMES, can_edit_products
 from models import Product, ProductCreate, ProductUpdate
 from typing import List
 import uuid
@@ -19,7 +19,7 @@ async def get_products(current_user: dict = Depends(get_current_user)):
 
 @router.post("/products", response_model=Product, status_code=status.HTTP_201_CREATED)
 async def create_product(input: ProductCreate, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
     
     product = Product(**input.model_dump())
@@ -36,7 +36,7 @@ async def create_product(input: ProductCreate, current_user: dict = Depends(get_
 
 @router.put("/products/{product_id}", response_model=Product)
 async def update_product(product_id: str, input: ProductUpdate, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     update_data = {k: v for k, v in input.model_dump().items() if v is not None}
@@ -58,7 +58,7 @@ async def update_product(product_id: str, input: ProductUpdate, current_user: di
 
 @router.delete("/products/{product_id}")
 async def delete_product(product_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     result = await db.products.delete_one({"id": product_id})
@@ -104,7 +104,7 @@ async def get_qc_packaging(current_user: dict = Depends(get_current_user)):
 
 @router.post("/qc-packaging")
 async def create_qc_packaging(name: str, weight_gm: float = 0, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     # Auto-extract weight from name if not provided
@@ -122,7 +122,7 @@ async def create_qc_packaging(name: str, weight_gm: float = 0, current_user: dic
 
 @router.put("/qc-packaging/{packaging_id}")
 async def update_qc_packaging(packaging_id: str, name: str = None, weight_gm: float = None, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     update_data = {}

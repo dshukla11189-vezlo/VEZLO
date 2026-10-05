@@ -20,6 +20,7 @@ from dependencies import (
     system_health_metrics,
     persist_error_log,
     HINDI_PRODUCT_NAMES,
+    can_edit_products,
 )
 from models import (
     Product,
@@ -195,7 +196,7 @@ async def get_product_images(
 
 @router.post("/products", response_model=Product, status_code=status.HTTP_201_CREATED)
 async def create_product(input: ProductCreate, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
     
     # Check for duplicate product name (case-insensitive)
@@ -222,7 +223,7 @@ async def create_product(input: ProductCreate, current_user: dict = Depends(get_
 
 @router.put("/products/{product_id}", response_model=Product)
 async def update_product(product_id: str, input: ProductUpdate, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     update_data = {k: v for k, v in input.model_dump().items() if v is not None}
@@ -268,7 +269,7 @@ async def delete_product_image(
     to be cleared from the product record separately (via PUT /products/{id}).
     Orphaned cloud objects are left in place for now.
     """
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     if not image_url:
@@ -282,7 +283,7 @@ async def delete_product_image(
 
 @router.delete("/products/{product_id}")
 async def delete_product(product_id: str, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] != "admin":
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     result = await db.products.delete_one({"id": product_id})
@@ -567,7 +568,7 @@ async def upload_product_image(
     current_user: dict = Depends(get_current_user)
 ):
     """Upload a product image, compress/resize to 800x800, convert to WebP, store in Cloud Object Storage"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     allowed_types = ["image/jpeg", "image/png", "image/webp", "image/jpg"]
@@ -807,7 +808,7 @@ async def get_units(current_user: dict = Depends(get_current_user)):
 @router.post("/units")
 async def create_unit(input: dict, current_user: dict = Depends(get_current_user)):
     """Create a new unit"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     name = input.get("name", "").strip()
@@ -836,7 +837,7 @@ async def create_unit(input: dict, current_user: dict = Depends(get_current_user
 @router.put("/units/{unit_id}")
 async def update_unit(unit_id: str, input: dict, current_user: dict = Depends(get_current_user)):
     """Update an existing unit"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     unit = await db.units.find_one({"id": unit_id})
@@ -923,7 +924,7 @@ async def get_product_categories(current_user: dict = Depends(get_current_user))
 @router.post("/product-categories")
 async def create_product_category(input: dict, current_user: dict = Depends(get_current_user)):
     """Create a new product category"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     name = input.get("name", "").strip()
@@ -947,7 +948,7 @@ async def create_product_category(input: dict, current_user: dict = Depends(get_
 @router.put("/product-categories/{category_id}")
 async def update_product_category(category_id: str, input: dict, current_user: dict = Depends(get_current_user)):
     """Update a product category"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     category = await db.product_categories.find_one({"id": category_id})
@@ -1010,7 +1011,7 @@ async def get_product_types(current_user: dict = Depends(get_current_user)):
 @router.post("/product-types")
 async def create_product_type(input: dict, current_user: dict = Depends(get_current_user)):
     """Create a new product type"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     name = input.get("name", "").strip()
@@ -1034,7 +1035,7 @@ async def create_product_type(input: dict, current_user: dict = Depends(get_curr
 @router.put("/product-types/{type_id}")
 async def update_product_type(type_id: str, input: dict, current_user: dict = Depends(get_current_user)):
     """Update a product type"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     ptype = await db.product_types.find_one({"id": type_id})
@@ -1095,7 +1096,7 @@ async def get_qc_packaging(current_user: dict = Depends(get_current_user)):
 
 @router.post("/qc-packaging")
 async def create_qc_packaging(name: str, weight_gm: float = 0, verticals: str = "both", current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     if weight_gm == 0:
@@ -1123,7 +1124,7 @@ async def create_qc_packaging(name: str, weight_gm: float = 0, verticals: str = 
 
 @router.put("/qc-packaging/{packaging_id}")
 async def update_qc_packaging(packaging_id: str, name: str = None, weight_gm: float = None, verticals: str = None, current_user: dict = Depends(get_current_user)):
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     update_data = {}
@@ -1151,7 +1152,7 @@ async def update_qc_packaging(packaging_id: str, name: str = None, weight_gm: fl
 @router.delete("/qc-packaging/{packaging_id}")
 async def delete_qc_packaging(packaging_id: str, replacement_id: Optional[str] = None, current_user: dict = Depends(get_current_user)):
     """Delete a packaging variant with optional migration to replacement"""
-    if current_user["role"] not in ["admin", "staff"]:
+    if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
     packaging = await db.qc_packaging.find_one({"id": packaging_id}, {"_id": 0})

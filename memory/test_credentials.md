@@ -56,6 +56,7 @@
 | Narang Super Mart | Narangsupermart@gmail.com |
 
 ## Notes
+- **February 2026**: Named-staff allowlist added for Products tab (`PRODUCTS_STAFF_ALLOWLIST` in `backend/dependencies.py` + `frontend/src/utils/auth.js`). Currently only Shradha Salunke (`samrathsalunke2@gmail.com`) is on it. Re-hashed Shradha + Vanita passwords to `staff123` during the verify step.
 - **September 2, 2026**: Fixed Field Team passwords to 'fieldteam123' for all 3 field team users
 - **August 10, 2026**: Reset Field Team passwords to 'fieldteam123' for all 3 field team users
 - **August 3, 2026**: Fixed Field Team backend queries to use `assigned_to` array instead of Staff model

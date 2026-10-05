@@ -12,6 +12,10 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **COGS "Thin Margin" flag: inverted predicate (Feb 2026 patch)**:
+  - Admin reported the row highlight was firing on the wrong rows after prod deploy. Original logic flagged `dispatch_qty < min_wholesale_qty AND sp_cp_multiplier < 2.5` (small dispatch at thin margin). Correct business signal is the opposite: a WHOLESALE-sized dispatch at a thin margin, because that is where the absolute cash exposure is large.
+  - Fix: single boolean flip in `Dashboard.js` COGS row renderer: `belowFloor = (dispQ || 0) < minWQ` → `wholesaleSized = (dispQ || 0) >= minWQ`. Flag text + tooltip updated to match the new meaning.
+  - Verified via Playwright on preview Sep 25 (37 rows): every row's flagged / not-flagged state matches the new predicate (`disp >= min_wholesale_qty AND mult < 2.5`); 0 mismatches.
 - **Cashflow Receivables bugfix: Retail Invoices under-counted (Feb 2026)**:
   - Repro: On prod Sep 1 to 30, Receivables Retail Invoices showed Total 2.06L (gross 3.29L inside the drilldown) while actual gross for the month was 6.34L. Nearly half of invoices were silently dropped.
   - Root cause: `Cashflow.js` was calling `GET /api/retailer-invoices?from_date=...&to_date=...`, but the backend endpoint (`routes/retailer_portal.py:5176`) only honours `start_date` / `end_date`. FastAPI silently ignored the unknown params and applied the DEFAULT `limit=200` page. Server returned the 200 most recent invoices by `invoice_date DESC`; frontend then date-filtered client-side, which on busy months left early-period invoices outside the top-200 window (verified on preview: 363 Sep invoices exist, top-200 only spans Sep 10 to Sep 28).

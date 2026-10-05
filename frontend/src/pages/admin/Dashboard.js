@@ -4588,16 +4588,18 @@ export default function AdminDashboard() {
                           </td></tr>
                         ) : (
                           filteredCogsProducts.map((product, idx) => {
-                            // Row flag: dispatch is below the wholesale floor AND
-                            // margin is thin (SP/CP < 2.5x). The whole row gets
-                            // a red tint + left border so an admin can spot the
-                            // "we sold a tiny qty at thin margin" cases at a glance.
+                            // Row flag: dispatch is WHOLESALE-SIZED (>= min
+                            // wholesale qty) AND margin is thin (SP/CP < 2.5x).
+                            // These are the real risk rows - we moved a big
+                            // qty at a thin margin, so the loss stings. Small
+                            // sub-wholesale dispatches at thin margin are not
+                            // flagged because the absolute exposure is tiny.
                             const minWQ = product.min_wholesale_qty ?? 15;
                             const dispQ = product.dispatch_qty ?? 0;
                             const mult = product.sp_cp_multiplier;
-                            const belowFloor = (dispQ || 0) < minWQ;
+                            const wholesaleSized = (dispQ || 0) >= minWQ;
                             const thinMargin = mult != null && mult < 2.5;
-                            const flagged = belowFloor && thinMargin;
+                            const flagged = wholesaleSized && thinMargin;
                             return (
                             <tr
                               key={idx}
@@ -4614,7 +4616,7 @@ export default function AdminDashboard() {
                                 {flagged && (
                                   <span
                                     className="ml-2 inline-block px-1.5 py-0.5 text-[10px] font-semibold bg-red-500 text-white rounded"
-                                    title="Dispatched below the wholesale floor at a thin margin (<2.5x SP/CP)"
+                                    title="Wholesale-sized dispatch (>= min wholesale qty) sold at a thin margin (<2.5x SP/CP)"
                                   >
                                     THIN MARGIN
                                   </span>

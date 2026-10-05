@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Cashflow Receivables bugfix: Retail Invoices under-counted (Feb 2026)**:
+  - Repro: On prod Sep 1 to 30, Receivables Retail Invoices showed Total 2.06L (gross 3.29L inside the drilldown) while actual gross for the month was 6.34L. Nearly half of invoices were silently dropped.
+  - Root cause: `Cashflow.js` was calling `GET /api/retailer-invoices?from_date=...&to_date=...`, but the backend endpoint (`routes/retailer_portal.py:5176`) only honours `start_date` / `end_date`. FastAPI silently ignored the unknown params and applied the DEFAULT `limit=200` page. Server returned the 200 most recent invoices by `invoice_date DESC`; frontend then date-filtered client-side, which on busy months left early-period invoices outside the top-200 window (verified on preview: 363 Sep invoices exist, top-200 only spans Sep 10 to Sep 28).
+  - Fix: single-line change in `Cashflow.js` to use the correct param names and bump the page size to cover any realistic month: `` `/api/retailer-invoices?start_date=${fromDate}&end_date=${toDate}&page_size=5000` ``. No backend changes.
+  - Verified on preview via curl (200 rows / 2.75L buggy → 363 rows / 4.84L fixed) and via Playwright: Receivables card now reads 7.04L (Retail 4.84L + QC 2.20L); the Retail Invoices modal shows Total Invoice 7.41L, Commission −1.19L, Credit Note −1.28L, Final Receivable 4.84L, and per-retailer rows show correct invoice counts.
+  - Side issue uncovered: preview `labours` collection had 25 rows whose `salary_history` was stored as a stringified list (data drift). `/api/labour-costs/summary` crashed with `AttributeError: 'str' object has no attribute 'get'` whenever the Cashflow date window overlapped Sep 16 onward. Healed in preview DB only (ast.literal_eval → list[dict]). Prod data appears intact per user's successful Payables load.
+  - **Next step for prod**: this fix needs a deploy to show on `harvest-hub-384.emergent.host`.
 - **Products tab: named-staff allowlist (Feb 2026)**:
   - Business rule: Products tab is admin-only, with ONE named exception (Shradha Salunke, email `samrathsalunke2@gmail.com`). No other staff can see or edit Products / Units / Categories / Product Types / QC Packaging.
   - Centralized the check: added `PRODUCTS_STAFF_ALLOWLIST` + `can_edit_products(user)` helpers in both `backend/dependencies.py` and `frontend/src/utils/auth.js` so the list lives in exactly two mirrored places.

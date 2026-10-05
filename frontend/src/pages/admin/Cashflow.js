@@ -154,7 +154,14 @@ export default function Cashflow() {
         api.get(`/api/expenses/fixed`),
         api.get(`/api/labour-costs/summary?from_date=${fromDate}&to_date=${toDate}`),
         api.get(`/api/labour-payments?from_date=${fromDate}&to_date=${toDate}`),  // Actual bank-hit labour payments for cashflow outflow tab
-        api.get(`/api/retailer-invoices?from_date=${fromDate}&to_date=${toDate}`),
+        // Receivables - Retail Invoices. The /retailer-invoices endpoint
+        // expects `start_date` / `end_date` (NOT from_date/to_date) and
+        // defaults to a 200-row page. On busy months (300+ invoices in a
+        // 30 day window) the default page silently drops early-period
+        // invoices, which showed up as the Receivables Total being roughly
+        // half of actual gross. Pass the correct param names AND a page_size
+        // large enough to cover any realistic month.
+        api.get(`/api/retailer-invoices?start_date=${fromDate}&end_date=${toDate}&page_size=5000`),
         api.get('/api/qc-grns'),
         api.get('/api/retailers'),
         api.get('/api/retailer-payments'),  // Fetch actual payment records

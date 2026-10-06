@@ -101,17 +101,44 @@ async def get_cogs_snapshot(
         cogs_date = cogs.get("date", "")
         pp = cogs.get("daily_cogs", 0) or 0
         updated = cogs.get("updated_at", "")
-        
+
         if pp <= 0:
             continue
-            
+
         # For target date or earlier (carry-forward)
         if cogs_date <= target_date_str and pname not in pp_by_product:
             pp_by_product[pname] = {"value": pp, "date": cogs_date, "updated_at": updated}
-        
+
         # For previous day PP (for delta)
         if cogs_date <= prev_date and pname not in pp_prev_by_product:
             pp_prev_by_product[pname] = pp
+
+    # Purchase qty: sum procurement quantities for target_date, converted
+    # to kg. We read `procurements` directly because `daily_cogs.today_qty`
+    # is only populated for dates covered by the one-shot backfill job and
+    # stays 0 for current days. Each procurement has `products: [{ quantity,
+    # unit, unit_size }]` where unit_size is grams per unit for non-kg units.
+    procurements_today = await db.procurements.find(
+        {"date": {"$regex": f"^{target_date_str}"}},
+        {"_id": 0, "products": 1}
+    ).to_list(5000)
+    purchase_qty_by_product = {}
+    for proc in procurements_today:
+        for item in (proc.get("products") or []):
+            pname = item.get("product_name")
+            qty = float(item.get("quantity") or 0)
+            unit = (item.get("unit") or "").strip().lower()
+            if not pname or qty <= 0:
+                continue
+            if "kg" in unit:
+                qty_kg = qty
+            else:
+                try:
+                    unit_size_g = float(item.get("unit_size") or 0)
+                except (TypeError, ValueError):
+                    unit_size_g = 0
+                qty_kg = qty * (unit_size_g / 1000.0) if unit_size_g > 0 else qty
+            purchase_qty_by_product[pname] = (purchase_qty_by_product.get(pname, 0) or 0) + qty_kg
 
     # -----------------------------------------------------------------
     # COMBO PRODUCTS: Compute PP/kg from components (weighted average).
@@ -402,6 +429,7 @@ async def get_cogs_snapshot(
             # Get dispatch quantities for target date
             qc_dispatch_qty = round(qc_qty_by_product.get(pname, 0), 2)
             retail_dispatch_qty = round(retail_qty_by_product.get(pname, 0), 2)
+            purchase_qty = round(purchase_qty_by_product.get(pname, 0) or 0, 2)
             
             result.append({
                 "product_name": pname,
@@ -411,6 +439,7 @@ async def get_cogs_snapshot(
                 "pp_per_kg": round(pp_value, 2) if pp_value > 0 else None,
                 "pp_date": pp_data.get("date"),
                 "pp_change": pp_change,
+                "purchase_qty": purchase_qty if purchase_qty > 0 else None,
                 "qc_sp_per_kg": qc_data.get("value"),
                 "qc_sp_date": qc_data.get("date"),
                 "qc_dispatch_qty": qc_dispatch_qty if qc_dispatch_qty > 0 else None,

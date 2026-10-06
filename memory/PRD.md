@@ -12,6 +12,12 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **COGS: added Purchase Qty column + full-column Excel export (Feb 2026)**:
+  - Added a new "Purchase Qty" column to the COGS snapshot table on the admin Dashboard, positioned right after "Dispatched Qty" as requested. Values are sourced LIVE from the `procurements` collection for the target date (not from `daily_cogs.today_qty`, which only has data for one-shot-backfill dates and stays 0 for current days), converted to kg by handling the `unit` + `unit_size` fields (Kg stays as-is; Bunch/Piece/etc. are multiplied by `unit_size_g / 1000`).
+  - Backend `routes/cogs_snapshot.py` now ships a `purchase_qty` field per product in the `/api/cogs/snapshot?date=...` response.
+  - Updated the "Export Excel" output on the same tab to carry ALL on-screen columns: S No, Item Name, Purchase Price, Sales Price, Dispatched Qty, Purchase Qty, Min Wholesale Qty, Unit, SP/CP Multiplier, Thin Margin (Yes/blank), Last Updated. Column widths updated to match. Export is per-day across the chosen From/To range and still splits into All / QC / Retail sheets.
+  - Verified via curl on preview Sep 25: 38 products with non-zero `purchase_qty` returned. Top rows match procurement entries (Tomato Hybrid 107.5 kg, Palak 104.96 kg, Coriander 87.98 kg from 225 bunches x 391g).
+  - Verified via Playwright: headers read `S No / Item Name / Purchase Price / Sales Price / Dispatched Qty / Purchase Qty / Min Wholesale Qty / Unit / SP/CP Multiplier / Last Updated`; 26 of 37 rows show populated purchase qty values.
 - **Invoices: whole-rupee display at the final step (Feb 2026)**:
   - Admin asked for Receivable / Paid / Pending on the invoice list and the FINAL PAYABLE line on the printed invoice to show whole rupees (0.5 rounds up). Rule: round at the LAST step only; keep per-item amounts, gross, commission, and CN deductions at 2dp so the arithmetic trail stays visible.
   - Added `formatCurrencyWhole()` helper in `RetailerOrders.js` (uses `Math.round` which is half-up for positives → 1452.4 to 1452, 1452.5 to 1453, 1452.7 to 1453).

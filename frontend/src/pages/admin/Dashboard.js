@@ -559,7 +559,16 @@ export default function AdminDashboard() {
             
             const multiplier = (sp && p.pp_per_kg && p.pp_per_kg > 0)
               ? Math.round((sp / p.pp_per_kg) * 100) / 100 : '';
-            
+
+            // Mirror the on-screen Thin Margin flag so the export is
+            // self-contained for review. Flagged when the dispatch is
+            // wholesale-sized AND margin is thin (SP/CP < 2.5x).
+            const minWQ = p.min_wholesale_qty ?? 15;
+            const thinMarginFlag = (
+              dispatchQty != null && dispatchQty >= minWQ &&
+              typeof multiplier === 'number' && multiplier < 2.5
+            ) ? 'Yes' : '';
+
             rows.push({
               'Date': date,
               'S No': idx + 1,
@@ -567,15 +576,18 @@ export default function AdminDashboard() {
               'Purchase Price (₹/kg)': p.pp_per_kg ?? '',
               'Sales Price (₹/kg)': sp != null ? Math.round(sp * 100) / 100 : '',
               'Dispatched Qty (kg)': dispatchQty ?? '',
+              'Purchase Qty (kg)': p.purchase_qty ?? '',
+              'Min Wholesale Qty (kg)': minWQ,
               'Unit': p.unit || 'Kg',
               'SP/CP Multiplier': multiplier,
+              'Thin Margin': thinMarginFlag,
               'Last Updated': p.last_updated || '',
             });
           });
         }
         
         const ws = XLSX.utils.json_to_sheet(rows);
-        ws['!cols'] = [{wch:12},{wch:6},{wch:25},{wch:18},{wch:18},{wch:16},{wch:8},{wch:14},{wch:14}];
+        ws['!cols'] = [{wch:12},{wch:6},{wch:25},{wch:18},{wch:18},{wch:16},{wch:16},{wch:18},{wch:8},{wch:14},{wch:12},{wch:14}];
         XLSX.utils.book_append_sheet(wb, ws, tab.label);
       });
       
@@ -4553,6 +4565,14 @@ export default function AdminDashboard() {
                           </th>
                           <th className="p-2 text-right font-medium text-gray-500 cursor-pointer hover:bg-gray-100"
                               onClick={() => {
+                                if (cogsSortField === 'purchase_qty') setCogsSortAsc(!cogsSortAsc);
+                                else { setCogsSortField('purchase_qty'); setCogsSortAsc(false); }
+                              }}
+                              title="Quantity procured on this date (kg)">
+                            PURCHASE QTY {cogsSortField === 'purchase_qty' && (cogsSortAsc ? '▲' : '▼')}
+                          </th>
+                          <th className="p-2 text-right font-medium text-gray-500 cursor-pointer hover:bg-gray-100"
+                              onClick={() => {
                                 if (cogsSortField === 'min_wholesale_qty') setCogsSortAsc(!cogsSortAsc);
                                 else { setCogsSortField('min_wholesale_qty'); setCogsSortAsc(false); }
                               }}>
@@ -4583,7 +4603,7 @@ export default function AdminDashboard() {
                       </thead>
                       <tbody>
                         {filteredCogsProducts.length === 0 ? (
-                          <tr><td colSpan={9} className="p-8 text-center text-gray-400">
+                          <tr><td colSpan={10} className="p-8 text-center text-gray-400">
                             {cogsSearch ? 'No products match your search' : 'No items sold on this date'}
                           </td></tr>
                         ) : (
@@ -4635,6 +4655,11 @@ export default function AdminDashboard() {
                               <td className="p-2 text-right">
                                 {product.dispatch_qty != null
                                   ? <span className={`font-medium ${flagged ? 'text-red-700' : ''}`}>{product.dispatch_qty.toLocaleString()}</span>
+                                  : <span className="text-gray-300">—</span>}
+                              </td>
+                              <td className="p-2 text-right">
+                                {product.purchase_qty != null
+                                  ? <span className="font-medium text-gray-700">{product.purchase_qty.toLocaleString()}</span>
                                   : <span className="text-gray-300">—</span>}
                               </td>
                               <td className="p-2 text-right">

@@ -2172,7 +2172,14 @@ export default function Cashflow() {
                             <td className="p-2 text-center">{r.count}</td>
                             <td className="p-2 text-right">{formatCurrencyFull(r.gross)}</td>
                             <td className="p-2 text-right text-orange-600">-{formatCurrencyFull(r.commission)}</td>
-                            <td className="p-2 text-right text-red-600">-{formatCurrencyFull(r.credit)}</td>
+                            <td className="p-2 text-right text-red-600">
+                              <div>-{formatCurrencyFull(r.credit)}</div>
+                              {r.gross > 0 && r.credit > 0 && (
+                                <div className="text-xs text-red-400">
+                                  ({((r.credit / r.gross) * 100).toFixed(1)}%)
+                                </div>
+                              )}
+                            </td>
                             <td className="p-2 text-right font-semibold text-green-700">{formatCurrencyFull(r.final)}</td>
                           </tr>
                         ))}
@@ -2183,7 +2190,14 @@ export default function Cashflow() {
                           <td className="p-2 text-center">{totals.count}</td>
                           <td className="p-2 text-right">{formatCurrencyFull(totals.gross)}</td>
                           <td className="p-2 text-right text-orange-700">-{formatCurrencyFull(totals.commission)}</td>
-                          <td className="p-2 text-right text-red-700">-{formatCurrencyFull(totals.credit)}</td>
+                          <td className="p-2 text-right text-red-700">
+                            <div>-{formatCurrencyFull(totals.credit)}</div>
+                            {totals.gross > 0 && totals.credit > 0 && (
+                              <div className="text-xs text-red-500">
+                                ({((totals.credit / totals.gross) * 100).toFixed(1)}%)
+                              </div>
+                            )}
+                          </td>
                           <td className="p-2 text-right text-green-700">{formatCurrencyFull(totals.final)}</td>
                         </tr>
                       </tfoot>

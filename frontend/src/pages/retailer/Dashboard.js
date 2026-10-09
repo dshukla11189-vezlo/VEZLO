@@ -2237,11 +2237,18 @@ export default function RetailerDashboard({
     
     const printWindow = window.open('', '_blank');
     
+    // Does this retailer settle at 100% upfront? If so, their rejections are
+    // reconciled via separate credit notes, so the invoice itself must show
+    // GROSS supplied quantities and amounts (matching admin invoice + the
+    // summary pending total). For other retailers, we keep the standard
+    // "billable = supplied - rejected" roll-up.
+    const isUpfront100 = dashboardData?.retailer?.upfront_collection_percentage === 100;
+
     // Calculate totals with rejection breakdown
     const totals = invoice.items.reduce((acc, item) => {
       const suppliedQty = item.supplied_qty || item.quantity || 0;
       const rejectedQty = item.rejected_qty || 0;
-      const billableQty = suppliedQty - rejectedQty;
+      const billableQty = isUpfront100 ? suppliedQty : (suppliedQty - rejectedQty);
       const amount = billableQty * (item.mrp || 0);
       return {
         suppliedQty: acc.suppliedQty + suppliedQty,
@@ -2251,10 +2258,27 @@ export default function RetailerDashboard({
       };
     }, { suppliedQty: 0, rejectedQty: 0, billableQty: 0, amount: 0 });
     
-    // Use stored totals if available
-    const totalMrpValue = invoice.total_mrp_value || totals.amount;
+    // For 100% upfront, totalMrpValue is gross (no rejection cut). For others,
+    // keep the stored total_mrp_value which is already net of rejections.
+    const totalMrpValue = isUpfront100
+      ? (invoice.gross_value || totals.amount)
+      : (invoice.total_mrp_value || totals.amount);
     const grossValue = invoice.gross_value || (totalMrpValue + (invoice.rejection_amount || 0));
     const rejectionAmount = invoice.rejection_amount || (totals.rejectedQty * (invoice.items[0]?.mrp || 0));
+
+    // Backend historically stores net_payable and final_payable as
+    // (gross - rejection - commission) even for 100% upfront retailers.
+    // Rebuild them here from gross so the PDF matches the invoice-list
+    // summary (which already overrides for upfront) and the admin invoice.
+    const pdfCommissionAmount = isUpfront100
+      ? (totalMrpValue * (invoice.commission_percentage || 0) / 100)
+      : (invoice.commission_amount || 0);
+    const pdfNetPayable = isUpfront100
+      ? (totalMrpValue - pdfCommissionAmount)
+      : (invoice.net_payable || 0);
+    const pdfFinalPayable = isUpfront100
+      ? (pdfNetPayable - (invoice.total_credit_adjusted || 0))
+      : ((invoice.final_payable ?? invoice.net_payable) || 0);
     
     printWindow.document.write(`
       <!DOCTYPE html>
@@ -2323,7 +2347,7 @@ export default function RetailerDashboard({
             ${invoice.items.map((item, idx) => {
               const suppliedQty = item.supplied_qty || item.quantity || 0;
               const rejectedQty = item.rejected_qty || 0;
-              const billableQty = suppliedQty - rejectedQty;
+              const billableQty = isUpfront100 ? suppliedQty : (suppliedQty - rejectedQty);
               const rate = item.mrp || 0;
               const amount = billableQty * rate;
               // Get translated product name and storage type for PDF
@@ -2361,11 +2385,11 @@ export default function RetailerDashboard({
           </div>
           <div class="summary-row">
             <span style="color: #15803d;">Your Commission (${invoice.commission_percentage}%):</span>
-            <span style="color: #15803d;">₹${invoice.commission_amount.toFixed(2)}</span>
+            <span style="color: #15803d;">₹${pdfCommissionAmount.toFixed(2)}</span>
           </div>
           <div class="summary-row total-final">
             <span>Invoice Amount:</span>
-            <span>₹${invoice.net_payable.toFixed(2)}</span>
+            <span>₹${pdfNetPayable.toFixed(2)}</span>
           </div>
           ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
           <div class="summary-row" style="color: #7c3aed;">
@@ -2374,12 +2398,12 @@ export default function RetailerDashboard({
           </div>
           <div class="summary-row total-final" style="font-size: 16px; color: #15803d; background: #f0fdf4; padding: 8px; margin-top: 8px; border-radius: 4px;">
             <span>FINAL PAYABLE:</span>
-            <span>₹${(invoice.final_payable ?? invoice.net_payable).toFixed(2)}</span>
+            <span>₹${pdfFinalPayable.toFixed(2)}</span>
           </div>
           ` : ''}
         </div>
         
-        ${((invoice.final_payable ?? invoice.net_payable) <= 0.01 || invoice.payment_status === 'paid') ? `
+        ${(pdfFinalPayable <= 0.01 || invoice.payment_status === 'paid') ? `
         <div style="margin-top: 20px; padding: 15px; border: 2px solid #15803d; border-radius: 8px; background: #f0fdf4;">
           <div style="display: flex; justify-content: space-between; font-size: 14px; font-weight: bold; color: #15803d;">
             <span>Payment Status:</span>
@@ -2437,16 +2461,16 @@ export default function RetailerDashboard({
           </div>` : ''}
           `}
           
-          <div style="display: flex; justify-content: space-between; padding: 8px 0; font-size: 13px; font-weight: bold; margin-top: 5px; ${((invoice.final_payable ?? invoice.net_payable) - (invoice.paid_amount || 0)) <= 0.01 ? 'color: #15803d;' : 'color: #dc2626;'}">
+          <div style="display: flex; justify-content: space-between; padding: 8px 0; font-size: 13px; font-weight: bold; margin-top: 5px; ${(pdfFinalPayable - (invoice.paid_amount || 0)) <= 0.01 ? 'color: #15803d;' : 'color: #dc2626;'}">
             <span>Balance:</span>
-            <span>₹${Math.max(0, (invoice.final_payable ?? invoice.net_payable) - (invoice.paid_amount || 0)).toFixed(2)} ${((invoice.final_payable ?? invoice.net_payable) - (invoice.paid_amount || 0)) <= 0.01 ? '✓ PAID' : ''}</span>
+            <span>₹${Math.max(0, pdfFinalPayable - (invoice.paid_amount || 0)).toFixed(2)} ${(pdfFinalPayable - (invoice.paid_amount || 0)) <= 0.01 ? '✓ PAID' : ''}</span>
           </div>
         </div>
         ` : `
         <div style="margin-top: 20px; padding: 15px; border: 2px solid #f59e0b; border-radius: 8px; background: #fffbeb;">
           <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold; color: #b45309;">
             <span>Payment Status:</span>
-            <span>PENDING - ₹${(invoice.final_payable ?? invoice.net_payable).toFixed(2)}</span>
+            <span>PENDING - ₹${pdfFinalPayable.toFixed(2)}</span>
           </div>
         </div>
         `}
@@ -6130,12 +6154,17 @@ export default function RetailerDashboard({
                                           {invoice.items?.map((item, idx) => {
                                             const suppliedQty = item.supplied_qty || item.quantity || 0;
                                             const rejectedQty = item.rejected_qty || 0;
-                                            const billableQty = suppliedQty - rejectedQty;
+                                            // 100% upfront retailers: rejections are handled as
+                                            // separate credit notes, so invoice line items must
+                                            // show the GROSS supplied figures (matching the admin
+                                            // invoice and the summary pending total). For everyone
+                                            // else, rejections are deducted inline.
+                                            const billableQty = isUpfront100 ? suppliedQty : (suppliedQty - rejectedQty);
                                             const rate = item.mrp || 0;
                                             const amount = billableQty * rate;
                                             
                                             return (
-                                              <tr key={idx} className={`border-t ${rejectedQty > 0 ? 'bg-red-50/50' : ''}`}>
+                                              <tr key={idx} className={`border-t ${(!isUpfront100 && rejectedQty > 0) ? 'bg-red-50/50' : ''}`}>
                                                 <td className="p-2 text-center text-gray-500">{idx + 1}</td>
                                                 <td className="p-2 font-medium">{getProductName(item)}</td>
                                                 <td className="p-2 text-gray-600">{resolveVariantName(item.variant_name, item.variant_id, item.product_id) || '-'}</td>
@@ -6153,10 +6182,13 @@ export default function RetailerDashboard({
                                               {invoice.items?.reduce((sum, i) => sum + (i.supplied_qty || i.quantity || 0), 0)}
                                             </td>
                                             <td className="p-2 text-center text-green-700">
-                                              {invoice.items?.reduce((sum, i) => sum + ((i.supplied_qty || i.quantity || 0) - (i.rejected_qty || 0)), 0)}
+                                              {invoice.items?.reduce((sum, i) => {
+                                                const sq = (i.supplied_qty || i.quantity || 0);
+                                                return sum + (isUpfront100 ? sq : (sq - (i.rejected_qty || 0)));
+                                              }, 0)}
                                             </td>
                                             <td className="p-2 text-right">-</td>
-                                            <td className="p-2 text-right text-gray-800">{formatCurrency(netValue)}</td>
+                                            <td className="p-2 text-right text-gray-800">{formatCurrency(isUpfront100 ? grossValue : netValue)}</td>
                                           </tr>
                                         </tbody>
                                       </table>
@@ -6168,7 +6200,7 @@ export default function RetailerDashboard({
                                           <div className="space-y-2">
                                             <div className="flex justify-between text-sm">
                                               <span className="text-gray-600">Sub Total:</span>
-                                              <span className="font-medium">{formatCurrency(netValue)}</span>
+                                              <span className="font-medium">{formatCurrency(isUpfront100 ? grossValue : netValue)}</span>
                                             </div>
                                             <div className="flex justify-between text-sm">
                                               <span className="text-green-600">(-) Commission ({invoice.commission_percentage}%):</span>

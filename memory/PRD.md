@@ -12,6 +12,13 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Retailer portal: 100% upfront retailers see gross invoice amounts (Feb 2026)**:
+  - Problem: for retailers on 100% upfront collection, rejections are reconciled via separate credit notes - the invoice itself must show gross supplied figures and match the admin invoice. But the retailer portal invoice PDF and the expandable line-item table were deducting rejections per line (`billableQty = supplied - rejected`), so a Puneri Fresh Mart invoice with gross 1523 + 1985 rejections was showing negative totals.
+  - Fix in `pages/retailer/Dashboard.js`:
+    - Expandable line-item table: `billableQty = isUpfront100 ? supplied : (supplied - rejected)`. The TOTAL row and Sub Total also follow this rule. The red-row tint only fires for non-upfront retailers.
+    - PDF generator (`downloadInvoicePDF`): added `isUpfront100` check and rebuilt `pdfCommissionAmount`, `pdfNetPayable`, `pdfFinalPayable` from `gross_value` for this cohort (backend still stores `net_payable = gross - rejection - commission` which is wrong for 100% upfront). Sub Total, Commission, Invoice Amount, FINAL PAYABLE, Balance, and PENDING lines all consume the rebuilt values.
+  - Non-upfront retailers: untouched. The ternary short-circuits to the original behaviour.
+  - Verified live with Puneri Fresh Mart (`puneri@gmail.com`, 100% upfront). My Orders -> Invoiced -> PUN-INV-28MAY2026-001: GROSS 1523, COMMISSION -228.45, RECEIVABLE 1294.55, TOTAL row 70/70/-/1523. All 20 line items show Supplied == Billable. Matches the Statement ledger's INV debit of 1294.55 exactly. 0 mismatches across 20 rows.
 - **Field Team Record Rejection: show fully-rejected supply dates (Feb 2026)**:
   - Field team's Record Rejection modal (Step 3 - Date Selection) was hiding supply dates where the entire supplied qty had already been rejected. Admin's equivalent screen shows those dates, so a field team user doing a follow-up walk at the retailer had no visibility that the date existed in the first place.
   - Fix: removed the `.filter(row => row.available_qty > 0)` tail from `recordRejectionAvailableDates` in `pages/field_team/Dashboard.js`. Field team now sees the same list of dates as admin. The `max={maxAllowed}` constraint on the New Qty input still prevents entering additional qty on fully-rejected rows.

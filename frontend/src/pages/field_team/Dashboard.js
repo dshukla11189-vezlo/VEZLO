@@ -1243,7 +1243,11 @@ export default function FieldTeamDashboard() {
       data.previous_rejections = rejectionsByDate[dateKey] || [];
     });
     
-    // Convert to array
+    // Convert to array. Keep rows where available_qty == 0 (fully rejected)
+    // so the admin and field-team views stay consistent - the user asked to
+    // see those too. The max constraint on the New Qty input (`max={maxAllowed}`)
+    // already prevents entering any additional quantity on such rows, so no
+    // over-rejection is possible.
     return Array.from(dateMap.entries())
       .map(([date, data]) => ({
         date,
@@ -1256,7 +1260,6 @@ export default function FieldTeamDashboard() {
         previous_rejections: data.previous_rejections,
         total_previous_qty: data.existing_rejection
       }))
-      .filter(row => row.available_qty > 0)
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [recordRejectionRetailer, recordRejectionProduct, retailerDispatchesForRejection, retailerRejectionsForRejection, rejectionHistoryMap]);
 

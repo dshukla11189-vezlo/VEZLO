@@ -349,9 +349,14 @@ async def attach_credit_notes_to_rejections(rejections: list) -> list:
         if not rej_id:
             continue
         
-        # Get the invoice numbers from adjusted_in_invoices (primary) or adjusted_against_invoices (fallback)
+        # Get the invoice numbers from adjusted_in_invoices (primary) or adjusted_against_invoices (fallback).
+        # Defensively ignore legacy string entries that drifted into this list; only dict rows carry invoice_number.
         adjusted_invoices = cn.get("adjusted_in_invoices") or cn.get("adjusted_against_invoices", [])
-        invoice_numbers = [adj.get("invoice_number") for adj in adjusted_invoices if adj.get("invoice_number")]
+        invoice_numbers = [
+            adj.get("invoice_number")
+            for adj in adjusted_invoices
+            if isinstance(adj, dict) and adj.get("invoice_number")
+        ]
         
         cn_map[rej_id] = {
             "credit_note_id": cn.get("id"),

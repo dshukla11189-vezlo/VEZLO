@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Field Team Record Rejection: show fully-rejected supply dates (Feb 2026)**:
+  - Field team's Record Rejection modal (Step 3 - Date Selection) was hiding supply dates where the entire supplied qty had already been rejected. Admin's equivalent screen shows those dates, so a field team user doing a follow-up walk at the retailer had no visibility that the date existed in the first place.
+  - Fix: removed the `.filter(row => row.available_qty > 0)` tail from `recordRejectionAvailableDates` in `pages/field_team/Dashboard.js`. Field team now sees the same list of dates as admin. The `max={maxAllowed}` constraint on the New Qty input still prevents entering additional qty on fully-rejected rows.
+  - Also fixed an unrelated-but-blocking 500 on `/api/field-team/retailer/{id}-rejections`: `attach_credit_notes_to_rejections` crashed on legacy string entries in `adjusted_in_invoices` (data drift). Added an `isinstance(adj, dict)` guard so bad rows are skipped instead of exploding the request.
+  - Verified live: inserted a test rejection to fully reject one Sep 10 date for Coriander at Tamanna Mart, confirmed the row now renders with Supplied 14 / Existing Rej 14 (red). Cleaned up the test row after verification.
 - **COGS: added Purchase Qty column + full-column Excel export (Feb 2026)**:
   - Added a new "Purchase Qty" column to the COGS snapshot table on the admin Dashboard, positioned right after "Dispatched Qty" as requested. Values are sourced LIVE from the `procurements` collection for the target date (not from `daily_cogs.today_qty`, which only has data for one-shot-backfill dates and stays 0 for current days), converted to kg by handling the `unit` + `unit_size` fields (Kg stays as-is; Bunch/Piece/etc. are multiplied by `unit_size_g / 1000`).
   - Backend `routes/cogs_snapshot.py` now ships a `purchase_qty` field per product in the `/api/cogs/snapshot?date=...` response.

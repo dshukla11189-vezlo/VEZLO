@@ -12,6 +12,14 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Stickers & MRP: resilient variant resolver (Feb 2026)**:
+  - The two copies of `resolveVariant` in Stickers & MRP (admin RetailerOrders.js) were giving up and showing "Unknown Variant" even when the order line carried a perfectly good readable name, and were failing on IDs that only differed by case or trailing whitespace.
+  - Fix in `pages/admin/RetailerOrders.js` (both copies, kept in sync via replace_all + an individual edit for the slightly different header on the first copy):
+    1. Added a `packagingIdNormToId` map (trimmed + lowercased id -> canonical id) so case/whitespace drift on the id still resolves.
+    2. When the id doesn't resolve, fall through to a readable-name match on `packagingNameToId` even if an id was supplied.
+    3. If nothing matches but the order has a human-readable `variant_name`, display THAT instead of "Unknown Variant". Only when both id and name are empty/UUIDs do we fall to "Default".
+    4. Backend `/api/qc-packaging` limit raised from 100 to 2000 in `routes/products_packaging.py` so the full packaging list is always loaded (preview has 68, prod can grow).
+  - Verified via node unit test on the resolver (11/11 cases pass): exact id hit, case-insensitive id, whitespace id, bad id with valid name, bad id + unknown name, empty inputs, id-only, name-only, unit_piece special, bad id with no name.
 - **Retailer portal: 100% upfront retailers see gross invoice amounts (Feb 2026)**:
   - Problem: for retailers on 100% upfront collection, rejections are reconciled via separate credit notes - the invoice itself must show gross supplied figures and match the admin invoice. But the retailer portal invoice PDF and the expandable line-item table were deducting rejections per line (`billableQty = supplied - rejected`), so a Puneri Fresh Mart invoice with gross 1523 + 1985 rejections was showing negative totals.
   - Fix in `pages/retailer/Dashboard.js`:

@@ -1090,7 +1090,7 @@ async def delete_product_type(type_id: str, current_user: dict = Depends(get_cur
 # ============================================================================
 @router.get("/qc-packaging")
 async def get_qc_packaging(current_user: dict = Depends(get_current_user)):
-    packagings = await db.qc_packaging.find({}, {"_id": 0}).to_list(100)
+    packagings = await db.qc_packaging.find({}, {"_id": 0}).to_list(2000)
     return packagings
 
 

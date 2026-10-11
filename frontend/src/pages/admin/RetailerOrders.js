@@ -5591,65 +5591,70 @@ export default function RetailerOrders() {
       });
       
       // Build packaging maps for resolving variant IDs/names
-      const packagingIdToName = {};  // id -> canonical name
-      const packagingNameToId = {};  // lowercase name -> id (canonical)
+      const packagingIdToName = {};  // id -> canonical name (preserves original casing)
+      const packagingIdNormToId = {}; // trimmed+lowercase id -> canonical id
+      const packagingNameToId = {};  // trimmed+lowercase name -> canonical id
       packagings.forEach(p => {
         packagingIdToName[p.id] = p.name || '';
-        const nameLower = (p.name || '').toLowerCase();
-        if (nameLower) {
-          packagingNameToId[nameLower] = p.id;
-        }
+        const idNorm = (p.id || '').toString().trim().toLowerCase();
+        if (idNorm) packagingIdNormToId[idNorm] = p.id;
+        const nameNorm = (p.name || '').toString().trim().toLowerCase();
+        if (nameNorm) packagingNameToId[nameNorm] = p.id;
       });
-      
+
       // Function to resolve variant to canonical (id, name) pair
       const resolveVariant = (variantId, variantNameRaw) => {
         const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        
+
         // Handle special unit-based variant IDs
-        if (variantId === 'unit_piece') {
-          return { canonicalId: 'unit_piece', canonicalName: 'Pieces' };
-        }
-        if (variantId === 'unit_packet') {
-          return { canonicalId: 'unit_packet', canonicalName: 'Packets' };
-        }
-        
-        // If variantId is a valid UUID in packagings, use it directly
+        if (variantId === 'unit_piece') return { canonicalId: 'unit_piece', canonicalName: 'Pieces' };
+        if (variantId === 'unit_packet') return { canonicalId: 'unit_packet', canonicalName: 'Packets' };
+
+        const idNorm = (variantId || '').toString().trim().toLowerCase();
+        const nameNorm = (variantNameRaw || '').toString().trim().toLowerCase();
+
+        // 1) Exact id hit on the canonical map
         if (variantId && packagingIdToName[variantId]) {
           return { canonicalId: variantId, canonicalName: packagingIdToName[variantId] };
         }
-        
-        // If variantNameRaw looks like a UUID, try to resolve it
+        // 2) Case/whitespace-tolerant id hit - matches ids that are the same
+        // packaging but drifted on casing or stray whitespace
+        if (idNorm && packagingIdNormToId[idNorm]) {
+          const canonId = packagingIdNormToId[idNorm];
+          return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
+        }
+        // 3) If variantNameRaw itself is a UUID, try it as an id too (both strict
+        // and normalized)
         if (variantNameRaw && uuidPattern.test(variantNameRaw)) {
-          // First check if this UUID exists in packagings
           if (packagingIdToName[variantNameRaw]) {
             return { canonicalId: variantNameRaw, canonicalName: packagingIdToName[variantNameRaw] };
           }
-          // UUID not in packagings - check if variantId can be resolved instead
-          if (variantId && packagingIdToName[variantId]) {
-            return { canonicalId: variantId, canonicalName: packagingIdToName[variantId] };
+          if (nameNorm && packagingIdNormToId[nameNorm]) {
+            const canonId = packagingIdNormToId[nameNorm];
+            return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
           }
-          // Unresolved UUID - show "Unknown Variant" instead of the UUID
-          return { canonicalId: variantNameRaw, canonicalName: 'Unknown Variant' };
         }
-        
-        // If variantNameRaw matches a packaging name (case-insensitive), use its canonical ID
-        const variantNameLower = (variantNameRaw || '').toLowerCase();
-        if (variantNameLower && packagingNameToId[variantNameLower]) {
-          const canonicalId = packagingNameToId[variantNameLower];
-          return { canonicalId, canonicalName: packagingIdToName[canonicalId] };
+        // 4) Readable-name match. We attempt this even when a variantId was
+        // supplied but didn't resolve - the user wants the readable name on the
+        // order line to still carry the row home instead of showing "Unknown
+        // Variant".
+        if (nameNorm && !uuidPattern.test(variantNameRaw) && packagingNameToId[nameNorm]) {
+          const canonId = packagingNameToId[nameNorm];
+          return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
         }
-        
-        // Fallback: use variantId if provided, else generate a pseudo-key from the name
-        // But if it's a UUID that's not in packagings, show "Unknown Variant"
+        // 5) Last fallback: display the order's own variant_name if we have
+        // one that's not a UUID. NEVER return "Unknown Variant" when a human
+        // readable name is right there on the line item.
+        if (variantNameRaw && !uuidPattern.test(variantNameRaw)) {
+          return {
+            canonicalId: variantId || `name:${nameNorm || 'default'}`,
+            canonicalName: variantNameRaw
+          };
+        }
         if (variantId) {
-          if (uuidPattern.test(variantId) && !packagingIdToName[variantId]) {
-            return { canonicalId: variantId, canonicalName: 'Unknown Variant' };
-          }
           return { canonicalId: variantId, canonicalName: variantNameRaw || 'Default' };
         }
-        
-        // Last fallback: use the raw name as the key
-        return { canonicalId: `name:${variantNameLower || 'default'}`, canonicalName: variantNameRaw || 'Default' };
+        return { canonicalId: `name:${nameNorm || 'default'}`, canonicalName: variantNameRaw || 'Default' };
       };
       
       // Aggregate data
@@ -6143,65 +6148,70 @@ export default function RetailerOrders() {
       });
       
       // Build packaging maps for resolving variant IDs/names (same as calculateStickersData)
-      const packagingIdToName = {};  // id -> canonical name
-      const packagingNameToId = {};  // lowercase name -> id (canonical)
+      const packagingIdToName = {};  // id -> canonical name (preserves original casing)
+      const packagingIdNormToId = {}; // trimmed+lowercase id -> canonical id
+      const packagingNameToId = {};  // trimmed+lowercase name -> canonical id
       packagings.forEach(p => {
         packagingIdToName[p.id] = p.name || '';
-        const nameLower = (p.name || '').toLowerCase();
-        if (nameLower) {
-          packagingNameToId[nameLower] = p.id;
-        }
+        const idNorm = (p.id || '').toString().trim().toLowerCase();
+        if (idNorm) packagingIdNormToId[idNorm] = p.id;
+        const nameNorm = (p.name || '').toString().trim().toLowerCase();
+        if (nameNorm) packagingNameToId[nameNorm] = p.id;
       });
-      
+
       // Function to resolve variant to canonical (id, name) pair
       const resolveVariant = (variantId, variantNameRaw) => {
         const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        
+
         // Handle special unit-based variant IDs
-        if (variantId === 'unit_piece') {
-          return { canonicalId: 'unit_piece', canonicalName: 'Pieces' };
-        }
-        if (variantId === 'unit_packet') {
-          return { canonicalId: 'unit_packet', canonicalName: 'Packets' };
-        }
-        
-        // If variantId is a valid UUID in packagings, use it directly
+        if (variantId === 'unit_piece') return { canonicalId: 'unit_piece', canonicalName: 'Pieces' };
+        if (variantId === 'unit_packet') return { canonicalId: 'unit_packet', canonicalName: 'Packets' };
+
+        const idNorm = (variantId || '').toString().trim().toLowerCase();
+        const nameNorm = (variantNameRaw || '').toString().trim().toLowerCase();
+
+        // 1) Exact id hit on the canonical map
         if (variantId && packagingIdToName[variantId]) {
           return { canonicalId: variantId, canonicalName: packagingIdToName[variantId] };
         }
-        
-        // If variantNameRaw looks like a UUID, try to resolve it
+        // 2) Case/whitespace-tolerant id hit - matches ids that are the same
+        // packaging but drifted on casing or stray whitespace
+        if (idNorm && packagingIdNormToId[idNorm]) {
+          const canonId = packagingIdNormToId[idNorm];
+          return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
+        }
+        // 3) If variantNameRaw itself is a UUID, try it as an id too (both strict
+        // and normalized)
         if (variantNameRaw && uuidPattern.test(variantNameRaw)) {
-          // First check if this UUID exists in packagings
           if (packagingIdToName[variantNameRaw]) {
             return { canonicalId: variantNameRaw, canonicalName: packagingIdToName[variantNameRaw] };
           }
-          // UUID not in packagings - check if variantId can be resolved instead
-          if (variantId && packagingIdToName[variantId]) {
-            return { canonicalId: variantId, canonicalName: packagingIdToName[variantId] };
+          if (nameNorm && packagingIdNormToId[nameNorm]) {
+            const canonId = packagingIdNormToId[nameNorm];
+            return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
           }
-          // Unresolved UUID - show "Unknown Variant" instead of the UUID
-          return { canonicalId: variantNameRaw, canonicalName: 'Unknown Variant' };
         }
-        
-        // If variantNameRaw matches a packaging name (case-insensitive), use its canonical ID
-        const variantNameLower = (variantNameRaw || '').toLowerCase();
-        if (variantNameLower && packagingNameToId[variantNameLower]) {
-          const canonicalId = packagingNameToId[variantNameLower];
-          return { canonicalId, canonicalName: packagingIdToName[canonicalId] };
+        // 4) Readable-name match. We attempt this even when a variantId was
+        // supplied but didn't resolve - the user wants the readable name on the
+        // order line to still carry the row home instead of showing "Unknown
+        // Variant".
+        if (nameNorm && !uuidPattern.test(variantNameRaw) && packagingNameToId[nameNorm]) {
+          const canonId = packagingNameToId[nameNorm];
+          return { canonicalId: canonId, canonicalName: packagingIdToName[canonId] };
         }
-        
-        // Fallback: use variantId if provided, else generate a pseudo-key from the name
-        // But if it's a UUID that's not in packagings, show "Unknown Variant"
+        // 5) Last fallback: display the order's own variant_name if we have
+        // one that's not a UUID. NEVER return "Unknown Variant" when a human
+        // readable name is right there on the line item.
+        if (variantNameRaw && !uuidPattern.test(variantNameRaw)) {
+          return {
+            canonicalId: variantId || `name:${nameNorm || 'default'}`,
+            canonicalName: variantNameRaw
+          };
+        }
         if (variantId) {
-          if (uuidPattern.test(variantId) && !packagingIdToName[variantId]) {
-            return { canonicalId: variantId, canonicalName: 'Unknown Variant' };
-          }
           return { canonicalId: variantId, canonicalName: variantNameRaw || 'Default' };
         }
-        
-        // Last fallback: use the raw name as the key
-        return { canonicalId: `name:${variantNameLower || 'default'}`, canonicalName: variantNameRaw || 'Default' };
+        return { canonicalId: `name:${nameNorm || 'default'}`, canonicalName: variantNameRaw || 'Default' };
       };
       
       // Aggregate data

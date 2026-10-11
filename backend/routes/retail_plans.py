@@ -314,6 +314,15 @@ async def generate_orders_from_plans(request: GenerateOrdersRequest, current_use
                 "variant_name": product["variant_name"],
                 "quantity": product["quantity"]
             })
+
+        # Drop any catalogue-disabled products (show_on_portal=False) before
+        # persisting the indent. Covers both the manual admin-triggered plan
+        # generation and the auto-plan scheduled run.
+        from utils.catalogue import filter_disabled_catalogue_items
+        indent_items = await filter_disabled_catalogue_items(db, indent_items)
+        if not indent_items:
+            # Nothing left after the filter - skip creating an empty indent.
+            continue
         
         indent_doc = {
             "id": str(uuid.uuid4()),

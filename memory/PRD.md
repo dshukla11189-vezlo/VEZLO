@@ -12,6 +12,16 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Catalogue-disabled products: centralized exclusion across every indent-creation entry point (Feb 2026)**:
+  - Problem: `show_on_portal = False` was only enforced on the sales-based forecasting path. Field team manual indents and plan-based / auto-plan generation could still write hidden products (the flower SKUs leaked into Oct 12 indents).
+  - Fix: moved the exclusion into a shared helper at `backend/utils/catalogue.py` with two functions - `get_disabled_catalogue_product_ids(db)` and `filter_disabled_catalogue_items(db, items)`. Every indent-creation entry point now calls the filter immediately before `insert_one`:
+    - `forecasting/service.py` (sales-based): kept its local alias so the existing engine code is untouched, but it now imports from the shared module.
+    - `routes/field_team.py` (`create_indent_for_retailer`): filters `resolved_items` after variant resolution.
+    - `routes/retail_plans.py` (`generate_orders_from_plans`, covers both manual plan generation and the scheduled auto-plan run): filters the built item list and skips creating the indent if nothing survives.
+  - One-time cleanup for Oct 12 indents: shipped TWO ways so the user can pick whichever is easier on prod:
+    1. `backend/scripts/cleanup_disabled_from_oct12.py` - CLI script with `--apply` flag; defaults to dry-run; idempotent. Appends a `revision_history` entry with reason `catalogue_disabled_cleanup` and the full list of removed product ids/names.
+    2. `POST /api/admin/cleanup-disabled-from-oct12?apply_changes=true` - admin-only endpoint that returns a dry-run summary when called without the flag, and performs the same cleanup when called with it.
+  - Verified end-to-end on preview: seeded a test Oct 12 indent with 2 disabled + 1 enabled item. Dry run flagged `2/3 to drop`. Apply left exactly `Beetroot` (the enabled item). Re-run reported `Nothing to clean up`. Admin endpoint returns the same shape as the CLI.
 - **Stickers & MRP: resilient variant resolver (Feb 2026)**:
   - The two copies of `resolveVariant` in Stickers & MRP (admin RetailerOrders.js) were giving up and showing "Unknown Variant" even when the order line carried a perfectly good readable name, and were failing on IDs that only differed by case or trailing whitespace.
   - Fix in `pages/admin/RetailerOrders.js` (both copies, kept in sync via replace_all + an individual edit for the slightly different header on the first copy):

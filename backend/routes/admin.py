@@ -493,7 +493,85 @@ async def rebuild_forecasts(current_user: dict = Depends(get_current_user)):
     except Exception as e:
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Forecast pipeline failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/admin/cleanup-disabled-from-oct12")
+async def cleanup_disabled_from_oct12(
+    apply_changes: bool = False,
+    current_user: dict = Depends(get_current_user),
+):
+    """One-time cleanup endpoint: strip catalogue-disabled products (e.g. the
+    hidden flower SKUs) from the 2026-10-12 indents that were created before
+    the shared `filter_disabled_catalogue_items` safety net was in place.
+
+    Call with `?apply_changes=true` to actually mutate. Without it, returns a
+    dry-run summary so the admin can preview what will change. Idempotent -
+    safe to re-run.
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    from datetime import datetime, timezone
+    from utils.catalogue import get_disabled_catalogue_product_ids
+
+    disabled = await get_disabled_catalogue_product_ids(db)
+
+    indents = await db.retailer_indents.find(
+        {"indent_date": {"$regex": "^2026-10-12"}},
+        {"_id": 0, "id": 1, "retailer_name": 1, "items": 1, "revision_history": 1},
+    ).to_list(5000)
+
+    affected = []
+    for ind in indents:
+        bad = [it for it in (ind.get("items") or []) if it.get("product_id") in disabled]
+        if bad:
+            affected.append((ind, bad))
+
+    summary = {
+        "disabled_product_count": len(disabled),
+        "oct12_indent_count": len(indents),
+        "indents_with_disabled_items": len(affected),
+        "preview": [
+            {
+                "indent_id": ind.get("id"),
+                "retailer_name": ind.get("retailer_name"),
+                "items_before": len(ind.get("items") or []),
+                "to_remove": sorted({it.get("product_name") or "?" for it in bad}),
+            }
+            for ind, bad in affected[:50]
+        ],
+    }
+
+    if not apply_changes or not affected:
+        summary["applied"] = False
+        return summary
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cleaned = 0
+    for ind, bad in affected:
+        kept = [it for it in (ind.get("items") or []) if it.get("product_id") not in disabled]
+        rev = list(ind.get("revision_history") or [])
+        rev.append({
+            "revised_at": now_iso,
+            "revised_by": current_user.get("user_id") or "system",
+            "revised_by_role": "admin",
+            "revised_by_name": current_user.get("name") or "admin cleanup endpoint",
+            "previous_item_count": len(ind.get("items") or []),
+            "new_item_count": len(kept),
+            "removed_product_ids": [it.get("product_id") for it in bad],
+            "removed_product_names": sorted({it.get("product_name") or "?" for it in bad}),
+            "reason": "catalogue_disabled_cleanup",
+        })
+        await db.retailer_indents.update_one(
+            {"id": ind["id"]},
+            {"$set": {"items": kept, "revision_history": rev}},
+        )
+        cleaned += 1
+
+    summary["applied"] = True
+    summary["cleaned"] = cleaned
+    return summary
 
 
 @router.get("/admin/forecast-status")

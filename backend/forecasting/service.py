@@ -683,26 +683,13 @@ async def get_order_suggestions(
 # =============================================================================
 # Auto-Indent generation (v2 engine)
 # =============================================================================
-async def _get_disabled_catalogue_product_ids(db) -> set:
-    """Return the set of product_ids marked show_on_portal=False on the
-    retailer_catalogue. Auto-indent generation must NEVER surface these,
-    because the retailer cannot see or edit them from the portal - the
-    admin has explicitly hidden them.
-
-    Products missing from retailer_catalogue are treated as ENABLED (the
-    default state before an admin has toggled anything), so we look at
-    `show_on_portal == False` specifically, not "!= True".
-    """
-    disabled = set()
-    cursor = db.retailer_catalogue.find(
-        {"show_on_portal": False},
-        {"_id": 0, "product_id": 1},
-    )
-    async for doc in cursor:
-        pid = doc.get("product_id")
-        if pid:
-            disabled.add(pid)
-    return disabled
+# NOTE: this used to carry its own copy of _get_disabled_catalogue_product_ids.
+# The logic has been promoted to `utils.catalogue.get_disabled_catalogue_product_ids`
+# so every indent-creation entry point (sales-based forecasting, field team,
+# plan-based generation, auto-plan generation) shares the same source of truth.
+# This local alias is kept so existing callers inside this module continue to
+# work without any surface-level change.
+from utils.catalogue import get_disabled_catalogue_product_ids as _get_disabled_catalogue_product_ids
 
 
 def _split_closing_across_variants(closing_qty: int, variants: list) -> list:

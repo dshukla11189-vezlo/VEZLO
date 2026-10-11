@@ -576,6 +576,12 @@ async def create_indent_for_retailer(
                 item_dict["variant_name"] = "Kg"
         
         resolved_items.append(item_dict)
+
+    # Drop any item whose product is catalogue-disabled (show_on_portal=False).
+    # Mirrors the same safety net used by the sales-based auto-indent engine so
+    # a hidden product can never slip into an indent via the field team path.
+    from utils.catalogue import filter_disabled_catalogue_items
+    resolved_items = await filter_disabled_catalogue_items(db, resolved_items)
     
     from models import RetailerIndent
     

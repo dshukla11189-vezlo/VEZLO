@@ -12,6 +12,19 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Auto-allocation rewritten: unit-by-unit two-pass, planned stock never wasted (Feb 2026)**:
+  - Problem: the old `_run_auto_allocation` allocated at the TOTAL-pool level and then split per retailer at the end. If a retailer's requested size was out of stock, their unfilled qty stranded even when other sizes had surplus. Leftover planned stock could sit un-allocated.
+  - Rewrite (`routes/dispatch_planning.py :: _run_auto_allocation`):
+    - **PASS 1 (ordered sizes)** - unit-by-unit through Steps 1-3. Each unit may only come from a size the retailer can actually take:
+      - (a) weight-size order lines → only that exact matched stock key
+      - (b) unit-type (`Pieces`/`Packets`, `unit_piece`/`unit_packet`) or blank-size lines → flexible, any size; prefer a key they already have stock on, else the key with most stock
+      - (c) multi-size retailer → each unit goes to the ordered size with the most still-unfilled qty; Step-3 extras only come from the retailer's ordered sizes
+    - **PASS 2 (leftover sweep)** - if any stock still remains:
+      - First fill retailers still below their full indent (any size, prefer size they already have, else max stock), lowest rejection first
+      - Then round-robin the rest 1 unit at a time, lowest rejection first, until every planned unit is allocated. Only retailers who ordered this product receive anything.
+    - MRP on each emitted row is the MRP of the size actually given (so Pass-2 cross-variant rows pick up the leftover variant's own MRP, not the retailer's ordered variant's). Rows with 0 allocation still emit a single placeholder row (preserves current frontend grid behaviour); zero-indent retailers excluded.
+  - Endpoint, request/response, and everything outside `_run_auto_allocation` untouched. No frontend or data-model changes.
+  - Tests: 6 pre-existing tests that assumed leftover stock stays un-allocated were updated per the brief (`test_variant_indent_mismatch_no_spillover`; the 3 tests in `test_variant_split_no_unordered_spillover.py`; `test_auto_allocation_matches_near_identical_variant_names` and `test_auto_allocation_still_strands_truly_unmatchable_variants`). All 45 variant / allocation / normalization / weight-resolution tests pass green.
 - **Variant reconciliation now matches on actual weight, not label text (Feb 2026)**:
   - Problem: the previous normaliser merged labels by text form - which risked collapsing visually similar but semantically different sizes. PO call: match MUST be on the actual size (grams) resolved from the catalogue; 500gm and 1000gm must NEVER collide; labels like 'Pieces'/'Packets' must resolve via `retailer_catalogue.purchase_weight_variant` to a real weight.
   - Fix - shared resolver + swap-in cascade:

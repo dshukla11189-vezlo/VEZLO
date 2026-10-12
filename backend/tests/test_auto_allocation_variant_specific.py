@@ -131,10 +131,11 @@ def test_no_variant_indents_falls_back_to_legacy():
 
 def test_variant_indent_mismatch_no_spillover():
     """Retailer indented 5x 500g but staff only planned 1kg stock. Under the
-    updated Feb-2026 rule, the retailer's extra must NEVER leak onto a variant
-    they didn't order - so they get 0 instead of a phantom 1kg line. The
-    shortage is surfaced to admin as an un-filled ask rather than a
-    silently-reassigned variant."""
+    Feb-2026 rewrite, Pass 1 (ordered-size) still refuses to spill - D's
+    weight-locked line never matches 1kg. But Pass 2 now sweeps the leftover
+    stock to retailers still below their full indent (D ordered this product,
+    so they qualify), from any size. Result: D now receives all 5 of the
+    1kg leftover instead of being stranded, with the MRP of the 1kg row."""
     variants = [
         {"variant": "1kg", "variant_id": "V1000", "mrp": 40, "planned_qty": 5},
     ]
@@ -151,14 +152,15 @@ def test_variant_indent_mismatch_no_spillover():
     rej = {"D": 5.0}
     result = _run_auto_allocation(variants, retailers, category_map={}, rejection_pct_map=rej)
 
-    # No phantom 1kg line - the retailer never ordered that variant.
-    assert _qty_for_variant("D", "1kg", result) == 0, \
-        f"Must not spill onto unordered variant, got {result}"
-    # And no 500g line either, because there's no 500g in the pool.
+    rows_d = _rows_for("D", result)
+    # Pass 2 fills D from the only available size (1kg).
+    assert len(rows_d) == 1, f"Expected 1 row for D, got {rows_d}"
+    assert rows_d[0]["variant"] == "1kg"
+    assert rows_d[0]["variant_id"] == "V1000"
+    assert rows_d[0]["planned_qty"] == 5.0
+    assert rows_d[0]["mrp"] == 40  # MRP of the size actually given
+    # Still no phantom 500g row - that size has zero stock.
     assert _qty_for_variant("D", "500g", result) == 0
-    # Retailer D must simply not appear in the result list - no phantom row.
-    assert not _rows_for("D", result), \
-        f"Retailer with un-matchable variant_indents should be skipped, got {result}"
 
 
 def test_multi_variant_shortage_with_competing_retailers():

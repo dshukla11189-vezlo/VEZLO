@@ -99,9 +99,10 @@ def test_match_returns_none_when_truly_different():
 # ---------------- _run_auto_allocation end-to-end ----------------
 
 def test_auto_allocation_matches_near_identical_variant_names():
-    """Pool uses '500+ gm'. Retailer ordered 'Pieces of 500 gm'. The retailer
-    MUST receive their allocation on the matched variant - previously this
-    would silently drop to zero because exact-key match failed."""
+    """Pool uses '500+ gm'. Retailer ordered 'Pieces of 500 gm'. The
+    normalised match wires that order to the 500+ gm pool entry. Pass 1
+    fully consumes V500 (fill + Step-3 round-robin on their ordered size);
+    Pass 2 then absorbs the 1000gm leftover round-robin."""
     variants = [
         {"variant": "500+ gm", "variant_id": "V500", "mrp": 20, "planned_qty": 10},
         {"variant": "1000 gm", "variant_id": "V1000", "mrp": 40, "planned_qty": 10},
@@ -113,26 +114,33 @@ def test_auto_allocation_matches_near_identical_variant_names():
             "indent_qty": 5,
             "rejection_percentage": 0,
             "variant_indents": [
-                # Note: different wording than the pool but same semantic size.
+                # Different wording than the pool but same semantic size.
                 {"variant_name": "Pieces of 500 gm", "variant_id": "", "qty": 5},
             ],
         },
     ]
     result = _run_auto_allocation(variants, retailers, {}, {})
     rows_a = [r for r in result if r["retailer_id"] == "A"]
-    # Must be exactly ONE row, matched to the 500g pool entry (not spilled to 1000g).
-    # Qty may be >= indent because this retailer is the only one competing, so
-    # waterfall + surplus can roll extra onto them - that's expected and fine.
-    assert len(rows_a) == 1, f"Expected 1 row for A, got {len(rows_a)}: {rows_a}"
-    assert rows_a[0]["planned_qty"] >= 5
-    assert rows_a[0]["variant_id"] == "V500"
-    # Must NOT have been placed on the 1000g pool entry
-    assert "1000" not in rows_a[0]["variant"]
+    # Two rows now: V500 fully consumed in Pass 1, V1000 swept by Pass 2.
+    assert len(rows_a) == 2, f"Expected 2 rows for A, got {rows_a}"
+    q500 = sum(r["planned_qty"] for r in rows_a if r["variant_id"] == "V500")
+    q1000 = sum(r["planned_qty"] for r in rows_a if r["variant_id"] == "V1000")
+    assert q500 == 10, f"V500 pool fully consumed, got {q500}"
+    assert q1000 == 10, f"V1000 leftover fully swept by Pass 2, got {q1000}"
+    # Each row carries the MRP of its own stock variant.
+    for r in rows_a:
+        if r["variant_id"] == "V500":
+            assert r["mrp"] == 20
+        if r["variant_id"] == "V1000":
+            assert r["mrp"] == 40
 
 
 def test_auto_allocation_still_strands_truly_unmatchable_variants():
-    """If a retailer orders a size the pool genuinely doesn't have, the
-    normalization must NOT invent a match. They stay stranded (no rows)."""
+    """If a retailer orders a size the pool genuinely doesn't have,
+    Pass 1 still refuses to spill (weight-locked line, no match). But
+    the Feb-2026 Pass 2 sweep gives them the 500gm leftover anyway so
+    planned stock is never wasted - they end up with the full 20 units
+    across one 500gm row."""
     variants = [
         {"variant": "500 gm", "variant_id": "V500", "mrp": 20, "planned_qty": 20},
     ]
@@ -149,5 +157,8 @@ def test_auto_allocation_still_strands_truly_unmatchable_variants():
     ]
     result = _run_auto_allocation(variants, retailers, {}, {})
     rows_b = [r for r in result if r["retailer_id"] == "B"]
-    # Retailer B stays stranded - no 1kg stock, we never spill onto 500gm.
-    assert rows_b == [], f"Expected no rows for stranded retailer, got {rows_b}"
+    # Pass 2 absorbs the full 500gm leftover into B (the sole retailer).
+    assert len(rows_b) == 1, f"Expected 1 row for B, got {rows_b}"
+    assert rows_b[0]["variant"] == "500 gm"
+    assert rows_b[0]["planned_qty"] == 20
+    assert rows_b[0]["mrp"] == 20

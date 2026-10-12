@@ -918,189 +918,296 @@ def _run_auto_allocation(
     category_map: dict,
     rejection_pct_map: dict,
 ) -> list:
-    """Priority allocation algorithm.
+    """Variant-aware priority allocation (Feb 2026 rewrite).
 
-    Uniform for all retailers (Gold no longer gets special priority).
+    Retailers are ordered by LOWEST lifetime rejection %; ties keep the
+    input order. The outer rules are unchanged:
+      STEP 1 - ceil(indent/2) to each retailer.
+      STEP 2 - top up to full indent.
+      STEP 3 - 1-unit round-robin extras, lowest-rejection first.
 
-    STEP 1 - "Fair 50% base": walk retailers in order of LOWEST rejection %
-      and give each `ceil(indent_qty / 2)` from the pool. If the pool runs
-      out mid-step, later retailers get 0 for this step (they'll compete in
-      step 2 with whatever is left, which is nothing here - so this is a
-      hard shortage case).
+    New wrinkle: steps 1-3 run UNIT-BY-UNIT and each unit may only come
+    from a size the retailer can take.
 
-    STEP 2 - "Waterfall by rejection %": with the pool still positive,
-      sort retailers by LOWEST rejection %. Top up each retailer all the
-      way to their FULL indent one at a time before moving to the next.
+    PASS 1 (ordered sizes):
+      (a) A weight-size order line can only draw from THAT exact size.
+      (b) A unit-type order line (variant_id ``unit_piece``/``unit_packet``
+          or name ``Pieces``/``Packets``) or a line with a blank size can
+          draw from ANY size - prefer a size the retailer already has,
+          else the size with the most stock remaining.
+      (c) When a retailer orders two sizes, each unit goes to the size
+          with the most still-unfilled quantity. Step-3 extras come only
+          from the retailer's ordered sizes that still have stock.
 
-    STEP 3 - "Surplus": if the pool still has stock after every retailer
-      reached their indent, round-robin the leftover 1 unit at a time in
-      order of lowest rejection %.
+    PASS 2 (leftover):
+      If any stock is still left, first fill retailers still below their
+      full indent (lowest rejection first) from any size (prefer one they
+      already have, else the size with the most stock). Then hand out the
+      rest 1 unit at a time round-robin, lowest rejection first, until
+      every unit is allocated. Only retailers who ordered this product
+      receive anything.
+
+    Each emitted row carries the MRP of the size actually given.
 
     variants:  [{variant, variant_id, mrp, planned_qty}]
-    retailers: [{retailer_id, retailer_name, indent_qty}]
+    retailers: [{retailer_id, retailer_name, indent_qty, variant_indents?}]
     Returns  : [{retailer_id, retailer_name, indent_qty, planned_qty, variant, variant_id, mrp}]
     """
-    # Only participate if indent > 0
     eligible = [r for r in retailers if float(r.get("indent_qty") or 0) > 0]
     if not eligible or not variants:
         return []
 
-    total_pool = sum(float(v.get("planned_qty") or 0) for v in variants)
+    # ---- stock, keyed by variant_id (fallback: variant name) ----
+    stock_items = []
+    for v in variants:
+        raw_key = (v.get("variant_id") or v.get("variant") or "").strip()
+        key = raw_key or f"__anon_{len(stock_items)}"
+        stock_items.append({
+            "key": key,
+            "variant": v.get("variant") or "",
+            "variant_id": v.get("variant_id") or "",
+            "mrp": float(v.get("mrp") or 0),
+            "remaining": float(v.get("planned_qty") or 0),
+        })
+    stock_by_key = {s["key"]: s for s in stock_items}
+    total_pool = sum(s["remaining"] for s in stock_items)
     if total_pool <= 0:
         return []
 
     def rej(rid):
         return float(rejection_pct_map.get(rid, 100.0))
 
-    allocations = {r["retailer_id"]: 0.0 for r in eligible}
-    pool = float(total_pool)
+    # ---- classify each retailer's lines into locked (weight-size) caps
+    # per key and a flexible (unit-type / blank) overall cap. Retailers
+    # without variant_indents at all are treated as entirely flexible so
+    # the legacy single-variant path keeps working.
+    _UNIT_NAMES = {"pieces", "packets", "piece", "packet", "pcs", "pkts"}
+    _UNIT_IDS = {"unit_piece", "unit_packet"}
 
-    # Order everyone by lowest rejection % once - used by all 3 steps.
+    locked_caps: dict = {r["retailer_id"]: {} for r in eligible}
+    flexible_cap: dict = {r["retailer_id"]: 0.0 for r in eligible}
+    for r in eligible:
+        rid = r["retailer_id"]
+        vis = r.get("variant_indents") or []
+        if not vis:
+            flexible_cap[rid] = float(r.get("indent_qty") or 0)
+            continue
+        for vi in vis:
+            qty = float(vi.get("qty") or 0)
+            if qty <= 0:
+                continue
+            vid = (vi.get("variant_id") or "").strip()
+            vname = (vi.get("variant_name") or vi.get("variant") or "")
+            name_lower = vname.strip().lower()
+            is_unit = (vid in _UNIT_IDS) or (name_lower in _UNIT_NAMES)
+            is_blank = (not vid) and (not name_lower)
+            if is_unit or is_blank:
+                flexible_cap[rid] += qty
+                continue
+            # Weight-size: resolve to a stock key.
+            matched = _match_variant_in_stock(vi, stock_items)
+            if matched:
+                mkey = matched["key"]
+                locked_caps[rid][mkey] = locked_caps[rid].get(mkey, 0.0) + qty
+            # No match -> that qty cannot land in Pass 1. Pass 2 will try.
+
+    filled: dict = {r["retailer_id"]: {s["key"]: 0.0 for s in stock_items} for r in eligible}
+    flex_used: dict = {r["retailer_id"]: 0.0 for r in eligible}
+
+    def retailer_total(rid):
+        return sum(filled[rid].values())
+
+    def charge_unit(rid, k, amount=1.0):
+        """Decrement one unit of `k` from stock and credit it to filled[rid].
+        Accounts the unit against the retailer's locked cap first (if any
+        unfilled locked cap on that key), else against their flexible cap."""
+        stock_by_key[k]["remaining"] -= amount
+        prior = filled[rid][k]
+        filled[rid][k] = prior + amount
+        cap_here = locked_caps[rid].get(k, 0.0)
+        locked_room = max(0.0, cap_here - prior)
+        if locked_room >= amount:
+            return  # fully absorbed by the locked cap
+        flex_used[rid] += (amount - locked_room)
+
+    def _best_locked_for(rid):
+        """Weight-locked key with the largest still-unfilled gap and stock > 0.
+        Ties broken by first-appearance order in locked_caps[rid]."""
+        best = None
+        best_unfilled = 0.0
+        for k, cap in locked_caps[rid].items():
+            if stock_by_key[k]["remaining"] <= 0:
+                continue
+            unfilled = cap - filled[rid][k]
+            if unfilled > best_unfilled:
+                best_unfilled = unfilled
+                best = k
+        return best
+
+    def _best_flex_any(rid):
+        """Any stock key: prefer one the retailer already has stock on
+        (filled > 0), else the key with the most remaining stock. Ties
+        broken by first-appearance order in stock_items."""
+        prefer = None
+        prefer_stock = 0.0
+        fallback = None
+        fallback_stock = 0.0
+        for s in stock_items:
+            if s["remaining"] <= 0:
+                continue
+            k = s["key"]
+            if filled[rid][k] > 0 and s["remaining"] > prefer_stock:
+                prefer_stock = s["remaining"]
+                prefer = k
+            if s["remaining"] > fallback_stock:
+                fallback_stock = s["remaining"]
+                fallback = k
+        return prefer or fallback
+
+    def pick_pass1(rid):
+        """Pick a stock key for one Pass-1 unit. Locked lines win first;
+        flexible budget is spent on 'size they already have, else max stock'."""
+        lk = _best_locked_for(rid)
+        if lk is not None:
+            return lk
+        if flexible_cap[rid] - flex_used[rid] > 1e-9:
+            return _best_flex_any(rid)
+        return None
+
+    def pick_pass1_step3(rid):
+        """Step 3 extras: only from the retailer's ordered sizes that still
+        have stock. For a retailer with locked_caps, 'ordered sizes' are
+        those keys. For a pure-flex retailer (no locked keys), any key with
+        stock is on-plate - preferring one they already have, else max stock."""
+        if locked_caps[rid]:
+            best = None
+            best_stock = 0.0
+            for k in locked_caps[rid]:
+                s = stock_by_key[k]
+                if s["remaining"] > best_stock:
+                    best_stock = s["remaining"]
+                    best = k
+            return best
+        if flexible_cap[rid] > 0:
+            return _best_flex_any(rid)
+        return None
+
+    def pick_pass2(rid):
+        """Pass 2 pick: any stock key, prefer one the retailer already has
+        stock on, else max-stock key."""
+        return _best_flex_any(rid)
+
     by_rej = sorted(eligible, key=lambda r: rej(r["retailer_id"]))
 
-    # STEP 1: 50% (ceil) of indent to each retailer, iterating in
-    # rejection-% order. Capped so we never overshoot the indent (e.g.
-    # indent=1 -> ceil(0.5)=1 which equals the indent).
+    # ---- PASS 1 Step 1: ceil(indent/2) ----
     for r in by_rej:
-        if pool <= 0.001:
-            break
+        rid = r["retailer_id"]
         indent = float(r.get("indent_qty") or 0)
-        half = min(indent, float(math.ceil(indent / 2.0)))
-        give = min(half, pool)
-        if give <= 0:
-            continue
-        allocations[r["retailer_id"]] += give
-        pool -= give
+        target = min(indent, float(math.ceil(indent / 2.0)))
+        while retailer_total(rid) + 1e-9 < target:
+            k = pick_pass1(rid)
+            if not k:
+                break
+            charge_unit(rid, k, 1.0)
 
-    # STEP 2: waterfall by lowest rejection %. Fully top up each retailer
-    # to their FULL indent before moving to the next.
-    if pool > 0.001:
+    # ---- PASS 1 Step 2: top up to full indent ----
+    for r in by_rej:
+        rid = r["retailer_id"]
+        indent = float(r.get("indent_qty") or 0)
+        while retailer_total(rid) + 1e-9 < indent:
+            k = pick_pass1(rid)
+            if not k:
+                break
+            charge_unit(rid, k, 1.0)
+
+    # ---- PASS 1 Step 3: round-robin extras from ordered sizes ----
+    while any(s["remaining"] > 0 for s in stock_items):
+        distributed = False
         for r in by_rej:
-            if pool <= 0.001:
-                break
-            need = float(r.get("indent_qty") or 0) - allocations[r["retailer_id"]]
-            if need <= 0.001:
+            k = pick_pass1_step3(r["retailer_id"])
+            if not k:
                 continue
-            give = min(need, pool)
-            allocations[r["retailer_id"]] += give
-            pool -= give
-
-    # STEP 3: surplus. Round-robin 1 unit at a time in rejection-% order.
-    if pool > 0.001:
-        while pool > 0.001:
-            distributed = False
-            for r in by_rej:
-                if pool <= 0.001:
-                    break
-                give = min(1.0, pool)
-                allocations[r["retailer_id"]] += give
-                pool -= give
-                distributed = True
-            if not distributed:
+            charge_unit(r["retailer_id"], k, 1.0)
+            distributed = True
+            if not any(s["remaining"] > 0 for s in stock_items):
                 break
+        if not distributed:
+            break
 
-    # STEP (e) Variant assignment.
-    # Priority:
-    #   1. If the retailer's indent covered specific variants (variant_indents),
-    #      split their allocated qty across those variants proportionally.
-    #   2. Otherwise fall back to the legacy single-variant assignment where
-    #      we pick the variant with enough remaining stock to cover the qty.
-    # Sort retailers by allocation qty DESC so bigger ones grab whole variants first
-    variant_stock = [
-        {
-            "variant": v.get("variant") or "",
-            "variant_id": v.get("variant_id") or "",
-            "mrp": float(v.get("mrp") or 0),
-            "remaining": float(v.get("planned_qty") or 0),
-        }
-        for v in variants
-    ]
+    # ---- PASS 2a: fill retailers still below indent from ANY size ----
+    for r in by_rej:
+        rid = r["retailer_id"]
+        indent = float(r.get("indent_qty") or 0)
+        while retailer_total(rid) + 1e-9 < indent:
+            k = pick_pass2(rid)
+            if not k:
+                break
+            stock_by_key[k]["remaining"] -= 1.0
+            filled[rid][k] += 1.0
+            # Pass 2 is cross-variant - account against flex for bookkeeping,
+            # though no cap applies in this phase.
+            flex_used[rid] += 1.0
 
+    # ---- PASS 2b: round-robin leftover across any size ----
+    while any(s["remaining"] > 0 for s in stock_items):
+        distributed = False
+        for r in by_rej:
+            rid = r["retailer_id"]
+            k = pick_pass2(rid)
+            if not k:
+                continue
+            stock_by_key[k]["remaining"] -= 1.0
+            filled[rid][k] += 1.0
+            flex_used[rid] += 1.0
+            distributed = True
+            if not any(s["remaining"] > 0 for s in stock_items):
+                break
+        if not distributed:
+            break
+
+    # ---- Emit rows. One row per (retailer, key) with planned_qty > 0.
+    # indent_qty sits on the retailer's largest row; the rest carry 0.
+    # Retailers who ended up with 0 still emit a single 0-row carrying
+    # the first stock entry (preserves current frontend grid behaviour).
     result = []
-    for rid, qty in sorted(allocations.items(), key=lambda kv: -kv[1]):
-        qty = round(qty, 3)
-        retailer = next(r for r in eligible if r["retailer_id"] == rid)
-        if qty <= 0:
+    # Retailers sorted by total allocation DESC so the heavier recipients
+    # appear first in the output (matches legacy ordering).
+    totals = [(r, retailer_total(r["retailer_id"])) for r in eligible]
+    totals.sort(key=lambda t: -t[1])
+
+    for r, tot in totals:
+        rid = r["retailer_id"]
+        retailer_name = r.get("retailer_name", "")
+        indent = float(r.get("indent_qty") or 0)
+        if tot <= 1e-9:
+            s0 = stock_items[0]
             result.append({
                 "retailer_id": rid,
-                "retailer_name": retailer.get("retailer_name", ""),
-                "indent_qty": float(retailer.get("indent_qty") or 0),
+                "retailer_name": retailer_name,
+                "indent_qty": indent,
                 "planned_qty": 0,
-                "variant": variant_stock[0]["variant"] if variant_stock else "",
-                "variant_id": variant_stock[0]["variant_id"] if variant_stock else "",
-                "mrp": variant_stock[0]["mrp"] if variant_stock else 0,
+                "variant": s0["variant"],
+                "variant_id": s0["variant_id"],
+                "mrp": s0["mrp"],
             })
             continue
-
-        # Rule 1: honor per-variant indent breakdown (e.g. 10 pkts 500g + 15 pkts 1kg)
-        split_rows = _split_alloc_across_variants(qty, retailer.get("variant_indents") or [], variant_stock)
-        if split_rows:
-            # Emit one row per assigned variant. Indent_qty rides on the first row only.
-            for i, sr in enumerate(split_rows):
-                result.append({
-                    "retailer_id": rid,
-                    "retailer_name": retailer.get("retailer_name", ""),
-                    "indent_qty": float(retailer.get("indent_qty") or 0) if i == 0 else 0,
-                    "planned_qty": sr["planned_qty"],
-                    "variant": sr["variant"],
-                    "variant_id": sr["variant_id"],
-                    "mrp": sr["mrp"],
-                })
-            # If split_rows under-served the retailer (their requested variants
-            # ran out of stock during the per-variant walk), the shortfall
-            # STAYS with them as an un-filled ask. We do NOT spill onto other
-            # variants - a retailer who ordered Tomato 500+ gm must never get
-            # a Tomato 1000+ gm line emitted (it would show up as a zero-order
-            # row in the grid). The surplus / variant-split rules keep a
-            # retailer's extras on the variants they actually ordered.
-            continue
-
-        # If the retailer DID specify variant_indents but every one of their
-        # requested variants was empty in the pool, we skip them entirely.
-        # Emit nothing - no phantom line on a variant they didn't ask for.
-        if retailer.get("variant_indents"):
-            continue
-
-        # Rule 2: legacy - prefer a variant that has ENOUGH remaining to take the WHOLE qty.
-        # Only reached when the retailer has NO variant_indents at all (legacy indent
-        # without per-variant breakdown), so any variant is a valid assignment.
-        chosen = None
-        for v in variant_stock:
-            if v["remaining"] + 1e-6 >= qty:
-                chosen = v
-                break
-        if chosen is not None:
-            chosen["remaining"] -= qty
-            result.append({
+        rows = []
+        for s in stock_items:  # preserve stock input order for ties
+            qty = filled[rid][s["key"]]
+            if qty <= 1e-9:
+                continue
+            rows.append({
                 "retailer_id": rid,
-                "retailer_name": retailer.get("retailer_name", ""),
-                "indent_qty": float(retailer.get("indent_qty") or 0),
-                "planned_qty": qty,
-                "variant": chosen["variant"],
-                "variant_id": chosen["variant_id"],
-                "mrp": chosen["mrp"],
+                "retailer_name": retailer_name,
+                "indent_qty": 0.0,
+                "planned_qty": round(qty, 3),
+                "variant": s["variant"],
+                "variant_id": s["variant_id"],
+                "mrp": s["mrp"],
             })
-        else:
-            # No single variant has enough. Split across variants (largest-remaining first).
-            variant_stock.sort(key=lambda v: -v["remaining"])
-            need = qty
-            for v in variant_stock:
-                if need <= 0.001:
-                    break
-                take = min(v["remaining"], need)
-                if take <= 0:
-                    continue
-                result.append({
-                    "retailer_id": rid,
-                    "retailer_name": retailer.get("retailer_name", ""),
-                    "indent_qty": float(retailer.get("indent_qty") or 0) if need == qty else 0,
-                    "planned_qty": round(take, 3),
-                    "variant": v["variant"],
-                    "variant_id": v["variant_id"],
-                    "mrp": v["mrp"],
-                })
-                v["remaining"] -= take
-                need -= take
+        rows.sort(key=lambda row: -row["planned_qty"])
+        rows[0]["indent_qty"] = indent
+        result.extend(rows)
 
     return result
 

@@ -22,6 +22,7 @@ from dependencies import (
     HINDI_PRODUCT_NAMES,
     can_edit_products,
 )
+from utils.variant_key import normalize_variant_key
 from models import (
     Product,
     ProductCreate,
@@ -1095,7 +1096,7 @@ async def get_qc_packaging(current_user: dict = Depends(get_current_user)):
 
 
 @router.post("/qc-packaging")
-async def create_qc_packaging(name: str, weight_gm: float = 0, verticals: str = "both", current_user: dict = Depends(get_current_user)):
+async def create_qc_packaging(name: str, weight_gm: float = 0, verticals: str = "both", force: bool = False, current_user: dict = Depends(get_current_user)):
     if not can_edit_products(current_user):
         raise HTTPException(status_code=403, detail="Not authorized")
     
@@ -1112,6 +1113,31 @@ async def create_qc_packaging(name: str, weight_gm: float = 0, verticals: str = 
     else:
         vertical_list = ['qc', 'retail']
     
+    # Near-duplicate guard. We normalise the new name and compare against
+    # every existing packaging's normalised key. On a hit we SOFT-WARN:
+    # - If the caller did not pass ``force=true``, we refuse the create and
+    #   return 409 with the existing match so the UI can prompt the admin.
+    # - If the caller re-sends with ``force=true`` (user confirmed), we go
+    #   ahead and create the duplicate.
+    nkey_new = normalize_variant_key(name)
+    duplicate = None
+    if nkey_new and not force:
+        existing = await db.qc_packaging.find({}, {"_id": 0}).to_list(2000)
+        for pkg in existing:
+            if normalize_variant_key(pkg.get("name", "")) == nkey_new:
+                duplicate = pkg
+                break
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "NEAR_DUPLICATE_PACKAGING",
+                "message": f"A near-identical packaging '{duplicate.get('name')}' already exists. Re-submit with ?force=true to create anyway.",
+                "existing": duplicate,
+                "normalized_key": nkey_new,
+            },
+        )
+
     packaging = {
         "id": str(uuid.uuid4()),
         "name": name,

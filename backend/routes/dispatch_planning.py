@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from dependencies import get_current_user, db
+from utils.variant_key import normalize_variant_key
 
 router = APIRouter()
 
@@ -757,17 +758,41 @@ async def _lifetime_rejection_pct_for_product(product_id: str) -> dict:
 
 def _match_variant_in_stock(variant_indent: dict, variant_stock: list) -> Optional[dict]:
     """Match a retailer's variant_indent entry to one of the pool's variant
-    stock entries by variant_id first, then case-insensitive variant name."""
+    stock entries.
+
+    Priority (first hit wins):
+      1. Exact variant_id match (unchanged - clean primary path).
+      2. Case-insensitive exact name match (legacy behaviour, still useful
+         when both sides already share identical lowercase names).
+      3. Normalised-key match using ``normalize_variant_key`` so near-
+         identical sizes resolve together: '500+ gm' / '500 gm' / '500gm' /
+         'Pieces of 500+ gm' / 'Packets of 500 gm' all land on the same
+         pool entry.
+
+    Returns the matched pool entry (dict) or None if nothing matched.
+    """
     vid = (variant_indent.get("variant_id") or "").strip()
-    vname = (variant_indent.get("variant_name") or "").strip().lower()
+    vname_raw = variant_indent.get("variant_name") or ""
+    vname_lower = vname_raw.strip().lower()
+    # 1. Exact id match
     if vid:
         for s in variant_stock:
             if (s.get("variant_id") or "") == vid:
                 return s
-    if vname:
+    # 2. Exact lowercase name match (keeps the previous tight path for
+    # already-aligned data).
+    if vname_lower:
         for s in variant_stock:
-            if ((s.get("variant") or "").strip().lower()) == vname:
+            if ((s.get("variant") or "").strip().lower()) == vname_lower:
                 return s
+    # 3. Normalised-key fallback - handles near-identical sizes and free-text
+    # prefixes like 'Pieces of' / 'Packets of'.
+    if vname_raw:
+        nkey = normalize_variant_key(vname_raw)
+        if nkey:
+            for s in variant_stock:
+                if normalize_variant_key(s.get("variant") or "") == nkey:
+                    return s
     return None
 
 

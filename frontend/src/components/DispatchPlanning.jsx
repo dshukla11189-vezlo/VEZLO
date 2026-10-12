@@ -1074,6 +1074,15 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                                       GOLD
                                                     </span>
                                                   )}
+                                                  {parseNum(r.indent_qty) > 0 && (perRetailerSum[r.retailer_id] || 0) <= 0 && (
+                                                    <span
+                                                      className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-orange-100 text-orange-800 border border-orange-300"
+                                                      title="Indent could not be allocated from pool - variant mismatch or stock exhausted. Pick a variant manually below."
+                                                      data-testid={`stranded-chip-${r.retailer_id}`}
+                                                    >
+                                                      ⚠ UNALLOCATED
+                                                    </span>
+                                                  )}
                                                 </span>
                                               ) : (
                                                 <span className="italic text-gray-500">↳ same retailer</span>

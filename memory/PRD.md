@@ -12,6 +12,18 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning: variant-size matching now tolerates near-identical names + duplicate-packaging guard (Feb 2026)**:
+  - Problem: pool-stock↔retailer-order variant matching was pure exact-key (`variant_id` then lowercase name). Any surface drift — `'500 gm'` vs `'500+ gm'` vs `'500gm'` vs free-text like `'Pieces of 500+ gm'` / `'Packets of 100+ gm'` — silently dropped to zero allocation and stranded stock. The qc_packaging list was also accumulating duplicates for the same semantic size.
+  - Fix (three layers, exact-id match stays as the primary path everywhere):
+    1. New shared normaliser at `backend/utils/variant_key.py` with 32 unit-tested cases: lowercase → trim → collapse whitespace → strip free-text prefixes (`pieces of`, `packets of`, `pack of`, `box of`, `bunch of`, `carton of`, `bag of`, `pkt of`, `pcs of`) → canonicalise unit tokens (`grams`/`gm`/`g` → `gm`, `kilograms`/`kgs`/`kg` → `kg`, `pieces`/`pcs` → `pc`, `litres`/`l` → `l`, etc) → drop the `+` suffix (per PO call, `500gm` == `500+gm`) → remove space between number and unit. Preserves range forms (`240-260 gm` → `240-260gm`). Display names stay untouched.
+    2. `routes/dispatch_planning.py :: _match_variant_in_stock` now runs three-tier match: exact `variant_id`, then exact lowercase name (fast path for clean data), then normalised-key fallback. Retailer-level distribution untouched.
+    3. `routes/products_packaging.py :: create_qc_packaging` adds a near-duplicate guard — normalise incoming name against every existing packaging; on a hit it returns **HTTP 409** with `{code: NEAR_DUPLICATE_PACKAGING, existing: {...}, normalized_key}` so the UI can prompt. Re-POSTing with `?force=true` creates anyway (soft-warn pattern per PO choice).
+  - Frontend changes:
+    - `pages/admin/Products.js` and `pages/admin/QuickCommerce.js` catch the 409, show a `window.confirm` listing the existing variant name, and retry with `force=true` only on confirm.
+    - `components/DispatchPlanning.jsx` adds a `⚠ UNALLOCATED` orange chip beside any retailer's name whose `indent_qty > 0` but total `planned_qty == 0` after auto-allocate — stranded stock is now visually obvious at the exact row the admin needs to intervene on. `data-testid="stranded-chip-{retailer_id}"`.
+  - Tests: `tests/test_variant_key_normalization.py` (13 new cases — 7 normaliser clusters, 4 match-function paths, 2 end-to-end `_run_auto_allocation` scenarios: ensures near-identical names match AND genuinely-different sizes stay stranded without silently spilling onto another variant). All 29 variant / allocation / 50pct tests still green.
+  - Verified via curl: POST `/api/qc-packaging?name=Pieces of 500+ gm` → 409 with existing `'500+ gm'` match; POST with `&force=true` → 200 and creates (cleaned up).
+  - Historical data cleanup: skipped per PO call — guard only applies to new creates; existing dispatch flows now resolve the drifted names at match time so historical data benefits automatically.
 - **Fixed Expenses: Record Payment modal now captures Payroll Period + Payment Date (Feb 2026)**:
   - Problem: the Fixed Expenses salary payment popup only had Amount / Payment Mode / Reference, so there was no way to override the payroll month or the actual disbursement date — payments were implicitly stamped with the page's From/To and today's date without any UI control.
   - Fix in `pages/admin/FixedExpenses.js`:

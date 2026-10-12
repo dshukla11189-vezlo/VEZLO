@@ -998,8 +998,31 @@ export default function Products() {
         await api.put(`/api/qc-packaging/${editingPackaging.id}?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}&verticals=${packagingForm.verticals}`);
         toast.success('Packaging updated successfully');
       } else {
-        await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}&verticals=${packagingForm.verticals}`);
-        toast.success('Packaging added successfully');
+        // POST once without force. Backend 409s on near-duplicate; we then
+        // prompt the admin and retry with ?force=true if confirmed.
+        try {
+          await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}&verticals=${packagingForm.verticals}`);
+          toast.success('Packaging added successfully');
+        } catch (err) {
+          const detail = err?.response?.data?.detail;
+          const isDup = err?.response?.status === 409 && detail?.code === 'NEAR_DUPLICATE_PACKAGING';
+          if (isDup) {
+            const existingName = detail?.existing?.name || 'an existing variant';
+            // eslint-disable-next-line no-restricted-globals
+            const ok = window.confirm(
+              `A near-identical packaging already exists: "${existingName}".\n\n` +
+              `Creating another one may cause mismatches during dispatch. ` +
+              `Click OK to create anyway, or Cancel to pick the existing one from the list.`
+            );
+            if (!ok) {
+              return;
+            }
+            await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}&verticals=${packagingForm.verticals}&force=true`);
+            toast.success('Packaging added (duplicate confirmed)');
+          } else {
+            throw err;
+          }
+        }
       }
       resetPackagingForm();
       loadPackaging();

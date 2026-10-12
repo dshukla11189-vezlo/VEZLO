@@ -1453,9 +1453,31 @@ export default function QuickCommerce() {
         await api.put(`/api/qc-packaging/${editingPackaging.id}?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}`);
         toast.success('Packaging updated successfully');
       } else {
-        // Add new
-        await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}`);
-        toast.success('Packaging added successfully');
+        // Add new. Near-duplicate guard: backend 409s with code
+        // NEAR_DUPLICATE_PACKAGING; prompt the admin and retry with force.
+        try {
+          await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}`);
+          toast.success('Packaging added successfully');
+        } catch (err) {
+          const detail = err?.response?.data?.detail;
+          const isDup = err?.response?.status === 409 && detail?.code === 'NEAR_DUPLICATE_PACKAGING';
+          if (isDup) {
+            const existingName = detail?.existing?.name || 'an existing variant';
+            // eslint-disable-next-line no-restricted-globals
+            const ok = window.confirm(
+              `A near-identical packaging already exists: "${existingName}".\n\n` +
+              `Creating another one may cause mismatches during dispatch. ` +
+              `Click OK to create anyway, or Cancel to pick the existing one from the list.`
+            );
+            if (!ok) {
+              return;
+            }
+            await api.post(`/api/qc-packaging?name=${encodeURIComponent(packagingForm.name)}&weight_gm=${packagingForm.weight_gm}&force=true`);
+            toast.success('Packaging added (duplicate confirmed)');
+          } else {
+            throw err;
+          }
+        }
       }
       
       // Refresh from API

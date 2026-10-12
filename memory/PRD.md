@@ -12,6 +12,18 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch pop-up: plan↔order variant reconciliation + stranded-plan warnings (Feb 2026)**:
+  - Problem: in `admin/retailer-orders -> Dispatch` the planned quantity attached to a retailer's order only when the product id AND the raw (lowercase) variant string matched. Any size drift (`'Pieces'` vs `'500+ gm'`, blank size, `'500 gm'` vs `'500+ gm'`) caused the plan line to vanish silently for multi-indent-line retailers. Staff couldn't dispatch the planned qty and had no visible signal.
+  - Fix - all three layers:
+    1. New JS normaliser `frontend/src/utils/variantKey.js`, bit-for-bit port of `backend/utils/variant_key.py` (same 32 cases pass in both). The exact id / exact lowercase match stays as the primary paths; the normalised key is only a fallback.
+    2. `pages/admin/RetailerOrders.js :: openDispatchModal` rewrote the overlay:
+       - Plan-line dedupe now keys on `normalizeVariantKey(variant) + mrp` so legacy duplicates (`'500 gm'` vs `'500+ gm'`) collapse before matching.
+       - **Single indent line for product**: emit all plan lines against it (indent_qty on the first). If plan's normalised variant key differs from the indent's (unit-vs-weight, blank), set `plan_reconciled: true` so UI shows a small blue "variant from plan" chip.
+       - **Multiple indent lines for product**: match each plan line to the right indent line by normalised key. Unmatched plan lines are APPENDED after the main flatMap as **stranded sub-rows** with `plan_stranded: true` (indent_qty=0, orange row background, `⚠ NO MATCHING ORDER` chip) so staff can still dispatch them.
+       - **Plan has product the retailer didn't order**: per PO call, no sub-row is created, but a persistent toast fires naming the first 3 affected products so stranded plan is never silent.
+    3. Dispatch modal row renderer: added two tiny chips next to the product name, driven off the above flags. `data-testid` on each (`stranded-plan-chip-{idx}`, `plan-reconciled-chip-{idx}`).
+  - Tests: node-based regression harness at `frontend/src/__tests__/dispatchOverlay.test.cjs` with 18 assertions across 6 scenarios (same-key, unit-vs-weight, blank-variant, multi-indent partial match, multi-indent no match, plan with un-ordered product). All green. Backend's 29 variant / allocation tests still pass.
+  - UX: all three visual signals (`⚠ UNALLOCATED` chip on the Dispatch Planning grid, `⚠ NO MATCHING ORDER` chip inside the pop-up, and the toast for un-ordered plan products) stack so stranded stock is now impossible to miss.
 - **Dispatch Planning: variant-size matching now tolerates near-identical names + duplicate-packaging guard (Feb 2026)**:
   - Problem: pool-stock↔retailer-order variant matching was pure exact-key (`variant_id` then lowercase name). Any surface drift — `'500 gm'` vs `'500+ gm'` vs `'500gm'` vs free-text like `'Pieces of 500+ gm'` / `'Packets of 100+ gm'` — silently dropped to zero allocation and stranded stock. The qc_packaging list was also accumulating duplicates for the same semantic size.
   - Fix (three layers, exact-id match stays as the primary path everywhere):

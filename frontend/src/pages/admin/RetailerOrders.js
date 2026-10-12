@@ -29,6 +29,7 @@ import * as XLSX from 'xlsx';
 import DispatchPlanning from '../../components/DispatchPlanning';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import RoutePlan from './RoutePlan';  // Route Plan Component
+import { normalizeVariantKey } from '../../utils/variantKey';
 
 // Helper function to get current date in IST (India Standard Time)
 // This ensures consistent date handling regardless of user's system timezone
@@ -7661,19 +7662,21 @@ export default function RetailerOrders() {
         if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
         (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);
       });
-      // Dedupe: merge lines for the same product+variant+mrp so the dispatch
-      // modal never shows the same product twice for the identical variant.
-      // (Legacy duplicates could exist from earlier "add another variant"
-      // clicks that picked the same variant, or from split allocations.)
+      // Dedupe: merge lines for the same product + NORMALISED variant key +
+      // mrp so the dispatch modal never shows the same semantic size twice.
+      // Keyed on normalizeVariantKey so '500 gm' / '500+ gm' / 'Pieces of
+      // 500+ gm' collapse into a single bucket. We stash the normalised key
+      // on the merged line so downstream matching doesn't recompute it.
       Object.keys(planByProduct).forEach(pid => {
         const bucket = new Map();
         planByProduct[pid].forEach(line => {
-          const key = `${(line.variant || '').trim().toLowerCase()}|${Number(line.mrp || 0)}`;
+          const nkey = normalizeVariantKey(line.variant || '');
+          const key = `${nkey}|${Number(line.mrp || 0)}`;
           const existing = bucket.get(key);
           if (existing) {
             existing.planned_qty = Number(existing.planned_qty || 0) + Number(line.planned_qty || 0);
           } else {
-            bucket.set(key, { ...line });
+            bucket.set(key, { ...line, _nkey: nkey });
           }
         });
         planByProduct[pid] = Array.from(bucket.values());
@@ -7755,10 +7758,19 @@ export default function RetailerOrders() {
     // consolidated allocation. Expand plan lines ONCE per product and skip
     // subsequent duplicate indent items so the modal doesn't show the same
     // product twice with the same variant.
+    //
+    // Multi-indent reconciliation: when the retailer has >1 indent line for
+    // the same product AND the plan also has multiple variants, we try to
+    // match each plan line to the right indent line by normalised variant
+    // key. Unmatched plan lines become STRANDED sub-rows (indent_qty=0 with
+    // a visible warning chip) so staff never silently lose plan qty.
     const productsExpandedFromPlan = new Set();
-    setDispatchForm({
-      dispatch_date: dispatchDate,
-      items: sortedItemsToDispatch.flatMap(item => {
+    const planLinesConsumed = new Set(); // key: `${product_id}|${plan_line_index}`
+    const indentCountByProduct = {};
+    sortedItemsToDispatch.forEach(it => {
+      indentCountByProduct[it.product_id] = (indentCountByProduct[it.product_id] || 0) + 1;
+    });
+    const formItems = sortedItemsToDispatch.flatMap(item => {
         const planLinesForProduct = planByProduct[item.product_id];
         if (planLinesForProduct && planLinesForProduct.length > 0
             && productsExpandedFromPlan.has(item.product_id)) {
@@ -7812,8 +7824,20 @@ export default function RetailerOrders() {
 
         // Dispatch Plan overrides for this product/retailer. Multiple plan lines
         // (from "+ Add another variant") expand into multiple dispatch rows.
+        //
+        // Matching strategy:
+        //   - Single indent line for this product: emit ALL plan lines
+        //     (indent_qty on the first, 0 on the rest). If the plan's
+        //     variant key differs from the indent's, mark plan_reconciled
+        //     so the UI shows a "variant from plan" chip.
+        //   - Multiple indent lines for this product: match plan lines to
+        //     this specific indent line via normalised variant key. Any
+        //     plan line that matches gets consumed. Unmatched plan lines
+        //     are collected AFTER the flatMap into stranded sub-rows.
         const planLines = planByProduct[item.product_id] || [];
-        if (planLines.length > 0) {
+        const indentCountForProduct = indentCountByProduct[item.product_id] || 1;
+        const indentKey = normalizeVariantKey(variantName);
+        if (planLines.length > 0 && indentCountForProduct === 1) {
           productsExpandedFromPlan.add(item.product_id);
           return planLines.map((pl, idx) => {
             // Resolve variant_id from the planned variant name BEFORE falling
@@ -7828,6 +7852,11 @@ export default function RetailerOrders() {
               if (m) plVariantId = m.id;
             }
             if (!plVariantId) plVariantId = variantId;
+            const planKey = pl._nkey || normalizeVariantKey(pl.variant || '');
+            // "Reconciled" = the plan's variant differs from the indent's.
+            // Covers unit-vs-weight (Pieces -> 500+ gm) and blank variants.
+            const planReconciled = (indentKey !== planKey) || (!indentKey) || (!planKey);
+            planLinesConsumed.add(`${item.product_id}|${idx}`);
             return {
               product_id: item.product_id,
               product_name: item.product_name,
@@ -7840,8 +7869,63 @@ export default function RetailerOrders() {
               total_value: (pl.planned_qty || 0) * (pl.mrp || mrpValue),
               marked_done: (pl.planned_qty || 0) >= (item.quantity || item.remaining_qty || 0),
               from_plan: true,
+              plan_reconciled: planReconciled,
             };
           });
+        }
+
+        if (planLines.length > 0 && indentCountForProduct > 1) {
+          // Multi-indent case: match plan lines to THIS indent line by
+          // normalised variant key. Each plan line can only be consumed
+          // once; unmatched plan lines become stranded sub-rows afterwards.
+          const matchedPlanLines = [];
+          planLines.forEach((pl, idx) => {
+            if (planLinesConsumed.has(`${item.product_id}|${idx}`)) return;
+            const planKey = pl._nkey || normalizeVariantKey(pl.variant || '');
+            if (indentKey && planKey && indentKey === planKey) {
+              planLinesConsumed.add(`${item.product_id}|${idx}`);
+              matchedPlanLines.push(pl);
+            }
+          });
+          if (matchedPlanLines.length > 0) {
+            return matchedPlanLines.map((pl, i) => {
+              let plVariantId = pl.variant_id || '';
+              if (!plVariantId && pl.variant) {
+                const want = String(pl.variant).trim().toLowerCase();
+                const m = packagings.find(p => (p.name || '').trim().toLowerCase() === want);
+                if (m) plVariantId = m.id;
+              }
+              if (!plVariantId) plVariantId = variantId;
+              return {
+                product_id: item.product_id,
+                product_name: item.product_name,
+                variant_id: plVariantId || '',
+                variant_name: pl.variant || variantName,
+                indent_variant_id: item.variant_id || '',
+                indent_qty: i === 0 ? (item.quantity || item.remaining_qty) : 0,
+                supplied_qty: pl.planned_qty || '',
+                mrp: pl.mrp || mrpValue,
+                total_value: (pl.planned_qty || 0) * (pl.mrp || mrpValue),
+                marked_done: (pl.planned_qty || 0) >= (item.quantity || item.remaining_qty || 0),
+                from_plan: true,
+                plan_reconciled: false, // variant key matched - no reconciliation chip
+              };
+            });
+          }
+          // No plan line matched this indent line - emit indent-only row.
+          // (Any stranded plan lines are appended after the flatMap.)
+          return [{
+            product_id: item.product_id,
+            product_name: item.product_name,
+            variant_id: variantId || '',
+            variant_name: variantName,
+            indent_variant_id: item.variant_id || '',
+            indent_qty: item.quantity || item.remaining_qty,
+            supplied_qty: '',
+            mrp: mrpValue,
+            total_value: 0,
+            marked_done: false,
+          }];
         }
 
         return [{
@@ -7856,7 +7940,61 @@ export default function RetailerOrders() {
           total_value: 0,
           marked_done: false  // Checkbox for marking supply as complete
         }];
-      }),
+      });
+
+    // Append STRANDED plan sub-rows: plan lines that didn't match any indent
+    // line by product-id+variant-key path. This covers two scenarios:
+    //   (a) Retailer has >1 indent line for a product, plan has a variant
+    //       none of them match -> emit the plan line as a dispatchable sub-row
+    //       with indent_qty=0 and a visible ⚠ chip.
+    //   (b) Retailer has 1 indent line for the product -> handled upstream
+    //       (all plan lines auto-consume via the single-indent path).
+    // Case (c): plan has a product the retailer never ordered at all - per
+    // product owner call, we do NOT create a sub-row for that; we surface a
+    // toast so staff can review Dispatch Planning if they expected it.
+    const indentProductIds = new Set(sortedItemsToDispatch.map(it => it.product_id));
+    const unorderedPlanProducts = [];
+    Object.entries(planByProduct).forEach(([pid, lines]) => {
+      if (!indentProductIds.has(pid)) {
+        unorderedPlanProducts.push(lines[0]?.product_name || pid);
+        return; // case (c): skip - no sub-row for products not in indent
+      }
+      lines.forEach((pl, idx) => {
+        if (planLinesConsumed.has(`${pid}|${idx}`)) return;
+        // Stranded plan line - staff should see it as dispatchable with a warning.
+        let plVariantId = pl.variant_id || '';
+        if (!plVariantId && pl.variant) {
+          const want = String(pl.variant).trim().toLowerCase();
+          const m = packagings.find(p => (p.name || '').trim().toLowerCase() === want);
+          if (m) plVariantId = m.id;
+        }
+        formItems.push({
+          product_id: pid,
+          product_name: pl.product_name || lines[0]?.product_name || '',
+          variant_id: plVariantId || '',
+          variant_name: pl.variant || '',
+          indent_variant_id: '',
+          indent_qty: 0,
+          supplied_qty: pl.planned_qty || '',
+          mrp: pl.mrp || 0,
+          total_value: (pl.planned_qty || 0) * (pl.mrp || 0),
+          marked_done: false,
+          from_plan: true,
+          plan_stranded: true,
+        });
+      });
+    });
+
+    if (unorderedPlanProducts.length > 0) {
+      toast.warning(
+        `⚠ ${unorderedPlanProducts.length} planned line(s) have no matching order: ${unorderedPlanProducts.slice(0, 3).join(', ')}${unorderedPlanProducts.length > 3 ? ', ...' : ''}. Review Dispatch Planning if these were intended.`,
+        { duration: 6000 }
+      );
+    }
+
+    setDispatchForm({
+      dispatch_date: dispatchDate,
+      items: formItems,
       remarks: '',
       transport_charges: 0
     });
@@ -20631,8 +20769,30 @@ export default function RetailerOrders() {
                       </thead>
                       <tbody>
                         {dispatchForm.items.map((item, index) => (
-                          <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''}`}>
-                            <td className="p-2">{getProductName(item)}</td>
+                          <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''} ${item.plan_stranded ? 'bg-orange-50' : ''}`}>
+                            <td className="p-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>{getProductName(item)}</span>
+                                {item.plan_stranded && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-orange-100 text-orange-800 border border-orange-300"
+                                    title="This planned quantity has no matching order line. You can still dispatch it, but review the indent/plan if this is unexpected."
+                                    data-testid={`stranded-plan-chip-${index}`}
+                                  >
+                                    ⚠ NO MATCHING ORDER
+                                  </span>
+                                )}
+                                {item.plan_reconciled && !item.plan_stranded && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-sky-100 text-sky-800 border border-sky-300"
+                                    title="Order was placed under a different size - variant and MRP have been pulled from the Dispatch Plan."
+                                    data-testid={`plan-reconciled-chip-${index}`}
+                                  >
+                                    variant from plan
+                                  </span>
+                                )}
+                              </div>
+                            </td>
                             <td className="p-2 text-center">
                               <div className="relative">
                                 <Input

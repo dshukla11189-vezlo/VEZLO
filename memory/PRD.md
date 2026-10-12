@@ -12,6 +12,15 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Fixed Expenses: Record Payment modal now captures Payroll Period + Payment Date (Feb 2026)**:
+  - Problem: the Fixed Expenses salary payment popup only had Amount / Payment Mode / Reference, so there was no way to override the payroll month or the actual disbursement date — payments were implicitly stamped with the page's From/To and today's date without any UI control.
+  - Fix in `pages/admin/FixedExpenses.js`:
+    1. Added three new state vars: `paymentPeriodFrom`, `paymentPeriodTo`, `paymentDate`.
+    2. `openPaymentModal` now seeds the period from `payrollDateFrom`/`payrollDateTo` (same month the admin is viewing) and `paymentDate` defaults to today.
+    3. Rebuilt the "Record Payment" dialog to match Labour Costs — amber-highlighted "Payroll Period (this payment is FOR)" block with From/To date inputs, a dedicated "Payment Date" field, plus the existing Amount, Payment Mode, Reference/Notes.
+    4. `handleRecordPayment` validates all three dates and sends them in the POST body (keys: `period_from`, `period_to`, `payment_date`).
+  - Backend untouched — `POST /api/employee-payments` in `routes/attendance.py` already accepted these three fields. Verified end-to-end via curl: payment persisted with the exact `payment_date=2026-09-15`, `period_from=2026-09-01`, `period_to=2026-09-30` the UI sent.
+  - No backfill of historical payments; existing records keep whatever date they were originally saved with.
 - **Dispatch Planning: surplus never spills onto an unordered variant (Feb 2026)**:
   - Repro: a retailer who ordered only Tomato 500+ gm was getting a Tomato 1000+ gm line emitted at `indent_qty=0, planned_qty=K` whenever their requested variant ran out mid-walk. In the grid it showed as a phantom zero-order row and inflated variant totals.
   - Fix in `routes/dispatch_planning.py` `_run_auto_allocation`:

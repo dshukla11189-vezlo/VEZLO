@@ -121,6 +121,9 @@ export default function FixedExpenses() {
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMode, setPaymentMode] = useState('bank_transfer');
   const [paymentReference, setPaymentReference] = useState('');
+  const [paymentPeriodFrom, setPaymentPeriodFrom] = useState('');
+  const [paymentPeriodTo, setPaymentPeriodTo] = useState('');
+  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
   const [showPaymentHistoryModal, setShowPaymentHistoryModal] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
   const [showPayrollDetailModal, setShowPayrollDetailModal] = useState(false);
@@ -756,6 +759,9 @@ export default function FixedExpenses() {
     setPaymentAmount(employee.net_payable > 0 ? employee.net_payable.toString() : '');
     setPaymentMode('bank_transfer');
     setPaymentReference('');
+    setPaymentPeriodFrom(payrollDateFrom);
+    setPaymentPeriodTo(payrollDateTo);
+    setPaymentDate(new Date().toISOString().split('T')[0]);
     setShowPaymentModal(true);
   };
 
@@ -764,17 +770,25 @@ export default function FixedExpenses() {
       toast.error('Please enter a valid amount');
       return;
     }
+    if (!paymentPeriodFrom || !paymentPeriodTo) {
+      toast.error('Please select payroll period (From and To)');
+      return;
+    }
+    if (!paymentDate) {
+      toast.error('Please select a payment date');
+      return;
+    }
 
     try {
       await api.post('/api/employee-payments', {
         employee_id: selectedEmployeeForPayment.employee_id,
         amount: parseFloat(paymentAmount),
-        payment_date: new Date().toISOString().split('T')[0],
+        payment_date: paymentDate,
         payment_type: 'salary',
         payment_mode: paymentMode,
         reference: paymentReference,
-        period_from: payrollDateFrom,
-        period_to: payrollDateTo
+        period_from: paymentPeriodFrom,
+        period_to: paymentPeriodTo
       });
       
       toast.success('Payment recorded successfully');
@@ -3301,6 +3315,35 @@ export default function FixedExpenses() {
                     Net Payable: <span className="font-medium text-orange-600">₹{(selectedEmployeeForPayment.net_payable || 0).toLocaleString('en-IN')}</span>
                   </p>
                 </div>
+
+                <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg">
+                  <label className="text-sm font-semibold text-amber-900">Payroll Period (this payment is FOR) *</label>
+                  <p className="text-[11px] text-amber-700 mb-2">
+                    This decides which month's payroll shows the payment. Set to the salary month, not the disbursement date.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] text-gray-600">From</label>
+                      <Input
+                        type="date"
+                        data-testid="fixed-exp-payment-period-from"
+                        value={paymentPeriodFrom}
+                        onChange={(e) => setPaymentPeriodFrom(e.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-gray-600">To</label>
+                      <Input
+                        type="date"
+                        data-testid="fixed-exp-payment-period-to"
+                        value={paymentPeriodTo}
+                        onChange={(e) => setPaymentPeriodTo(e.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                  </div>
+                </div>
                 
                 <div>
                   <label className="text-sm font-medium text-gray-700 block mb-1">Amount *</label>
@@ -3309,6 +3352,17 @@ export default function FixedExpenses() {
                     placeholder="Enter amount"
                     value={paymentAmount}
                     onChange={(e) => setPaymentAmount(e.target.value)}
+                    data-testid="fixed-exp-payment-amount"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-sm font-medium text-gray-700 block mb-1">Payment Date *</label>
+                  <Input
+                    type="date"
+                    value={paymentDate}
+                    onChange={(e) => setPaymentDate(e.target.value)}
+                    data-testid="fixed-exp-payment-date"
                   />
                 </div>
                 
@@ -3333,6 +3387,7 @@ export default function FixedExpenses() {
                     placeholder="Transaction ID, Cheque No, etc."
                     value={paymentReference}
                     onChange={(e) => setPaymentReference(e.target.value)}
+                    data-testid="fixed-exp-payment-reference"
                   />
                 </div>
               </div>

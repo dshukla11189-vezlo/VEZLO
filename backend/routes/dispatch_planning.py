@@ -989,37 +989,24 @@ def _run_auto_allocation(
                     "variant_id": sr["variant_id"],
                     "mrp": sr["mrp"],
                 })
-            # If split_rows underserved (variant stock ran out earlier for a
-            # requested variant), the shortfall stays with the retailer as
-            # zero across the remaining ask - we don't spillover to other
-            # variants because the retailer explicitly asked for these ones.
-            assigned = sum(sr["planned_qty"] for sr in split_rows)
-            shortfall = round(qty - assigned, 3)
-            if shortfall > 0.001:
-                # Spill leftover onto whatever variant has the most stock so
-                # the retailer isn't shorted just because their preferred
-                # variant is empty in the pool.
-                variant_stock.sort(key=lambda v: -v["remaining"])
-                for v in variant_stock:
-                    if shortfall <= 0.001:
-                        break
-                    take = round(min(v["remaining"], shortfall), 3)
-                    if take <= 0:
-                        continue
-                    v["remaining"] = round(v["remaining"] - take, 3)
-                    shortfall -= take
-                    result.append({
-                        "retailer_id": rid,
-                        "retailer_name": retailer.get("retailer_name", ""),
-                        "indent_qty": 0,
-                        "planned_qty": take,
-                        "variant": v["variant"],
-                        "variant_id": v["variant_id"],
-                        "mrp": v["mrp"],
-                    })
+            # If split_rows under-served the retailer (their requested variants
+            # ran out of stock during the per-variant walk), the shortfall
+            # STAYS with them as an un-filled ask. We do NOT spill onto other
+            # variants - a retailer who ordered Tomato 500+ gm must never get
+            # a Tomato 1000+ gm line emitted (it would show up as a zero-order
+            # row in the grid). The surplus / variant-split rules keep a
+            # retailer's extras on the variants they actually ordered.
             continue
 
-        # Rule 2: legacy - prefer a variant that has ENOUGH remaining to take the WHOLE qty
+        # If the retailer DID specify variant_indents but every one of their
+        # requested variants was empty in the pool, we skip them entirely.
+        # Emit nothing - no phantom line on a variant they didn't ask for.
+        if retailer.get("variant_indents"):
+            continue
+
+        # Rule 2: legacy - prefer a variant that has ENOUGH remaining to take the WHOLE qty.
+        # Only reached when the retailer has NO variant_indents at all (legacy indent
+        # without per-variant breakdown), so any variant is a valid assignment.
         chosen = None
         for v in variant_stock:
             if v["remaining"] + 1e-6 >= qty:

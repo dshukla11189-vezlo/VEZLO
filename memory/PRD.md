@@ -12,6 +12,17 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Dispatch Planning: surplus never spills onto an unordered variant (Feb 2026)**:
+  - Repro: a retailer who ordered only Tomato 500+ gm was getting a Tomato 1000+ gm line emitted at `indent_qty=0, planned_qty=K` whenever their requested variant ran out mid-walk. In the grid it showed as a phantom zero-order row and inflated variant totals.
+  - Fix in `routes/dispatch_planning.py` `_run_auto_allocation`:
+    1. Removed the "shortfall spillover" block that dumped leftover qty onto whatever variant still had stock after `_split_alloc_across_variants` under-served. The under-serve path now simply leaves the retailer short on their own requested variants - no new rows invented.
+    2. Added a short-circuit so when a retailer DID specify `variant_indents` but none of their requested variants matched any pool stock, we skip them entirely instead of falling through to Rule 2 (which would pick any variant). Rule 2 (legacy any-variant assignment) now only fires for retailers that never specified a variant breakdown at all.
+  - Retailer-level proportional surplus distribution is untouched - the fix is purely at the variant-split step.
+  - Updated `test_variant_indent_mismatch_spills_over` to `..._no_spillover` to assert the new behaviour (retailer gets 0, no phantom line). Added 3 new regression tests at `tests/test_variant_split_no_unordered_spillover.py`:
+    - shortfall doesn't spill onto unordered variant
+    - retailer-level distribution still proportional
+    - multi-variant retailer shortfall only touches ordered variants
+  - All 16 variant-allocation tests pass (3 new + 7 existing variant-specific + 6 50pct).
 - **Catalogue-disabled products: centralized exclusion across every indent-creation entry point (Feb 2026)**:
   - Problem: `show_on_portal = False` was only enforced on the sales-based forecasting path. Field team manual indents and plan-based / auto-plan generation could still write hidden products (the flower SKUs leaked into Oct 12 indents).
   - Fix: moved the exclusion into a shared helper at `backend/utils/catalogue.py` with two functions - `get_disabled_catalogue_product_ids(db)` and `filter_disabled_catalogue_items(db, items)`. Every indent-creation entry point now calls the filter immediately before `insert_one`:

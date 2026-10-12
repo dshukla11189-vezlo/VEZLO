@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from dependencies import get_current_user, db
 from utils.variant_key import normalize_variant_key
+from utils.variant_weight import resolve_variant_weight
 
 router = APIRouter()
 
@@ -756,43 +757,74 @@ async def _lifetime_rejection_pct_for_product(product_id: str) -> dict:
     return out
 
 
-def _match_variant_in_stock(variant_indent: dict, variant_stock: list) -> Optional[dict]:
+def _match_variant_in_stock(
+    variant_indent: dict,
+    variant_stock: list,
+    packagings_by_id: Optional[dict] = None,
+    retailer_catalogue_entry: Optional[dict] = None,
+) -> Optional[dict]:
     """Match a retailer's variant_indent entry to one of the pool's variant
     stock entries.
 
     Priority (first hit wins):
-      1. Exact variant_id match (unchanged - clean primary path).
+      1. Exact variant_id match (clean primary path).
       2. Case-insensitive exact name match (legacy behaviour, still useful
          when both sides already share identical lowercase names).
-      3. Normalised-key match using ``normalize_variant_key`` so near-
-         identical sizes resolve together: '500+ gm' / '500 gm' / '500gm' /
-         'Pieces of 500+ gm' / 'Packets of 500 gm' all land on the same
-         pool entry.
+      3. Weight-based match: resolve both sides to grams via
+         ``resolve_variant_weight`` and match on exact weight equality
+         (SAME size only - 500gm and 1000gm never collide). This is the
+         robust fallback that reconciles '500 gm' vs '500+ gm' vs
+         'Pieces of 500 gm' vs the unit variant 'Pieces' when the
+         retailer's catalogue maps 'Pieces' to a 500gm packaging.
+      4. Normalised-text key fallback (text drift when no weight is
+         resolvable on either side).
 
     Returns the matched pool entry (dict) or None if nothing matched.
     """
     vid = (variant_indent.get("variant_id") or "").strip()
     vname_raw = variant_indent.get("variant_name") or ""
     vname_lower = vname_raw.strip().lower()
+
     # 1. Exact id match
     if vid:
         for s in variant_stock:
             if (s.get("variant_id") or "") == vid:
                 return s
-    # 2. Exact lowercase name match (keeps the previous tight path for
-    # already-aligned data).
+
+    # 2. Exact lowercase name match
     if vname_lower:
         for s in variant_stock:
             if ((s.get("variant") or "").strip().lower()) == vname_lower:
                 return s
-    # 3. Normalised-key fallback - handles near-identical sizes and free-text
-    # prefixes like 'Pieces of' / 'Packets of'.
+
+    # 3. Weight-based match - resolve each side's weight and compare.
+    if packagings_by_id:
+        indent_weight, _ = resolve_variant_weight(
+            vname_raw, vid,
+            product_id=variant_indent.get("product_id") or "",
+            packagings_by_id=packagings_by_id,
+            retailer_catalogue_entry=retailer_catalogue_entry,
+        )
+        if indent_weight is not None:
+            for s in variant_stock:
+                s_weight, _ = resolve_variant_weight(
+                    s.get("variant") or "",
+                    s.get("variant_id") or "",
+                    product_id=variant_indent.get("product_id") or "",
+                    packagings_by_id=packagings_by_id,
+                    retailer_catalogue_entry=retailer_catalogue_entry,
+                )
+                if s_weight is not None and abs(s_weight - indent_weight) < 0.5:
+                    return s
+
+    # 4. Normalised-text key fallback.
     if vname_raw:
         nkey = normalize_variant_key(vname_raw)
         if nkey:
             for s in variant_stock:
                 if normalize_variant_key(s.get("variant") or "") == nkey:
                     return s
+
     return None
 
 

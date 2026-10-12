@@ -12,6 +12,19 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Variant reconciliation now matches on actual weight, not label text (Feb 2026)**:
+  - Problem: the previous normaliser merged labels by text form - which risked collapsing visually similar but semantically different sizes. PO call: match MUST be on the actual size (grams) resolved from the catalogue; 500gm and 1000gm must NEVER collide; labels like 'Pieces'/'Packets' must resolve via `retailer_catalogue.purchase_weight_variant` to a real weight.
+  - Fix - shared resolver + swap-in cascade:
+    1. New `backend/utils/variant_weight.py :: resolve_variant_weight(name, variant_id, product_id, packagings_by_id, retailer_catalogue_entry)` with explicit cascade: variant_id→packaging weight, then unit variant→catalogue weight, then normalised name→packaging weight, then parsed `<n> gm|kg|ml|l` from the label, else `unresolved`. Returns `(weight_gm, source)`.
+    2. Mirror JS resolver at `frontend/src/utils/variantWeight.js` (same cascade, same output).
+    3. `routes/dispatch_planning.py :: _match_variant_in_stock` picks up an optional `packagings_by_id` + `retailer_catalogue_entry` and uses weight equality as the strongest fallback (exact id → exact lowercase name → weight → normalised text).
+    4. `pages/admin/RetailerOrders.js` dispatch overlay builds a per-call `packagingsById` map and a retailer-scoped `getRetailerCatalogueEntry(product_id)`. Match key for the plan-line dedupe and the single/multi-indent reconciliation becomes `w:<rounded_weight>` when resolvable, else `n:<normalized_text>`. Same-weight labels across text, unit, and catalogue variants merge; 500gm/1000gm never collide.
+  - Dry-run repair script `backend/scripts/repair_variant_label_mismatches.py` scans `qc_packaging` and reports:
+    - Rows where the label's parsed weight disagrees with `weight_gm` (ranges like `'450-500 gm'` are detected and treated as valid when `weight_gm` lies in-range).
+    - Rows with blank names + a canonical suggestion derived from `weight_gm`.
+    - Rows with pure-text names AND zero weight (truly unparseable).
+    - Current scan: 1 real mismatch out of 68 rows (id `e1f49ca9…` has `name='3 Kg' / weight_gm=3`), 0 blank, 0 unparseable, 67 clean. DRY-RUN only - no writes. Per PO call, historical `retailer_indents`/`dispatch_plans` are intentionally untouched - the resolver fixes them at match time.
+  - Tests: 16 new backend cases in `test_variant_weight_resolution.py` (cascade + 500↔1000 never-collide + unit-via-catalogue + exact-id-still-wins), 16 new JS cases in `__tests__/variantWeight.test.cjs`. All 45 backend + 34 JS tests green. Normalizer / allocation / overlay-flow suites unchanged and still passing.
 - **Dispatch pop-up: plan↔order variant reconciliation + stranded-plan warnings (Feb 2026)**:
   - Problem: in `admin/retailer-orders -> Dispatch` the planned quantity attached to a retailer's order only when the product id AND the raw (lowercase) variant string matched. Any size drift (`'Pieces'` vs `'500+ gm'`, blank size, `'500 gm'` vs `'500+ gm'`) caused the plan line to vanish silently for multi-indent-line retailers. Staff couldn't dispatch the planned qty and had no visible signal.
   - Fix - all three layers:

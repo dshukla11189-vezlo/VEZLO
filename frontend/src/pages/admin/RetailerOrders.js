@@ -30,6 +30,7 @@ import DispatchPlanning from '../../components/DispatchPlanning';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import RoutePlan from './RoutePlan';  // Route Plan Component
 import { normalizeVariantKey } from '../../utils/variantKey';
+import { resolveVariantWeight } from '../../utils/variantWeight';
 
 // Helper function to get current date in IST (India Standard Time)
 // This ensures consistent date handling regardless of user's system timezone
@@ -7653,6 +7654,39 @@ export default function RetailerOrders() {
     // items are to be dispatched), not "today". Use indent.indent_date so
     // plans saved a day in advance still auto-fill correctly.
     const planDate = (indent.indent_date ? String(indent.indent_date).slice(0, 10) : dispatchDate);
+
+    // Build weight-aware match key per product. Resolution cascade:
+    //   variant_id -> packaging.weight_gm
+    //   unit variant (Pieces/Packets) + retailer_catalogue -> packaging.weight_gm
+    //   normalized name -> matching packaging's weight_gm
+    //   parsed "<n> gm/kg/ml/l" from the label
+    //   else: normalised text key (unresolvable variants)
+    // Weight-based keys guarantee 500gm and 1000gm NEVER collide, and all
+    // same-size label variants ('500 gm', '500+ gm', 'Pieces of 500+ gm',
+    // and 'Pieces' when the retailer's catalogue maps it to 500gm) merge.
+    const packagingsById = {};
+    (packagings || []).forEach(p => { if (p && p.id) packagingsById[p.id] = p; });
+    const getRetailerCatalogueEntry = (productId) => {
+      // Prefer the entry that matches BOTH product_id AND retailer_id; fall
+      // back to product-only match for legacy / global catalogues.
+      const scoped = (retailerCatalogue || []).find(c => c.product_id === productId && c.retailer_id === indent.retailer_id);
+      if (scoped) return scoped;
+      return (retailerCatalogue || []).find(c => c.product_id === productId) || null;
+    };
+    const buildMatchKey = (variantName, variantId, productId) => {
+      const cat = getRetailerCatalogueEntry(productId);
+      const { weight } = resolveVariantWeight(variantName, variantId, {
+        packagingsById,
+        retailerCatalogueEntry: cat,
+      });
+      if (weight != null) {
+        // Round to the nearest gram so float noise doesn't split keys.
+        return `w:${Math.round(weight)}`;
+      }
+      const nk = normalizeVariantKey(variantName);
+      return nk ? `n:${nk}` : '';
+    };
+
     let planByProduct = {};
     let notAvailableProductIds = new Set();  // products marked "Not Available" on Dispatch Planning are hidden from this modal
     try {
@@ -7662,21 +7696,21 @@ export default function RetailerOrders() {
         if (!line.product_id || Number(line.planned_qty || 0) <= 0) return;
         (planByProduct[line.product_id] = planByProduct[line.product_id] || []).push(line);
       });
-      // Dedupe: merge lines for the same product + NORMALISED variant key +
+      // Dedupe: merge lines for the same product + WEIGHT-RESOLVED match key +
       // mrp so the dispatch modal never shows the same semantic size twice.
-      // Keyed on normalizeVariantKey so '500 gm' / '500+ gm' / 'Pieces of
-      // 500+ gm' collapse into a single bucket. We stash the normalised key
-      // on the merged line so downstream matching doesn't recompute it.
+      // The match key is built via resolveVariantWeight -> same real weight
+      // collapses (500 gm, 500+ gm, Pieces -> 500gm) while different real
+      // weights (500 vs 1000) stay distinct.
       Object.keys(planByProduct).forEach(pid => {
         const bucket = new Map();
         planByProduct[pid].forEach(line => {
-          const nkey = normalizeVariantKey(line.variant || '');
-          const key = `${nkey}|${Number(line.mrp || 0)}`;
+          const matchKey = buildMatchKey(line.variant || '', line.variant_id || '', pid);
+          const key = `${matchKey}|${Number(line.mrp || 0)}`;
           const existing = bucket.get(key);
           if (existing) {
             existing.planned_qty = Number(existing.planned_qty || 0) + Number(line.planned_qty || 0);
           } else {
-            bucket.set(key, { ...line, _nkey: nkey });
+            bucket.set(key, { ...line, _matchKey: matchKey });
           }
         });
         planByProduct[pid] = Array.from(bucket.values());
@@ -7836,7 +7870,7 @@ export default function RetailerOrders() {
         //     are collected AFTER the flatMap into stranded sub-rows.
         const planLines = planByProduct[item.product_id] || [];
         const indentCountForProduct = indentCountByProduct[item.product_id] || 1;
-        const indentKey = normalizeVariantKey(variantName);
+        const indentKey = buildMatchKey(variantName, item.variant_id || variantId, item.product_id);
         if (planLines.length > 0 && indentCountForProduct === 1) {
           productsExpandedFromPlan.add(item.product_id);
           return planLines.map((pl, idx) => {
@@ -7852,9 +7886,11 @@ export default function RetailerOrders() {
               if (m) plVariantId = m.id;
             }
             if (!plVariantId) plVariantId = variantId;
-            const planKey = pl._nkey || normalizeVariantKey(pl.variant || '');
-            // "Reconciled" = the plan's variant differs from the indent's.
-            // Covers unit-vs-weight (Pieces -> 500+ gm) and blank variants.
+            const planKey = pl._matchKey || buildMatchKey(pl.variant || '', pl.variant_id || '', item.product_id);
+            // "Reconciled" = resolved weights differ, OR the indent side
+            // couldn't be resolved to a weight. Blank/unresolved indent
+            // variants always trip the chip so staff know the size came
+            // from the plan.
             const planReconciled = (indentKey !== planKey) || (!indentKey) || (!planKey);
             planLinesConsumed.add(`${item.product_id}|${idx}`);
             return {
@@ -7881,7 +7917,7 @@ export default function RetailerOrders() {
           const matchedPlanLines = [];
           planLines.forEach((pl, idx) => {
             if (planLinesConsumed.has(`${item.product_id}|${idx}`)) return;
-            const planKey = pl._nkey || normalizeVariantKey(pl.variant || '');
+            const planKey = pl._matchKey || buildMatchKey(pl.variant || '', pl.variant_id || '', item.product_id);
             if (indentKey && planKey && indentKey === planKey) {
               planLinesConsumed.add(`${item.product_id}|${idx}`);
               matchedPlanLines.push(pl);

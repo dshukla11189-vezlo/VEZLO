@@ -30,6 +30,7 @@ from routes.qc_grn import calculate_grn_loss
 from routes.products_packaging import extract_weight_from_packaging_name
 from utils.retailers import get_active_retailers_on_date, alloc_residual_to_first
 from routes.daily_cogs import get_daily_cogs_map
+from utils.variant_weight import resolve_variant_weight
 from routes.combo_utils import (
     is_combo_product,
     is_combo_product_db,
@@ -1433,6 +1434,17 @@ async def get_pnl_report(
     # Fetch packagings to resolve UUID variant names
     all_packagings = await db.qc_packaging.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(500)
     packaging_id_to_name = {p.get("id"): p.get("name", "") for p in all_packagings}
+    # id -> packaging (with weight_gm) so P&L weight can be resolved from variant_id,
+    # not only from the variant_name label (which can read 'Unknown Variant').
+    _pkg_rows = await db.qc_packaging.find({}, {"_id": 0, "id": 1, "name": 1, "weight_gm": 1}).to_list(500)
+    packagings_by_id = {p.get("id"): p for p in _pkg_rows if p.get("id")}
+
+    def weight_from_variant_id(variant_id, variant_name, product_id=""):
+        """Weight in gm from the variant_id only (None if the id is unknown)."""
+        if not variant_id:
+            return None
+        w, src = resolve_variant_weight(variant_name or "", variant_id, product_id or "", packagings_by_id, None)
+        return w if (w and src == "variant_id") else None
     
     # Helper function to resolve variant name (handle UUIDs)
     def resolve_variant_name(variant_name_raw):
@@ -1530,7 +1542,7 @@ async def get_pnl_report(
         logging.info(f"[REJECTION] date={rej_date}, retailer={retailer_id}, product='{product}', variant='{variant_name}' (raw: '{variant_name_raw}'), value={rejection_value}")
         
         # Calculate COGS for this rejection item
-        packaging_weight_gm = get_packaging_weight_gm(variant_name)
+        packaging_weight_gm = weight_from_variant_id(rej.get("variant_id"), variant_name, rej.get("product_id")) or get_packaging_weight_gm(variant_name)
         if packaging_weight_gm > 0:
             kg_rejected = quantity * (packaging_weight_gm / 1000)
         else:
@@ -1637,6 +1649,10 @@ async def get_pnl_report(
             # Calculate supplied_kg - need to convert pieces to kg for packet items
             # Get packaging weight from item or extract from variant_name
             packaging_weight_gm = item.get("packaging_weight", 0) or item.get("packaging_weight_gm", 0)
+            
+            # Prefer the variant_id (reliable) over the variant_name label (can be 'Unknown Variant')
+            if not packaging_weight_gm:
+                packaging_weight_gm = weight_from_variant_id(item.get("variant_id"), unit, item.get("product_id")) or 0
             
             if not packaging_weight_gm and unit:
                 # First, try to lookup weight from qc_packaging table

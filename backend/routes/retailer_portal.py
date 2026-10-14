@@ -6214,12 +6214,24 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
     
     today = input.invoice_date.strftime("%d%b%Y").upper()
     
-    # Count existing invoices for THIS retailer on this date (not all invoices)
+    # Next sequence for this prefix + date. Use the highest existing sequence
+    # (not a count) so deleted invoices never cause a number to be reused, and
+    # keep going until the number is free, so shops sharing the same first 3
+    # letters (e.g. Welcom.../Welcome...) can never get the same number.
     date_pattern = f"^{prefix}-INV-{today}-"
-    existing_count = await db.retailer_invoices.count_documents({
-        "invoice_number": {"$regex": date_pattern}
-    })
-    invoice_number = f"{prefix}-INV-{today}-{str(existing_count + 1).zfill(3)}"
+    max_seq = 0
+    async for _row in db.retailer_invoices.find(
+        {"invoice_number": {"$regex": date_pattern}}, {"_id": 0, "invoice_number": 1}
+    ):
+        try:
+            max_seq = max(max_seq, int(str(_row.get("invoice_number", "")).rsplit("-", 1)[-1]))
+        except ValueError:
+            continue
+    seq = max_seq + 1
+    invoice_number = f"{prefix}-INV-{today}-{str(seq).zfill(3)}"
+    while await db.retailer_invoices.find_one({"invoice_number": invoice_number}, {"_id": 1}):
+        seq += 1
+        invoice_number = f"{prefix}-INV-{today}-{str(seq).zfill(3)}"
     
     invoice = RetailerInvoice(
         invoice_number=invoice_number,
@@ -6238,105 +6250,121 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
         remarks=input.remarks
     )
     
-    # Auto-adjust pending credit notes for this retailer
-    # Query for CNs with pending status OR with pending_amount > 0
-    pending_credit_notes = await db.retailer_credit_notes.find({
-        "retailer_id": input.retailer_id,
-        "$or": [
-            {"status": {"$in": ["pending", "partial"]}},
-            {"pending_amount": {"$gt": 0}}
-        ]
-    }, {"_id": 0}).sort("created_at", 1).to_list(100)  # Sort by date (oldest first)
-    
-    logger.info(f"[CN-AUTO-ADJUST] Found {len(pending_credit_notes)} pending CNs for retailer {input.retailer_id}")
-    
-    credit_note_adjustments = []
-    total_credit_adjusted = 0
-    
-    for cn in pending_credit_notes:
-        if total_credit_adjusted >= net_payable:
-            break  # Don't adjust more than the invoice amount
-        
-        # Get pending amount - prefer pending_amount field, fallback to calculating from amount - adjusted_amount
-        pending_amount = cn.get("pending_amount")
-        if pending_amount is None or pending_amount <= 0:
-            # Calculate pending from amount - adjusted_amount
-            total_cn_amount = cn.get("amount", 0) or 0
-            adjusted_so_far = cn.get("adjusted_amount", 0) or 0
-            pending_amount = total_cn_amount - adjusted_so_far
-        
-        if pending_amount <= 0:
-            logger.info(f"[CN-AUTO-ADJUST] Skipping CN {cn.get('credit_note_number')} - no pending amount")
-            continue
-            
-        # Calculate how much to adjust
-        remaining_payable = net_payable - total_credit_adjusted
-        adjust_amount = min(pending_amount, remaining_payable)
-        
-        if adjust_amount > 0:
-            # Record the adjustment with full details including original invoice
-            adjustment = {
-                "credit_note_id": cn.get("id"),
-                "credit_note_number": cn.get("credit_note_number"),
-                "credit_note_date": cn.get("created_at", ""),  # When CN was created
-                "original_invoice_id": cn.get("original_invoice_id", ""),
-                "original_invoice_number": cn.get("original_invoice_number", ""),
-                "original_amount": cn.get("amount", 0),
-                "adjusted_amount": adjust_amount,
-                "rejection_details": cn.get("rejection_details", []),
-                "rejection_id": cn.get("rejection_id"),
-                "rejection_date": cn.get("rejection_date", ""),  # When rejection was recorded
-                "source": cn.get("source", "rejection")
-            }
-            credit_note_adjustments.append(adjustment)
-            total_credit_adjusted += adjust_amount
-            
-            # Update the credit note
-            new_pending = pending_amount - adjust_amount
-            new_adjusted = cn.get("adjusted_amount", 0) + adjust_amount  # Track total adjusted
-            new_status = "adjusted" if new_pending <= 0 else "partial"
-            
-            # Add to adjusted_in_invoices array
-            adjusted_invoices = cn.get("adjusted_in_invoices", [])
-            adjusted_invoices.append({
-                "invoice_id": invoice.id,
-                "invoice_number": invoice_number,
-                "adjusted_amount": adjust_amount,
-                "adjusted_at": datetime.now(timezone.utc).isoformat()
-            })
-            
-            await db.retailer_credit_notes.update_one(
-                {"id": cn.get("id")},
-                {"$set": {
-                    "adjusted_amount": round(new_adjusted, 2),  # Update adjusted_amount
-                    "pending_amount": round(new_pending, 2),
-                    "status": new_status,
-                    "adjusted_in_invoices": adjusted_invoices
-                }}
-            )
-    
-    # Add credit note adjustments to invoice
-    invoice_dict = invoice.model_dump()
-    invoice_dict["credit_note_adjustments"] = credit_note_adjustments
-    invoice_dict["total_credit_adjusted"] = round(total_credit_adjusted, 2)
-    invoice_dict["final_payable"] = round(net_payable - total_credit_adjusted, 2)
-    
-    # If invoice is fully covered by credit notes, mark as paid
-    if invoice_dict["final_payable"] <= 0.01:
-        invoice_dict["payment_status"] = "paid"
-        invoice_dict["status"] = "paid"
-    
-    doc = invoice_dict
-    doc["invoice_date"] = invoice.invoice_date.isoformat()
-    doc["created_at"] = invoice.created_at.isoformat()
-    
-    await db.retailer_invoices.insert_one(doc)
-    
-    # Update dispatches with invoice number
-    await db.retailer_dispatches.update_many(
-        {"id": {"$in": input.dispatch_ids}},
+    # Atomically claim the dispatches (only those not yet linked to an invoice).
+    # The earlier already-invoiced check alone is check-then-insert, so two quick
+    # submits could both pass it and create duplicate invoices.
+    _undo = {"$set": {"invoice_number": None, "invoice_id": None}}
+    claim = await db.retailer_dispatches.update_many(
+        {"id": {"$in": input.dispatch_ids}, "invoice_id": {"$in": [None, ""]}},
         {"$set": {"invoice_number": invoice_number, "invoice_id": invoice.id}}
     )
+    if claim.modified_count != len(set(input.dispatch_ids)):
+        await db.retailer_dispatches.update_many(
+            {"id": {"$in": input.dispatch_ids}, "invoice_id": invoice.id}, _undo
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="These dispatches are already being invoiced. Please refresh and check the invoice list."
+        )
+    try:
+        # Auto-adjust pending credit notes for this retailer
+        # Query for CNs with pending status OR with pending_amount > 0
+        pending_credit_notes = await db.retailer_credit_notes.find({
+            "retailer_id": input.retailer_id,
+            "$or": [
+                {"status": {"$in": ["pending", "partial"]}},
+                {"pending_amount": {"$gt": 0}}
+            ]
+        }, {"_id": 0}).sort("created_at", 1).to_list(100)  # Sort by date (oldest first)
+    
+        logger.info(f"[CN-AUTO-ADJUST] Found {len(pending_credit_notes)} pending CNs for retailer {input.retailer_id}")
+    
+        credit_note_adjustments = []
+        total_credit_adjusted = 0
+    
+        for cn in pending_credit_notes:
+            if total_credit_adjusted >= net_payable:
+                break  # Don't adjust more than the invoice amount
+        
+            # Get pending amount - prefer pending_amount field, fallback to calculating from amount - adjusted_amount
+            pending_amount = cn.get("pending_amount")
+            if pending_amount is None or pending_amount <= 0:
+                # Calculate pending from amount - adjusted_amount
+                total_cn_amount = cn.get("amount", 0) or 0
+                adjusted_so_far = cn.get("adjusted_amount", 0) or 0
+                pending_amount = total_cn_amount - adjusted_so_far
+        
+            if pending_amount <= 0:
+                logger.info(f"[CN-AUTO-ADJUST] Skipping CN {cn.get('credit_note_number')} - no pending amount")
+                continue
+            
+            # Calculate how much to adjust
+            remaining_payable = net_payable - total_credit_adjusted
+            adjust_amount = min(pending_amount, remaining_payable)
+        
+            if adjust_amount > 0:
+                # Record the adjustment with full details including original invoice
+                adjustment = {
+                    "credit_note_id": cn.get("id"),
+                    "credit_note_number": cn.get("credit_note_number"),
+                    "credit_note_date": cn.get("created_at", ""),  # When CN was created
+                    "original_invoice_id": cn.get("original_invoice_id", ""),
+                    "original_invoice_number": cn.get("original_invoice_number", ""),
+                    "original_amount": cn.get("amount", 0),
+                    "adjusted_amount": adjust_amount,
+                    "rejection_details": cn.get("rejection_details", []),
+                    "rejection_id": cn.get("rejection_id"),
+                    "rejection_date": cn.get("rejection_date", ""),  # When rejection was recorded
+                    "source": cn.get("source", "rejection")
+                }
+                credit_note_adjustments.append(adjustment)
+                total_credit_adjusted += adjust_amount
+            
+                # Update the credit note
+                new_pending = pending_amount - adjust_amount
+                new_adjusted = cn.get("adjusted_amount", 0) + adjust_amount  # Track total adjusted
+                new_status = "adjusted" if new_pending <= 0 else "partial"
+            
+                # Add to adjusted_in_invoices array
+                adjusted_invoices = cn.get("adjusted_in_invoices", [])
+                adjusted_invoices.append({
+                    "invoice_id": invoice.id,
+                    "invoice_number": invoice_number,
+                    "adjusted_amount": adjust_amount,
+                    "adjusted_at": datetime.now(timezone.utc).isoformat()
+                })
+            
+                await db.retailer_credit_notes.update_one(
+                    {"id": cn.get("id")},
+                    {"$set": {
+                        "adjusted_amount": round(new_adjusted, 2),  # Update adjusted_amount
+                        "pending_amount": round(new_pending, 2),
+                        "status": new_status,
+                        "adjusted_in_invoices": adjusted_invoices
+                    }}
+                )
+    
+        # Add credit note adjustments to invoice
+        invoice_dict = invoice.model_dump()
+        invoice_dict["credit_note_adjustments"] = credit_note_adjustments
+        invoice_dict["total_credit_adjusted"] = round(total_credit_adjusted, 2)
+        invoice_dict["final_payable"] = round(net_payable - total_credit_adjusted, 2)
+    
+        # If invoice is fully covered by credit notes, mark as paid
+        if invoice_dict["final_payable"] <= 0.01:
+            invoice_dict["payment_status"] = "paid"
+            invoice_dict["status"] = "paid"
+    
+        doc = invoice_dict
+        doc["invoice_date"] = invoice.invoice_date.isoformat()
+        doc["created_at"] = invoice.created_at.isoformat()
+    
+        await db.retailer_invoices.insert_one(doc)
+    except Exception:
+        await db.retailer_dispatches.update_many(
+            {"id": {"$in": input.dispatch_ids}, "invoice_id": invoice.id}, _undo
+        )
+        raise
     
     return {
         "id": invoice.id, 

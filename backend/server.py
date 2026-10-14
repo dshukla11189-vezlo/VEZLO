@@ -1212,6 +1212,13 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Pack weight alignment migration warning: {e}")
         
+        # One-time repair of auto-calculated (Daily/9) OT rates in labour salary history
+        try:
+            from migrations.labour_ot_rate_repair_2026_10 import run as run_labour_ot_rate_repair
+            await run_labour_ot_rate_repair(db, logger)
+        except Exception as e:
+            logger.warning(f"Labour OT rate repair migration warning: {e}")
+        
         backup_scheduler = setup_backup_scheduler(db)
         logger.info("Backup scheduler initialized successfully")
         

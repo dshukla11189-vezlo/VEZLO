@@ -849,12 +849,12 @@ export default function LaborCosts() {
     if (field === 'monthly_salary') {
       const monthly = parseFloat(value) || 0;
       const daily = monthly > 0 ? (monthly / 30).toFixed(2) : '';
-      const hourly = daily ? (parseFloat(daily) / 9).toFixed(2) : '';
+      // Only the daily rate follows the monthly salary. The OT rate is entered
+      // separately and must never be overwritten by a Daily/9 auto-calculation.
       setSalaryRevisionForm(prev => ({
         ...prev,
         monthly_salary: value,
-        daily_rate: daily,
-        overtime_rate: hourly
+        daily_rate: daily
       }));
     } else {
       setSalaryRevisionForm(prev => ({ ...prev, [field]: value }));
@@ -1986,18 +1986,16 @@ export default function LaborCosts() {
                       onChange={(e) => {
                         const monthly = parseFloat(e.target.value) || 0;
                         const daily = monthly > 0 ? (monthly / 30).toFixed(2) : '';
-                        const hourly = daily ? (parseFloat(daily) / 9).toFixed(2) : '';
                         setLabourForm({ 
                           ...labourForm, 
                           monthly_salary: e.target.value,
-                          default_daily_rate: daily,
-                          default_overtime_rate: hourly
+                          default_daily_rate: daily
                         });
                       }}
                       placeholder="e.g., 15000"
                       data-testid="labour-monthly-salary-input"
                     />
-                    <p className="text-xs text-gray-500 mt-1">Daily & Hourly rates auto-calculate (Monthly÷30, Daily÷9)</p>
+                    <p className="text-xs text-gray-500 mt-1">Daily rate auto-calculates (Monthly÷30). Enter the OT rate separately.</p>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>

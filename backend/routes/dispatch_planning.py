@@ -1009,7 +1009,10 @@ def _run_auto_allocation(
             if matched:
                 mkey = matched["key"]
                 locked_caps[rid][mkey] = locked_caps[rid].get(mkey, 0.0) + qty
-            # No match -> that qty cannot land in Pass 1. Pass 2 will try.
+            else:
+                # No match (e.g. 'Unknown Variant' or a stale size): treat as a flexible
+                # line so it still takes part in Steps 1-3 from any size in stock.
+                flexible_cap[rid] += qty
 
     filled: dict = {r["retailer_id"]: {s["key"]: 0.0 for s in stock_items} for r in eligible}
     flex_used: dict = {r["retailer_id"]: 0.0 for r in eligible}

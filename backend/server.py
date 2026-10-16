@@ -91,6 +91,7 @@ from routes.retail_plans import initialize_default_plans
 from routes.retailer_portal import run_blinkit_scrape_scheduled, generate_auto_indents_wrapper
 from routes.route_plan import router as route_plan_router
 from routes.rate_changes import router as rate_changes_router
+from routes.rate_list_pdf import router as rate_list_pdf_router
 from routes.dispatch_planning import router as dispatch_planning_router
 
 ROOT_DIR = Path(__file__).parent
@@ -795,6 +796,7 @@ app.include_router(migrations_router, prefix="/api")  # Database migrations for 
 app.include_router(route_plan_router, prefix="/api")  # Route planning for daily operations
 app.include_router(tickets_router, prefix="/api")  # Ticketing / task assignment module
 app.include_router(rate_changes_router)  # DPR Rate Change publish -> retailer notify (has /api prefix)
+app.include_router(rate_list_pdf_router)  # DPR Rate List PDF download (has /api prefix)
 app.include_router(dispatch_planning_router, prefix="/api")  # Pre-dispatch planning: per-product/retailer allocation before dispatch creation
 
 # Root-level health endpoint for Kubernetes health checks (without /api prefix)

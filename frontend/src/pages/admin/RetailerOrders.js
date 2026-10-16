@@ -883,6 +883,10 @@ export default function RetailerOrders() {
   const [rateChangesDirection, setRateChangesDirection] = useState('all'); // 'all' | 'up' | 'down' | 'new'
   const [selectedRateChanges, setSelectedRateChanges] = useState({}); // key = product_id+variant_id -> true
   const [publishingRateChanges, setPublishingRateChanges] = useState(false);
+  // Rate List PDF download state (date + language picker)
+  const [rateListPdfDate, setRateListPdfDate] = useState(new Date().toISOString().slice(0, 10));
+  const [rateListPdfLang, setRateListPdfLang] = useState('en'); // 'en' | 'hi' | 'mr'
+  const [rateListPdfDownloading, setRateListPdfDownloading] = useState(false);
   
   // Category collapse state for Purchase and Stickers tabs
   const [expandedPurchaseCategories, setExpandedPurchaseCategories] = useState({});
@@ -5522,6 +5526,38 @@ export default function RetailerOrders() {
       setPublishingRateChanges(false);
     }
   }, [dailyReqDate, rateChanges, selectedRateChanges, loadRateChanges]);
+
+  // Download Rate List as PDF (date + language picker).
+  // Server renders via Chromium with Noto Sans Devanagari so Hindi &
+  // Marathi script shape correctly.
+  const downloadRateListPdf = useCallback(async () => {
+    if (!rateListPdfDate) {
+      toast.error('Please pick a date');
+      return;
+    }
+    setRateListPdfDownloading(true);
+    try {
+      const res = await api.get(
+        `/api/dpr/rate-list/pdf?date=${rateListPdfDate}&lang=${rateListPdfLang}`,
+        { responseType: 'blob', timeout: 60000 }
+      );
+      const blob = new Blob([res.data], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', `VEZLO-Rate-List-${rateListPdfDate}-${rateListPdfLang}.pdf`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success(`Rate list downloaded (${rateListPdfLang.toUpperCase()})`);
+    } catch (err) {
+      console.error('Rate list PDF download failed:', err);
+      toast.error(err?.response?.data?.detail || 'Failed to download rate list');
+    } finally {
+      setRateListPdfDownloading(false);
+    }
+  }, [rateListPdfDate, rateListPdfLang]);
 
   const calculateStickersData = useCallback(async () => {
     if (!dailyReqDate) {
@@ -12853,6 +12889,52 @@ export default function RetailerOrders() {
                           <><RefreshCw size={12} className="mr-1 animate-spin" /> Saving…</>
                         ) : (
                           <>Save & Publish to Retailers</>
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Rate List PDF download toolbar - admin can snapshot
+                      the full rate list for a given date & language. */}
+                  <div className="flex flex-col md:flex-row gap-2 md:items-center justify-between mb-4 p-3 bg-gray-50 border rounded-lg">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <FileText size={14} className="text-[#14532D]" />
+                      <span className="text-xs font-semibold text-gray-700">
+                        Download Rate List (PDF)
+                      </span>
+                      <span className="text-[11px] text-gray-500">
+                        Snapshot of all active products with MRP effective on the selected date.
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Input
+                        type="date"
+                        value={rateListPdfDate}
+                        onChange={(e) => setRateListPdfDate(e.target.value)}
+                        className="h-8 w-40 text-xs"
+                        data-testid="rate-list-pdf-date"
+                      />
+                      <select
+                        value={rateListPdfLang}
+                        onChange={(e) => setRateListPdfLang(e.target.value)}
+                        className="h-8 text-xs border rounded px-2 bg-white"
+                        data-testid="rate-list-pdf-lang"
+                      >
+                        <option value="en">English</option>
+                        <option value="hi">हिंदी</option>
+                        <option value="mr">मराठी</option>
+                      </select>
+                      <Button
+                        size="sm"
+                        className="h-8 text-xs bg-[#14532D] hover:bg-[#166534]"
+                        onClick={downloadRateListPdf}
+                        disabled={rateListPdfDownloading || !rateListPdfDate}
+                        data-testid="rate-list-pdf-download"
+                      >
+                        {rateListPdfDownloading ? (
+                          <><RefreshCw size={12} className="mr-1 animate-spin" /> Generating…</>
+                        ) : (
+                          <><Download size={12} className="mr-1" /> Download Rate List (PDF)</>
                         )}
                       </Button>
                     </div>

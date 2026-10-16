@@ -5081,7 +5081,7 @@ export default function RetailerDashboard({
                                     </p>
                                     {/* Show purchase info: "(1 Piece of 250 gm)" when unit is Piece/Packet */}
                                     {['Piece', 'Packet'].includes(item.purchase_unit) && (item.purchase_weights?.length > 0 || item.purchase_weight_variant) && (
-                                      <span className="text-sm text-blue-600 font-medium">
+                                      <span className="text-sm text-blue-600 font-medium" data-testid={`pack-chip-${item.product_id}`}>
                                         (1 {item.purchase_unit} of {(() => {
                                           const weightId = item.purchase_weights?.[0] || item.purchase_weight_variant;
                                           const pkg = packagings.find(p => p.id === weightId);
@@ -5089,6 +5089,26 @@ export default function RetailerDashboard({
                                         })()})
                                       </span>
                                     )}
+                                    {/* Weight-only products: always show the pack-size name next to the
+                                        product name so retailers see it on mobile even once the row is
+                                        filled with a +/- control. Hidden for Piece/Packet products
+                                        above (they already have the richer "(1 Piece of 250 gm)" chip). */}
+                                    {!(['Piece', 'Packet'].includes(item.purchase_unit) && (item.purchase_weights?.length > 0 || item.purchase_weight_variant)) && (() => {
+                                      const weightVariantIds = (item.variants || []).filter(v => !String(v).startsWith('unit_'));
+                                      if (weightVariantIds.length === 0) return null;
+                                      const labels = weightVariantIds
+                                        .map(vid => getVariantName(vid, item.product_id))
+                                        .filter(Boolean);
+                                      if (labels.length === 0) return null;
+                                      return (
+                                        <span
+                                          className="text-sm text-blue-600 font-medium"
+                                          data-testid={`pack-chip-${item.product_id}`}
+                                        >
+                                          ({labels.join(' / ')})
+                                        </span>
+                                      );
+                                    })()}
                                   </div>
                                   
                                   {/* Variants as buttons */}

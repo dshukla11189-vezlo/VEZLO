@@ -12,6 +12,11 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Retailer order page: pack-size chip now visible on every row, including filled ones (Feb 2026)**:
+  - Problem: on the retailer order-creation page, weight-only products only showed the variant text on the clickable button. Once a retailer tapped it and the row flipped to the +/- control, the pack-size vanished from view — on mobile you couldn't tell whether the `1` next to Carrot meant 1 x 250 gm or 1 x 500 gm.
+  - Fix (`pages/retailer/Dashboard.js`, catalog render): added a blue inline chip right beside the product name for every weight-only row (`data-testid="pack-chip-{product_id}"`), showing the comma-joined pack sizes (e.g. `(500+ gm)`, `(50 gm Packet / 100+ gm)` for genuine multi-pack products). The pre-existing `(1 Piece of 250 gm)` chip for Piece/Packet products is kept as-is - the new chip only fills in weight-only rows that were missing a label.
+  - Quantities, prices and the order flow untouched.
+  - Mobile verified end-to-end on `jameel@gmail.com` catalog (390x844 viewport): chip visible beside name on both idle rows and rows with +/- controls (Brinjal Bharta, Cabbage, Cauliflower, Coriander multi-pack, Curry Leaves, ...). 45 chips on the first scroll.
 - **Order Variant separation: retailers order 'the pack', admins procure 'the weight grade' (Feb 2026)**:
   - Problem: every actual weight grade dispatched (`400-450 gm`, `450-500 gm`, `500+ gm`, `Pieces of 500 gm`) created its own line in Auto Indent, forecasts and order screens. Retailers saw raw QC labels instead of a stable 'order pack' (`500 gm`). Each product fragmented into multiple noisy rows.
   - Fix (end-to-end, three layers):

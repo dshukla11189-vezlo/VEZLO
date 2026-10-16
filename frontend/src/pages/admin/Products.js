@@ -473,6 +473,7 @@ export default function Products() {
     components: [],  // BOM: [{product_id, product_name, weight_gm}]
     aliases: [],  // Alternative names for GRN matching
     min_wholesale_qty: 15,  // Default wholesale floor in kg; flags thin-margin dispatches on COGS tab
+    order_variants: [],  // Order Variants (Feb 2026): [{id,name,weight_gm,is_packet,source}]
   });
   
   // Combo component editor state
@@ -1362,7 +1363,7 @@ export default function Products() {
       }
       setOpen(false);
       setEditProduct(null);
-      setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15 });
+      setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15, order_variants: [] });
       setImageFile(null);
       setImagePreview(null);
       setNewComponentProductId('');
@@ -1473,6 +1474,7 @@ export default function Products() {
       components: product.components || [],
       aliases: product.aliases || [],
       min_wholesale_qty: product.min_wholesale_qty ?? 15,
+      order_variants: product.order_variants || [],
     });
     setImageFile(null);
     setImagePreview(imageUrl || null);
@@ -1719,7 +1721,7 @@ export default function Products() {
           setOpen(val);
           if (!val) {
             setEditProduct(null);
-            setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15 });
+            setFormData({ name: '', name_hi: '', name_mr: '', category: '', unit: 'Kg', product_type: '', storage_type: 'Outdoor', current_stock: 0, price_per_kg: 0, price_per_packet: 0, lifecycle_duration: '', cost_alias_product_id: '', image_url: '', is_combo: false, components: [], aliases: [], min_wholesale_qty: 15, order_variants: [] });
             setImageFile(null);
             setImagePreview(null);
           }
@@ -1910,6 +1912,99 @@ export default function Products() {
                   Daily dispatch floor used by the COGS tab to flag thin-margin sales. Default 15 kg.
                 </p>
               </div>
+              {/* Order Variants - what retailers / field team actually order (Feb 2026) */}
+              <div className="col-span-2 bg-blue-50 border border-blue-200 rounded-md p-3">
+                <Label className="text-sm font-semibold text-blue-900">Order Variants</Label>
+                <p className="text-xs text-blue-700 mb-2">
+                  The 'order pack' retailers pick from on the order screen (e.g. '500 gm'). Separate
+                  from the actual weight grade bought/dispatched. All actual packagings roll up to the
+                  nearest Order Variant by weight. Usually one; add more only when you sell genuinely
+                  different packs (e.g. Coriander 50 gm + 100 gm).
+                </p>
+                <div className="space-y-2">
+                  {(formData.order_variants || []).map((ov, idx) => (
+                    <div key={ov.id || idx} className="flex items-center gap-2 bg-white p-2 rounded border" data-testid={`order-variant-row-${idx}`}>
+                      <Input
+                        placeholder="Name (e.g. 500 gm)"
+                        value={ov.name || ''}
+                        onChange={(e) => {
+                          const next = [...formData.order_variants];
+                          next[idx] = { ...next[idx], name: e.target.value, source: next[idx].source || 'manual' };
+                          setFormData({ ...formData, order_variants: next });
+                        }}
+                        className="flex-1"
+                      />
+                      <Input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="Weight (gm)"
+                        value={ov.weight_gm ?? ''}
+                        onChange={(e) => {
+                          const next = [...formData.order_variants];
+                          next[idx] = {
+                            ...next[idx],
+                            weight_gm: e.target.value === '' ? null : Number(e.target.value),
+                            source: next[idx].source || 'manual',
+                          };
+                          setFormData({ ...formData, order_variants: next });
+                        }}
+                        className="w-32"
+                      />
+                      <label className="flex items-center gap-1 text-xs text-gray-700 whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          checked={!!ov.is_packet}
+                          onChange={(e) => {
+                            const next = [...formData.order_variants];
+                            next[idx] = { ...next[idx], is_packet: e.target.checked, source: next[idx].source || 'manual' };
+                            setFormData({ ...formData, order_variants: next });
+                          }}
+                        />
+                        Packet
+                      </label>
+                      {ov.source === 'backfill' && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 border">auto</span>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          const next = formData.order_variants.filter((_, i) => i !== idx);
+                          setFormData({ ...formData, order_variants: next });
+                        }}
+                        data-testid={`order-variant-remove-${idx}`}
+                      >
+                        ✕
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const next = [...(formData.order_variants || []), {
+                        id: `tmp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+                        name: '',
+                        weight_gm: null,
+                        is_packet: false,
+                        source: 'manual',
+                        created_at: new Date().toISOString(),
+                      }];
+                      setFormData({ ...formData, order_variants: next });
+                    }}
+                    data-testid="order-variant-add-btn"
+                  >
+                    + Add Order Variant
+                  </Button>
+                </div>
+                <p className="text-[11px] text-blue-700 mt-2">
+                  Newly-added Order Variants (not auto-backfilled) wait 7 days before auto-indent suggests a quantity — they still appear on the screen as a line, just with qty=0 until history builds up.
+                </p>
+              </div>
+
               {/* Cost Alias Field - For P&L calculation */}
               <div>
                 <Label htmlFor="cost_alias">Cost Alias (For P&L)</Label>

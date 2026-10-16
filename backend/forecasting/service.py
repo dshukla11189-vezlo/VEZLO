@@ -497,6 +497,88 @@ async def _compute_order_suggestions(
     # most recently (see _get_active_variant_splits docstring).
     variant_splits_map = await _get_active_variant_splits(db, retailer_id, today)
 
+    # Order Variant rollup (Feb 2026): roll every actual-variant split up
+    # to the product's Order Variant(s). Auto-indent lines are keyed on
+    # the Order Variant, not the actual weight grade.
+    from utils.order_variant_rollup import rollup_to_order_variant
+    pkgs = await db.qc_packaging.find({}, {"_id": 0}).to_list(5000)
+    packagings_by_id = {p["id"]: p for p in pkgs if p.get("id")}
+    products_cursor = db.products.find(
+        {},
+        {"_id": 0, "id": 1, "order_variants": 1, "order_variant_rollup_overrides": 1},
+    )
+    products_by_id = {}
+    async for prod in products_cursor:
+        if prod.get("id"):
+            products_by_id[prod["id"]] = prod
+
+    # Roll each product's actual-variant splits up to its Order Variants.
+    # Multiple actual variants that roll up to the same OV collapse into one
+    # line. Products without configured order_variants fall through to the
+    # legacy actual-variant lines (back-compat).
+    order_variant_splits_map: dict = {}
+    for pid, splits in variant_splits_map.items():
+        prod = products_by_id.get(pid)
+        if not prod or not prod.get("order_variants"):
+            order_variant_splits_map[pid] = splits
+            continue
+        rolled: dict = {}
+        for s in splits:
+            r = rollup_to_order_variant(
+                s.get("variant_id") or "",
+                s.get("variant_name") or "",
+                prod,
+                packagings_by_id=packagings_by_id,
+            )
+            if not r:
+                # Fallback to actual variant (shouldn't happen when prod has order_variants).
+                ov_id, ov_name = s.get("variant_id") or "", s.get("variant_name") or ""
+            else:
+                ov_id, ov_name, _ = r
+            agg = rolled.setdefault(ov_id, {
+                "variant_id": ov_id,
+                "variant_name": ov_name,
+                "share": 0.0,
+            })
+            agg["share"] += float(s.get("share") or 0)
+        total = sum(a["share"] for a in rolled.values()) or 1.0
+        order_variant_splits_map[pid] = sorted(
+            [{"variant_id": a["variant_id"], "variant_name": a["variant_name"],
+              "share": a["share"] / total}
+             for a in rolled.values()],
+            key=lambda s: s["share"], reverse=True,
+        )
+
+    # Also force a baseline Order Variant line for every product that has
+    # an order_variants list but no dispatch history yet (so a product set
+    # up today with 0 dispatches still appears as 1 line in Auto Indent).
+    # Additionally track MANUAL Order Variants added within the last 7 days
+    # on products that DO have history for other OVs - these need a
+    # separate 0-qty line appended after normal emission (so they don't
+    # get squashed by the significance cutoff).
+    #
+    # pid -> list of {variant_id, variant_name} that need forced fresh rows.
+    forced_fresh_ov_lines: dict = {}
+    for pid, prod in products_by_id.items():
+        ovs = prod.get("order_variants") or []
+        if not ovs:
+            continue
+        if pid not in order_variant_splits_map:
+            n = len(ovs)
+            order_variant_splits_map[pid] = [
+                {"variant_id": ov["id"], "variant_name": ov["name"], "share": 1.0 / n}
+                for ov in ovs
+            ]
+            continue
+        present = {s["variant_id"] for s in order_variant_splits_map[pid]}
+        for ov in ovs:
+            if ov["id"] in present:
+                continue
+            if ov.get("source") == "manual":
+                forced_fresh_ov_lines.setdefault(pid, []).append(
+                    {"variant_id": ov["id"], "variant_name": ov["name"]}
+                )
+
     tier = forecasts[0].get("retailer_tier", "New")
     model_used = forecasts[0].get("model_used", "unknown")
 
@@ -595,8 +677,27 @@ async def _compute_order_suggestions(
                 "is_seasonal_pick": is_seasonal,
             }
 
-        all_splits = variant_splits_map.get(pid, [])
+        all_splits = order_variant_splits_map.get(pid, [])
         significant = [s for s in all_splits if s["share"] >= AUTO_INDENT_VARIANT_SPLIT_MIN_SHARE]
+
+        # 7-day rule for newly-added Order Variants. An Order Variant whose
+        # ``created_at`` sits within the last 7 days (manually added, not
+        # backfilled) emits a 0-qty line with ``fresh_variant: True`` so
+        # the admin sees it on the Auto Indent screen but isn't auto-dosed
+        # a quantity before it has a week of its own history.
+        prod_doc = products_by_id.get(pid, {}) or {}
+        fresh_ov_ids = set()
+        for ov in (prod_doc.get("order_variants") or []):
+            created = ov.get("created_at")
+            if not created or ov.get("source") == "backfill":
+                continue
+            try:
+                age_days = (datetime.now(timezone.utc) - created).days if isinstance(created, datetime) \
+                    else (datetime.now(timezone.utc) - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).days
+            except Exception:
+                age_days = 999
+            if age_days < 7:
+                fresh_ov_ids.add(ov["id"])
 
         if len(significant) < 2:
             # Common case: one real pack size (or no dispatch history to
@@ -606,7 +707,12 @@ async def _compute_order_suggestions(
             else:
                 cv = variants_map.get(pid, {"variant_id": "", "variant_name": ""})
                 v_id, v_name = cv["variant_id"], cv["variant_name"]
-            items.append(_base_item(v_id, v_name, recommended, forecast_lower, forecast_upper))
+            if v_id in fresh_ov_ids:
+                item = _base_item(v_id, v_name, 0, 0, 0)
+                item["fresh_variant"] = True
+                items.append(item)
+            else:
+                items.append(_base_item(v_id, v_name, recommended, forecast_lower, forecast_upper))
         else:
             # Retailer actively orders 2+ distinct real pack sizes of this
             # product -> split the product-level forecast back across them,
@@ -622,6 +728,13 @@ async def _compute_order_suggestions(
 
             lines_added = 0
             for s, q in zip(significant, line_qtys):
+                is_fresh = s["variant_id"] in fresh_ov_ids
+                if is_fresh:
+                    item = _base_item(s["variant_id"], s["variant_name"], 0, 0, 0)
+                    item["fresh_variant"] = True
+                    items.append(item)
+                    lines_added += 1
+                    continue
                 if q < AUTO_INDENT_MIN_QTY:
                     continue
                 items.append(_base_item(
@@ -634,12 +747,45 @@ async def _compute_order_suggestions(
                 # Degenerate rounding (e.g. recommended=1 split 3 ways) —
                 # don't silently drop the product, keep the dominant size.
                 dominant = significant[0]
-                items.append(_base_item(
-                    dominant["variant_id"], dominant["variant_name"],
-                    recommended, forecast_lower, forecast_upper,
-                ))
+                if dominant["variant_id"] in fresh_ov_ids:
+                    item = _base_item(dominant["variant_id"], dominant["variant_name"], 0, 0, 0)
+                    item["fresh_variant"] = True
+                    items.append(item)
+                else:
+                    items.append(_base_item(
+                        dominant["variant_id"], dominant["variant_name"],
+                        recommended, forecast_lower, forecast_upper,
+                    ))
 
     items.sort(key=lambda x: x["product_name"])
+
+    # Append forced-fresh Order Variant lines (manually-added OVs that are
+    # missing from the forecasted splits because they have no history yet).
+    # These always appear with qty=0 + fresh_variant=True so the admin sees
+    # them in the Auto Indent screen.
+    for pid, ov_lines in forced_fresh_ov_lines.items():
+        prod_name = (products_by_id.get(pid, {}) or {}).get("name", "")
+        if not prod_name:
+            # Backfill from any emitted item for the same product.
+            match = next((it for it in items if it["product_id"] == pid), None)
+            prod_name = match["product_name"] if match else ""
+        for ov_line in ov_lines:
+            items.append({
+                "product_id":     pid,
+                "product_name":   prod_name,
+                "variant_id":     ov_line["variant_id"],
+                "variant_name":   ov_line["variant_name"],
+                "quantity":       0,
+                "status":         "pending",
+                "forecast_lower": 0,
+                "forecast_upper": 0,
+                "model_used":     "fresh_order_variant",
+                "dispatch_frequency": 0,
+                "days_dispatched_7d": 0,
+                "is_seasonal_pick": False,
+                "fresh_variant":  True,
+            })
+    items.sort(key=lambda x: (x["product_name"], not bool(x.get("fresh_variant"))))
 
     # Collapse pseudo unit-variant duplicates (unit_piece / unit_packet) into
     # their real weight-variant sibling. Real weight-variant multiples stay

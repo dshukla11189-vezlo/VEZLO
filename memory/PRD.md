@@ -12,6 +12,22 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Order Variant separation: retailers order 'the pack', admins procure 'the weight grade' (Feb 2026)**:
+  - Problem: every actual weight grade dispatched (`400-450 gm`, `450-500 gm`, `500+ gm`, `Pieces of 500 gm`) created its own line in Auto Indent, forecasts and order screens. Retailers saw raw QC labels instead of a stable 'order pack' (`500 gm`). Each product fragmented into multiple noisy rows.
+  - Fix (end-to-end, three layers):
+    1. **Data model (`models.py`)**: new `OrderVariant` model + `products.order_variants: List[OrderVariant]` + `products.order_variant_rollup_overrides: Dict[packaging_id, order_variant_id]`. `source: 'backfill'|'manual'` for audit.
+    2. **Rollup helper (`utils/order_variant_rollup.py`)**: deterministic cascade — manual override → nearest-weight match (via `resolve_variant_weight`) → packet-ness fallback → first order variant. Only genuinely same-size grades collapse; `500 gm` and `1000 gm` NEVER merge.
+    3. **Forecasting (`forecasting/service.py`)**: rolled each product's actual-variant splits up to its Order Variants before emitting lines. One row per `(product_id, order_variant_id)`. Products without history still emit a baseline line per OV; manually-added OVs within last 7 days surface with `quantity=0` + `fresh_variant: True`.
+  - Backfill (`scripts/backfill_order_variants.py`): dry-run first, then applied to **115 products** (all time dispatch history). For each: dominant-by-qty actual variant → one `OrderVariant` seeded (`weight_gm` resolved from catalogue; `is_packet=True` whenever ANY past dispatch label contained 'packet'/'pkt'). Products without history (15) kept legacy behaviour.
+  - Admin UI (`pages/admin/Products.js`): new blue "Order Variants" editor inside product-edit dialog — add/edit/delete rows (name, weight_gm, is_packet), 'auto' chip on backfilled rows. Round-trips cleanly via existing `/api/products/{id}` PUT.
+  - Acceptance test (Welcome Mart Mhalunge → `/api/order-suggestions/{rid}?target_date=2026-10-18`):
+    - 36 total rows, **one row per product**
+    - Apple → single `500 gm` row (actual history: `500+ gm`, `450-500 gm`, `400-450 gm`, `500 gm`, `450-500` — all collapsed)
+    - Elaichi Banana → single `500 gm` row (actual history: `500+ gm`, `500 gm`, `Half Dozen` — all collapsed)
+    - Zero raw 'packet'/`+ gm` labels leaking into the UI
+    - Multi-OV demonstrated by temporarily adding 50 gm OV to Coriander → 2 rows (`100 gm` qty=10, `50 gm` qty=0 fresh=True), reverted after test
+  - Dispatch / invoice / P&L records untouched (user requirement). Actual weight grade is still picked at dispatch time via existing flows.
+  - Tests: 6 new `test_order_variant_rollup.py` + 45 pre-existing variant/allocation tests, **all 51 passing**.
 - **Auto-allocation rewritten: unit-by-unit two-pass, planned stock never wasted (Feb 2026)**:
   - Problem: the old `_run_auto_allocation` allocated at the TOTAL-pool level and then split per retailer at the end. If a retailer's requested size was out of stock, their unfilled qty stranded even when other sizes had surplus. Leftover planned stock could sit un-allocated.
   - Rewrite (`routes/dispatch_planning.py :: _run_auto_allocation`):

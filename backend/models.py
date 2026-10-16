@@ -137,6 +137,26 @@ class ComboComponent(BaseModel):
     weight_gm: float  # Weight of this component per unit of combo (in grams)
 
 
+class OrderVariant(BaseModel):
+    """The sellable 'order pack' a retailer picks on the order screen.
+
+    Separate from the actual weight grade (procured/dispatched variant).
+    Usually one per product (e.g. Apple 500 gm); occasionally more when a
+    product has genuinely distinct sellable packs (e.g. Coriander 50 gm &
+    100 gm). Actual packagings roll up to one of these entries via
+    nearest-weight match (or an explicit map on
+    ``order_variant_rollup_overrides``).
+    """
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str                               # e.g. "500 gm", "1 Packet"
+    weight_gm: Optional[float] = None       # grams; None for pure packet variants
+    is_packet: bool = False                 # True when the order pack is a 'Packet'-style unit
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    source: Optional[str] = None            # 'backfill' | 'manual' - audit trail
+
+
+
 class Product(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
@@ -161,6 +181,15 @@ class Product(BaseModel):
     # dispatched qty is BELOW this AND the SP/CP multiplier is tight,
     # the row is flagged on the COGS tab. Business default: 15 kg.
     min_wholesale_qty: float = 15.0
+    # Order Variant separation (Feb 2026) - decouple what retailers order
+    # (the 'order pack') from what we procure/dispatch (actual weight grade).
+    # Auto-indent, retailer orders and field-team orders key on these; the
+    # actual weight variant is chosen only at dispatch/procurement time.
+    # Empty list == legacy behaviour (fallback to actual-variant logic).
+    order_variants: Optional[List[OrderVariant]] = None
+    # Per-packaging override: {actual_packaging_id -> order_variant_id}.
+    # When absent, rollup is by nearest weight_gm match.
+    order_variant_rollup_overrides: Optional[Dict[str, str]] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class ProductCreate(BaseModel):
@@ -182,6 +211,8 @@ class ProductCreate(BaseModel):
     components: Optional[List[ComboComponent]] = None
     aliases: Optional[List[str]] = None
     min_wholesale_qty: float = 15.0
+    order_variants: Optional[List[OrderVariant]] = None
+    order_variant_rollup_overrides: Optional[Dict[str, str]] = None
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
@@ -202,6 +233,8 @@ class ProductUpdate(BaseModel):
     components: Optional[List[ComboComponent]] = None
     aliases: Optional[List[str]] = None
     min_wholesale_qty: Optional[float] = None
+    order_variants: Optional[List[OrderVariant]] = None
+    order_variant_rollup_overrides: Optional[Dict[str, str]] = None
 
 # Farmer Models
 class Farmer(BaseModel):

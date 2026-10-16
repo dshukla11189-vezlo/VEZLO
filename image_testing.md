@@ -46,7 +46,7 @@ Always re-detect and update the MIME after transformations.
       "packaging_name": "90-110gm",
       "packaging_weight_gm": 100,
       "units_total_demand": 2642,
-      "mr_organix_qty": 252,
+      "vezlo_qty": 252,
       "is_matched": true
     }
   ],

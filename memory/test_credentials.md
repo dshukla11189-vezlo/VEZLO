@@ -1,4 +1,4 @@
-# Mr Organix - Test Credentials
+# VEZLO - Test Credentials
 
 ## Admin Portal
 - **Email**: admin@freshflow.com

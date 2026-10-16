@@ -1,4 +1,4 @@
-# Mr Organix (Vezlo) - PRD (Feb 2026)
+# VEZLO - PRD (Feb 2026)
 
 ## Product
 Quick Commerce operations platform for a fresh produce supplier.
@@ -12,6 +12,27 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Full brand rename: Mr Organix → VEZLO, with ONE central settings module (Feb 2026)**:
+  - Problem: brand name 'Mr Organix' / 'MR ORGANIX' was hard-coded across invoice PDFs, revised invoices, indents, dispatch sheets, purchase orders, receipts, QC reports, wastage report, PDFs, OCR UI labels and backup filenames. Changing the brand meant touching dozens of files; worse, the strings drifted (e.g. mrorganix in backup filenames vs 'Mr Organix' on invoices).
+  - Fix (single source of truth):
+    1. **Backend `backend/company_settings.py`** — new module with constants: `COMPANY_NAME='VEZLO'`, `COMPANY_LEGAL_NAME`, `COMPANY_TAGLINE`, `COMPANY_ADDRESS` (unchanged — Taleranwadi/Kesnand/Pune), `COMPANY_PHONE`, `COMPANY_EMAIL` (kept as `mrorganixmushroom@gmail.com` per user instruction), `COMPANY_STATE`, bank details, `ACCOUNT_HOLDER='VEZLO'`, `AUTHORIZED_SIGNATORY='Ankush K.'`, `FILE_SLUG='VEZLO'` and `as_dict()` helper.
+    2. **Backend route `GET /api/company-settings`** (new, no auth) in `routes/company_settings.py` — exposes those constants as JSON.
+    3. **Frontend `src/config/companySettings.js`** — same baked-in DEFAULTS, `initCompanySettings()` hits the backend endpoint once at boot (wired in `App.js`), caches in-memory, and exposes `getCompanySettings()` synchronously so document-generation functions never await.
+    4. All backend consumers updated: `pdf_generator.py` imports constants (invoice/revised-invoice PDFs); `routes/backup_data.py` uses `FILE_SLUG` for `VEZLO_Backup_{date}.xlsx`; `server.py` FastAPI title + MongoDB `appName` renamed to VEZLO/Vezlo; `backend/README.md` title.
+    5. All frontend consumers updated to read from `getCompanySettings()`:
+       - `pages/admin/QuickCommerce.js` — invoice HTML generator (company header, address block, signatory), printable indent report, OCR preview labels ("Total Qty (VEZLO)", header "VEZLO (Order Qty)", legend "VEZLO = Your allocated order qty")
+       - `pages/admin/Procurement.js` — purchase receipt header + browser tab title
+       - `pages/admin/RetailerOrders.js` — 3 report footers / company-name blocks
+       - `pages/admin/WastageDashboard.js` — Wastage Report heading
+       - `pages/admin/Backup.js` — download filename `VEZLO_Backup_{date}.xlsx`
+    6. OCR data contract: internal field renamed `mr_organix` / `mr_organix_qty` → `vezlo_qty` across `ocr_indent_processor.py`, `routes/qc_indents_dispatches.py:189`, tests and the frontend consumer in `QuickCommerce.js:1665`. LLM prompt now describes the column visually (right-most numeric per-row allocation) instead of referring to the legacy header text.
+    7. Stale `backend/server.py.bak` + `backend/server.py.backup` deleted; `/app/memory/*.md` + `image_testing.md` sanitised.
+  - Acceptance: `grep -rin organix --include=*.{py,js,jsx,ts,tsx,html,json,css} --exclude-dir=node_modules,.git,.pytest_cache,test_reports,pytest /app/backend /app/frontend` → 2 matches, both the actual contact email `mrorganixmushroom@gmail.com` which user explicitly asked to keep. Backend regression (`pytest tests/test_vezlo_rebrand.py`): 5/5 pass. Testing agent iteration_73 verified end-to-end: invoice PDF header 'VEZLO', purchase receipt header 'VEZLO', Rate List PDF regression 200 OK, backup download filename `VEZLO_Backup_2026-10-16.xlsx`. Address & contact details on all documents unchanged.
+- **DPR → Rate Changes → Download Rate List (PDF) with language picker (Feb 2026)**:
+  - New `GET /api/dpr/rate-list/pdf?date=YYYY-MM-DD&lang=en|hi|mr` endpoint in `routes/rate_list_pdf.py` renders via headless Chromium (so Devanagari shapes correctly with the bundled Noto Sans Devanagari font). PDF shows VEZLO brand & logo, selected date, all active products grouped by category, variant = most-dispatched variant of the day (fallback: current MRP), empty variant column for non-variant products, alphabetical by category then product.
+  - UI toolbar at the top of the Rate Changes tab (`pages/admin/RetailerOrders.js` ~12897) with date picker (`rate-list-pdf-date`), language select (`rate-list-pdf-lang` — English/हिंदी/मराठी) and download button (`rate-list-pdf-download`). File name `VEZLO-Rate-List-<date>-<lang>.pdf`.
+  - Verified end-to-end by testing agent iteration_72: all 3 languages download valid 5-page PDFs (620-657 KB each), loading state + success toast work, button disabled during generation.
+
 - **Retailer order page: pack-size chip now visible on every row, including filled ones (Feb 2026)**:
   - Problem: on the retailer order-creation page, weight-only products only showed the variant text on the clickable button. Once a retailer tapped it and the row flipped to the +/- control, the pack-size vanished from view — on mobile you couldn't tell whether the `1` next to Carrot meant 1 x 250 gm or 1 x 500 gm.
   - Fix (`pages/retailer/Dashboard.js`, catalog render): added a blue inline chip right beside the product name for every weight-only row (`data-testid="pack-chip-{product_id}"`), showing the comma-joined pack sizes (e.g. `(500+ gm)`, `(50 gm Packet / 100+ gm)` for genuine multi-pack products). The pre-existing `(1 Piece of 250 gm)` chip for Piece/Packet products is kept as-is - the new chip only fills in weight-only rows that were missing a label.

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
+import { getCompanySettings } from '../../config/companySettings';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
@@ -1901,8 +1902,8 @@ export default function Procurement() {
             <div style="border-bottom: 3px solid #14532D; padding-bottom: 15px; margin-bottom: 20px;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start;">
                 <div>
-                  <h1 style="margin: 0; color: #14532D; font-size: 28px; font-weight: bold;">Mr Organix</h1>
-                  <p style="margin: 5px 0 0 0; color: #666; font-size: 11px;">Fresh Fruits & Vegetables</p>
+                  <h1 style="margin: 0; color: #14532D; font-size: 28px; font-weight: bold;">${getCompanySettings().company_name}</h1>
+                  <p style="margin: 5px 0 0 0; color: #666; font-size: 11px;">${getCompanySettings().company_tagline}</p>
                 </div>
                 <div style="text-align: right;">
                   <h2 style="margin: 0; color: #14532D; font-size: 18px; font-weight: bold;">PURCHASE RECEIPT</h2>
@@ -2051,7 +2052,7 @@ export default function Procurement() {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Purchase Receipt - Mr Organix</title>
+          <title>Purchase Receipt - ${getCompanySettings().company_name}</title>
           <style>
             * { box-sizing: border-box; }
             body { margin: 0; padding: 0; }

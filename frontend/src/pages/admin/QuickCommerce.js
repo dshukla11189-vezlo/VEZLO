@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
+import { getCompanySettings } from '../../config/companySettings';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
@@ -1108,7 +1109,7 @@ export default function QuickCommerce() {
             </tbody>
           </table>
           <div class="footer">
-            Generated on: ${new Date().toLocaleString('en-IN')} | Mr Organix
+            Generated on: ${new Date().toLocaleString('en-IN')} | ${getCompanySettings().company_name}
           </div>
         </body>
       </html>
@@ -1238,7 +1239,7 @@ export default function QuickCommerce() {
         </style>
       </head>
       <body>
-        <h1>Mr Organix - Indent Report</h1>
+        <h1>${getCompanySettings().company_name} - Indent Report</h1>
         <p class="date-range">From: ${formatDate(exportFilters.fromDate)} To: ${formatDate(exportFilters.toDate)}</p>
         <table>
           <thead>
@@ -1662,7 +1663,7 @@ export default function QuickCommerce() {
         setOcrPreviewData(response.data);
         setOcrEditingItems(response.data.items.map(item => ({
           ...item,
-          required_qty: item.mr_organix_qty,
+          required_qty: item.vezlo_qty,
           lot_size: 25, // Default lot size
           include: true // Include in indent by default
         })));
@@ -2261,14 +2262,14 @@ export default function QuickCommerce() {
     const isNinjacart = invoice.customer_type === 'ninjacart';
     const invoiceDate = new Date(invoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
     
-    // Company Details
-    const companyName = "Mr Organix";
-    const companyPhone = "9145000250";
-    const companyEmail = "mrorganixmushroom@gmail.com";
-    const companyState = "27-Maharashtra";
-    const companyFullAddress = `MR ORGANIX M.NO. 1638,
-Taleranwadi, Kesnand Taluka - Haveli
-Pune - 412207, Maharashtra
+    // Company Details - sourced from the central company_settings module so
+    // the invoice stays in sync with every other generated document.
+    const cs = getCompanySettings();
+    const companyName = cs.company_name;
+    const companyPhone = cs.company_phone;
+    const companyEmail = cs.company_email;
+    const companyState = cs.company_state;
+    const companyFullAddress = `${cs.company_address}
 Phone: ${companyPhone}
 Email: ${companyEmail}`;
     
@@ -2434,16 +2435,14 @@ Email: ${companyEmail}`;
             <div class="terms-header">Terms & Conditions:</div>
             Thanks for doing business with us!
             <br/><br/>
-            MR ORGANIX M.NO. 1638,<br/>
-            Taleranwadi, Kesnand Taluka - Haveli<br/>
-            Pune - 412207, Maharashtra<br/>
+            ${cs.company_address.split('\n').join('<br/>')}<br/>
             Phone: ${companyPhone}<br/>
             Email: ${companyEmail}
           </div>
           <div class="footer-right">
             <div class="signatory-label">For ${companyName}:</div>
             <div>Authorized Signatory</div>
-            <div class="signatory-name">Ankush K.</div>
+            <div class="signatory-name">${cs.authorized_signatory}</div>
           </div>
         </div>
       </body>
@@ -7875,7 +7874,7 @@ Email: ${companyEmail}`;
                   <p className="text-xl font-bold text-green-700">{ocrEditingItems.filter(i => i.include).length}</p>
                 </div>
                 <div className="bg-purple-50 p-3 rounded-lg text-center">
-                  <p className="text-xs text-purple-600">Total Qty (Mr Organix)</p>
+                  <p className="text-xs text-purple-600">Total Qty ({getCompanySettings().company_name})</p>
                   <p className="text-xl font-bold text-purple-700">
                     {ocrEditingItems.filter(i => i.include).reduce((sum, i) => sum + (parseFloat(i.required_qty) || 0), 0).toLocaleString()}
                   </p>
@@ -7908,7 +7907,7 @@ Email: ${companyEmail}`;
                         <th className="py-2 px-2 text-center">UOM</th>
                         <th className="py-2 px-2 text-center">Unit</th>
                         <th className="py-2 px-2 text-right">UNITS<br/><span className="text-xs text-gray-500">(Total Demand)</span></th>
-                        <th className="py-2 px-2 text-right">Mr Organix<br/><span className="text-xs text-gray-500">(Order Qty)</span></th>
+                        <th className="py-2 px-2 text-right">{getCompanySettings().company_name}<br/><span className="text-xs text-gray-500">(Order Qty)</span></th>
                         <th className="py-2 px-2 text-center">Lot Size</th>
                         <th className="py-2 px-2 text-center">Status</th>
                       </tr>
@@ -7996,7 +7995,7 @@ Email: ${companyEmail}`;
                   <span className="font-medium">UNITS</span> = Total demand from all vendors
                 </span>
                 <span className="flex items-center gap-1">
-                  <span className="font-medium">Mr Organix</span> = Your allocated order qty
+                  <span className="font-medium">{getCompanySettings().company_name}</span> = Your allocated order qty
                 </span>
               </div>
             </div>

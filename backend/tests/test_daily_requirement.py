@@ -21,7 +21,7 @@ class TestDailyRequirementEndpoints:
         
         # Login to get token
         login_response = self.session.post(f"{BASE_URL}/api/auth/login", json={
-            "email": "admin@mrorganix.com",
+            "email": "admin@vezlo.com",
             "password": "admin123"
         })
         
@@ -254,7 +254,7 @@ class TestDailyRequirementDataIntegrity:
         
         # Login to get token
         login_response = self.session.post(f"{BASE_URL}/api/auth/login", json={
-            "email": "admin@mrorganix.com",
+            "email": "admin@vezlo.com",
             "password": "admin123"
         })
         

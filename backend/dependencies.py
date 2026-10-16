@@ -43,7 +43,7 @@ client = AsyncIOMotorClient(
     waitQueueTimeoutMS=10000,
     retryWrites=True,
     retryReads=True,
-    appName="MrOrganix",
+    appName="Vezlo",
 )
 db = client[os.environ['DB_NAME']]
 

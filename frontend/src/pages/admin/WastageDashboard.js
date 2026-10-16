@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
+import { getCompanySettings } from '../../config/companySettings';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
@@ -533,7 +534,7 @@ export default function WastageDashboard() {
         </style>
       </head>
       <body>
-        <h1>Mr Organix - Wastage Report</h1>
+        <h1>${getCompanySettings().company_name} - Wastage Report</h1>
         <h2>Date: ${new Date(selectedWastageDate).toLocaleDateString('en-IN', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}</h2>
         
         <div class="summary">

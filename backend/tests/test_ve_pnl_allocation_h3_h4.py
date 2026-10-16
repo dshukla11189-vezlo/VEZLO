@@ -1,5 +1,5 @@
 """
-Tests for Mr Organix P0 features:
+Tests for VEZLO P0 features:
 - Part H3: Variable Expense P&L Allocation (split_type = all_equal / selected / proportional)
 - Part H4: New GET /api/expenses/variable/by-retailer/{retailer_id} endpoint
 - Part I: (indirectly) verify /api/users returns status/churned_at fields for FE filter

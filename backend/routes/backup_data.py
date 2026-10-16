@@ -21,6 +21,7 @@ from dependencies import (
     logger,
 )
 from backup_system import trigger_manual_backup, generate_backup_excel
+from company_settings import FILE_SLUG
 
 # Note: backup_scheduler is a global variable managed in server.py
 
@@ -50,7 +51,7 @@ async def download_backup(current_user: dict = Depends(get_current_user)):
     try:
         excel_data = await generate_backup_excel(db)
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        filename = f"MrOrganix_Backup_{today}.xlsx"
+        filename = f"{FILE_SLUG}_Backup_{today}.xlsx"
         
         return StreamingResponse(
             io.BytesIO(excel_data),

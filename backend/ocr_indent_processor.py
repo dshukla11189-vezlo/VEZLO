@@ -65,7 +65,10 @@ Always return valid JSON. Be precise with numbers and product names."""
    - uom: The first UOM column showing packaging size (e.g., "240-260g", "90-110gm", "200 g", "100gm")
    - ca: The unit type - either "KG" or "PCS"
    - units: The UNITS column value (total demand) - this is a number
-   - mr_organix: The "Mr Organix" column value (order quantity allocated) - this is a number
+   - vezlo_qty: The buyer-allocation column value — this is the right-most
+     numeric column on each row that shows the order quantity allocated to
+     our shop (headers vary across images: "VEZLO" on current sheets, other
+     short-form shop labels on legacy sheets). Return as a plain number.
 
 IMPORTANT:
 - Skip any header rows or totals rows
@@ -82,7 +85,7 @@ Return ONLY a valid JSON object in this exact format:
       "uom": "packaging size",
       "ca": "KG or PCS",
       "units": 123,
-      "mr_organix": 45
+      "vezlo_qty": 45
     }
   ]
 }"""
@@ -142,10 +145,10 @@ Return ONLY a valid JSON object in this exact format:
                 "uom": str(item.get("uom", "")).strip(),
                 "ca": str(item.get("ca", "KG")).upper().strip(),
                 "units": _parse_number(item.get("units")),
-                "mr_organix": _parse_number(item.get("mr_organix"))
+                "vezlo_qty": _parse_number(item.get("vezlo_qty")),
             }
             # Only include items with valid product names and quantities
-            if cleaned_item["nc_sku_id"] and cleaned_item["mr_organix"] > 0:
+            if cleaned_item["nc_sku_id"] and cleaned_item["vezlo_qty"] > 0:
                 cleaned_items.append(cleaned_item)
         
         return {

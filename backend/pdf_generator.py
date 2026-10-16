@@ -7,24 +7,21 @@ from reportlab.lib.enums import TA_CENTER, TA_RIGHT, TA_LEFT
 import io
 from datetime import datetime
 
-# Company Details
-COMPANY_NAME = "Mr Organix"
-COMPANY_ADDRESS = """MR ORGANIX M.NO. 1638,
-Taleranwadi, Kesnand Taluka - Haveli
-Pune - 412207
-Maharashtra"""
-COMPANY_PHONE = "9145000250"
-COMPANY_EMAIL = "mrorganixmushroom@gmail.com"
-COMPANY_STATE = "27-Maharashtra"
-
-# Bank Details
-BANK_NAME = "Cosmos Bank Co-Op Bank Limited"
-BANK_ACCOUNT = "128100101946"
-BANK_IFSC = "COSB0000128"
-ACCOUNT_HOLDER = "Mr Organix"
-
-# Authorized Signatory
-AUTHORIZED_SIGNATORY = "Ankush K."
+# Company / brand details — single source of truth is backend/company_settings.py.
+# Importing them here keeps the invoice PDFs in lock-step with every other
+# generated document (API, screens, backup filenames) when the brand changes.
+from company_settings import (
+    COMPANY_NAME,
+    COMPANY_ADDRESS,
+    COMPANY_PHONE,
+    COMPANY_EMAIL,
+    COMPANY_STATE,
+    BANK_NAME,
+    BANK_ACCOUNT,
+    BANK_IFSC,
+    ACCOUNT_HOLDER,
+    AUTHORIZED_SIGNATORY,
+)
 
 
 def generate_invoice_pdf(invoice: dict, party_name: str, customer_address: str = None, is_ninjacart: bool = False) -> bytes:

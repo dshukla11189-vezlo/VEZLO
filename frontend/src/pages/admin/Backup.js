@@ -7,6 +7,7 @@ import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { Database, Download, Mail, Clock, CheckCircle, AlertCircle, Loader2, Link2, Unlink, RefreshCw, CloudDownload, Server, Bug, Eye, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { getCompanySettings } from '../../config/companySettings';
 
 export default function BackupPage() {
   const [status, setStatus] = useState(null);
@@ -258,7 +259,7 @@ export default function BackupPage() {
       const link = document.createElement('a');
       link.href = url;
       const today = new Date().toISOString().split('T')[0];
-      link.setAttribute('download', `MrOrganix_Backup_${today}.xlsx`);
+      link.setAttribute('download', `${getCompanySettings().file_slug}_Backup_${today}.xlsx`);
       document.body.appendChild(link);
       link.click();
       link.remove();

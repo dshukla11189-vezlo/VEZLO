@@ -186,7 +186,7 @@ async def process_qc_indent_ocr(
                 "packaging_name": packaging_match["packaging_name"],
                 "packaging_weight_gm": packaging_match["weight_gm"],
                 "units_total_demand": item["units"],
-                "mr_organix_qty": item["mr_organix"],
+                "vezlo_qty": item["vezlo_qty"],
                 "is_matched": product_match["product_id"] is not None
             })
         

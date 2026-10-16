@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
+import { getCompanySettings } from '../../config/companySettings';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -7009,7 +7010,7 @@ export default function RetailerOrders() {
         </div>
         
         <p style="margin-top: 20px; font-size: 11px; color: #999; text-align: center;">
-          Generated on ${new Date().toLocaleString()} • Mr Organix
+          Generated on ${new Date().toLocaleString()} • ${getCompanySettings().company_name}
         </p>
       </body>
       </html>
@@ -7385,7 +7386,7 @@ export default function RetailerOrders() {
             })()}</strong>
           </div>
           <div class="footer">
-            ${labels.generatedOn}: ${new Date().toLocaleString(dateLocale)} | Mr Organix
+            ${labels.generatedOn}: ${new Date().toLocaleString(dateLocale)} | ${getCompanySettings().company_name}
           </div>
         </body>
       </html>
@@ -9185,7 +9186,7 @@ export default function RetailerOrders() {
         </style>
       </head>
       <body>
-        <div class="company-name">Mr Organix</div>
+        <div class="company-name">${getCompanySettings().company_name}</div>
         <div class="title">${l.title}</div>
         
         <div class="header-section">

@@ -118,7 +118,7 @@ class TestOCREndpoints:
                 item = data["items"][0]
                 assert "nc_sku_id" in item
                 assert "product_name" in item
-                assert "mr_organix_qty" in item
+                assert "vezlo_qty" in item
                 assert "is_matched" in item
                 print(f"  - First item: {item['nc_sku_id']} -> {item['product_name']}")
         else:
@@ -302,7 +302,7 @@ class TestOCRIntegration:
         # Step 2: Prepare items for indent creation
         items_to_create = []
         for item in ocr_data["items"]:
-            if item.get("mr_organix_qty", 0) > 0:
+            if item.get("vezlo_qty", 0) > 0:
                 items_to_create.append({
                     "product_id": item.get("product_id") or f"unmatched-{len(items_to_create)}",
                     "product_name": item.get("product_name"),
@@ -310,7 +310,7 @@ class TestOCRIntegration:
                     "packaging_id": item.get("packaging_id"),
                     "packaging_name": item.get("packaging_name"),
                     "ca": item.get("ca", "KG"),
-                    "required_qty": item.get("mr_organix_qty"),
+                    "required_qty": item.get("vezlo_qty"),
                     "lot_size": 25,
                     "units_total_demand": item.get("units_total_demand"),
                     "rate": None

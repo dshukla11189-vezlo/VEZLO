@@ -25,6 +25,7 @@ import FieldTeamDashboard from './pages/field_team/Dashboard';
 import TicketsList from './pages/tickets/TicketsList';
 import TicketDetail from './pages/tickets/TicketDetail';
 import TeamDashboard from './pages/tickets/TeamDashboard';
+import { initCompanySettings } from './config/companySettings';
 import './App.css';
 
 function ProtectedRoute({ children, allowedRoles, check }) {
@@ -48,6 +49,10 @@ function ProtectedRoute({ children, allowedRoles, check }) {
 }
 
 function App() {
+  // Fire the single-source brand/contact fetch at app boot so every document
+  // generator (invoice, PO, receipt, QC, wastage, PDFs, share text) reads a
+  // consistent value from the backend's central settings endpoint.
+  React.useEffect(() => { initCompanySettings(); }, []);
   const user = getUser();
 
   const getDefaultRoute = () => {

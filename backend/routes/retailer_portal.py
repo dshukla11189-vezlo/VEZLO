@@ -11319,7 +11319,29 @@ async def get_retailer_catalogue(
 ):
     """Get all products in the retailer catalogue with their allowed variants"""
     items = await db.retailer_catalogue.find({}, {"_id": 0}).to_list(1000)
-    
+
+    # Defensive filter: silently hide any pack-size id that no longer
+    # exists in qc_packaging so the retailer order screen and catalogue
+    # editor can never show (or let a user pick) a dead variant. The
+    # synthetic 'unit_piece' / 'unit_packet' convention keys are kept.
+    _live_pkg_ids = {
+        p["id"]
+        for p in await db.qc_packaging.find({}, {"_id": 0, "id": 1}).to_list(5000)
+        if p.get("id")
+    }
+    _synthetic = {"unit_piece", "unit_packet"}
+
+    def _scrub(ids):
+        if not ids:
+            return ids
+        return [i for i in ids if i and (i in _synthetic or i in _live_pkg_ids)]
+
+    for item in items:
+        if "variants" in item:
+            item["variants"] = _scrub(item.get("variants"))
+        if "purchase_weights" in item:
+            item["purchase_weights"] = _scrub(item.get("purchase_weights"))
+
     # Only fetch product images if explicitly requested (for performance)
     if include_images:
         product_ids = [item.get("product_id") for item in items if item.get("product_id")]

@@ -1161,6 +1161,22 @@ async def startup_event():
         
         # CRITICAL: Ensure all users have passwords (fixes preview env sync issues)
         await ensure_user_passwords_on_startup()
+
+        # Auto-backfill `order_variants` on every startup for any product
+        # that currently has none. The backfill was previously a one-shot
+        # CLI script; a `Sync from Production` or a catalogue republish
+        # would wipe the seeded data and nobody noticed until the Daily
+        # Purchase Requirement over-counted. Running it on boot (and
+        # inside the sync endpoints) makes the seed self-healing.
+        try:
+            from utils.order_variant_backfill import backfill_missing_order_variants
+            summary = await backfill_missing_order_variants(db, source_tag="startup")
+            logger.info(
+                f"Startup order_variants backfill: seeded={summary['seeded_count']}, "
+                f"had_ov={summary['skipped_has_ov']}, no_history={summary['skipped_no_history']}"
+            )
+        except Exception as _ov_err:
+            logger.warning(f"Startup order_variants backfill skipped: {_ov_err}")
         
         # Migrate existing retailers to have upfront_collection_percentage = 50
         try:
@@ -3159,10 +3175,55 @@ async def calculate_daily_purchase_requirement(
             variant_id = pkg.get("id")
             variant_name = pkg.get("name", "").lower()
             variant_name_map[variant_id] = pkg.get("name", "")
-            # Parse weight from variant name (e.g., "500 gm", "1 kg", "240-260 gm")
-            weight_kg = parse_variant_weight(variant_name)
+            # Parse weight from variant name (e.g., "500 gm", "1 kg", "240-260 gm").
+            # Strict mode so a pack size with an unparseable name stores 0
+            # instead of the legacy 1.0 - the DPR fallback ladder then has
+            # a chance to kick in.
+            weight_kg = parse_variant_weight(variant_name, _strict=True)
             if variant_id:
                 variant_weight_map[variant_id] = weight_kg
+
+        # product_id -> order variant fallback weight in kg (first non-null
+        # order_variant.weight_gm). Used when a dispatched variant_id has
+        # gone stale (e.g. its pack size was deleted from qc_packaging) so
+        # DPR never silently defaults to 1 kg.
+        order_variant_weight_kg = {}
+        for pinfo in all_products:
+            ovs = pinfo.get("order_variants") or []
+            if not ovs:
+                continue
+            for ov in ovs:
+                wg = ov.get("weight_gm")
+                if wg and wg > 0:
+                    order_variant_weight_kg[pinfo.get("id")] = float(wg) / 1000.0
+                    break
+
+        def _resolve_fallback_weight_kg(product_id: str) -> float:
+            """
+            Weight fallback ladder for a product whose line-level variant
+            cannot be resolved (ghost id, 'Unknown Variant' label, etc.):
+              1. product.order_variants[0].weight_gm
+              2. first entry in retailer_catalogue.purchase_weights that is
+                 still a live qc_packaging row with a parseable weight
+            Returns 0 if nothing resolves — caller must then flag
+            `unresolved_size` and MUST NOT substitute 1.0 kg.
+            """
+            w = order_variant_weight_kg.get(product_id, 0)
+            if w and w > 0:
+                return w
+            cat_info = catalogue_map.get(product_id, {})
+            for pwid in (cat_info.get("purchase_weights") or []):
+                if not pwid or pwid in ("unit_piece", "unit_packet"):
+                    continue
+                w = variant_weight_map.get(pwid, 0)
+                if w and w > 0:
+                    return w
+                nm = variant_name_map.get(pwid, "")
+                if nm:
+                    w = parse_variant_weight(nm, _strict=True)
+                    if w and w > 0:
+                        return w
+            return 0
         
         # Get wastage % from Daily Stock Status (same source as Wastage Dashboard)
         seven_days_ago = (target - timedelta(days=7))
@@ -3273,7 +3334,9 @@ async def calculate_daily_purchase_requirement(
                 
                 # Get weight from variant for Kg calculation
                 weight_kg = 0
-                
+                size_unresolved = False  # becomes True when neither the line's own
+                                         # variant nor the fallback ladder resolves
+
                 # Special handling for unit_piece and unit_packet - try to get weight from catalogue
                 if resolved_variant_id in ["unit_piece", "unit_packet"]:
                     # Try to get the purchase weight from catalogue for this product
@@ -3282,11 +3345,11 @@ async def calculate_daily_purchase_requirement(
                     purchase_weight_id = purchase_weights[0] if purchase_weights else cat_info.get("purchase_weight_variant", "")
                     if purchase_weight_id and purchase_weight_id in variant_weight_map:
                         weight_kg = variant_weight_map[purchase_weight_id]
-                    
+
                     # If still no weight, try to parse from the purchase weight name
                     if weight_kg == 0 and purchase_weight_id and purchase_weight_id in variant_name_map:
                         weight_kg = parse_variant_weight(variant_name_map[purchase_weight_id])
-                    
+
                     # Default for Pieces/Packets - assume 0.5 kg average if no better info
                     if weight_kg == 0:
                         weight_kg = 0.5
@@ -3294,12 +3357,21 @@ async def calculate_daily_purchase_requirement(
                     weight_kg = variant_weight_map[resolved_variant_id]
                 elif variant_name_raw and variant_name_raw in variant_weight_map:
                     weight_kg = variant_weight_map[variant_name_raw]
-                
+
                 if weight_kg == 0:
-                    weight_kg = parse_variant_weight(resolved_variant_name)
+                    weight_kg = parse_variant_weight(resolved_variant_name, _strict=True)
                 if weight_kg == 0:
-                    weight_kg = 1.0  # Default
-                    
+                    # Line's own variant can't resolve (ghost id, 'Unknown
+                    # Variant' label, deleted pack size, ...). Fall through
+                    # the ladder: order_variants → first live purchase_weight.
+                    # NEVER silently default to 1 kg - the user wants bad
+                    # rows surfaced instead of over-counting.
+                    weight_kg = _resolve_fallback_weight_kg(product_id)
+                if weight_kg == 0:
+                    size_unresolved = True
+                    # weight_kg stays 0 so this line contributes 0 kg and
+                    # the row renders with an 'unresolved size' badge.
+
                 item_kg = quantity * weight_kg
                 
                 # For Dozen-based products, calculate dozens
@@ -3346,6 +3418,7 @@ async def calculate_daily_purchase_requirement(
                         "total_packets": 0,  # For packet-based products
                         "purchase_unit": cat_info.get("purchase_unit", ""),
                         "purchase_weight_name": "",
+                        "unresolved_size_units": 0,  # qty counted with ghost / unknown pack size
                         "retailers": []
                     }
                     
@@ -3360,6 +3433,8 @@ async def calculate_daily_purchase_requirement(
                 product_aggregation[agg_key]["total_dozens"] += item_dozens
                 product_aggregation[agg_key]["total_pieces"] += item_pieces
                 product_aggregation[agg_key]["total_packets"] += item_packets
+                if size_unresolved:
+                    product_aggregation[agg_key]["unresolved_size_units"] += quantity
                 
                 # Track variant for display (avoid duplicates)
                 if resolved_variant_name and resolved_variant_name not in product_aggregation[agg_key]["variants"]:
@@ -3438,6 +3513,13 @@ async def calculate_daily_purchase_requirement(
                 "requirement_kg": round(requirement_kg, 2),
                 "purchase_unit": purchase_unit,
                 "purchase_weight_name": purchase_weight_name,
+                # True when any aggregated line was ordered against a pack
+                # size that can't be resolved (ghost id / 'Unknown Variant').
+                # The frontend renders an 'unresolved size' badge so the
+                # admin can clean the catalogue instead of trusting a
+                # silently-inflated kg total.
+                "unresolved_size": bool(data.get("unresolved_size_units", 0) > 0),
+                "unresolved_size_units": round(data.get("unresolved_size_units", 0), 2),
                 "retailers": retailers_with_names
             })
         
@@ -3510,13 +3592,20 @@ async def calculate_daily_purchase_requirement(
         }
 
 
-def parse_variant_weight(variant_name: str) -> float:
-    """Parse weight in KG from variant name like '500 gm', '1 kg', '240-260 gm', 'Half Dozen', '250+ gm'"""
+def parse_variant_weight(variant_name: str, _strict: bool = False) -> float:
+    """Parse weight in KG from variant name like '500 gm', '1 kg', '240-260 gm', 'Half Dozen', '250+ gm'.
+
+    When `_strict=True` the function returns 0 (not the legacy 1.0 default)
+    when the name cannot be parsed. The DPR requirement calculation flips
+    this on so that an unresolved pack size never over-counts as 1 kg per
+    unit; it falls through to the explicit order-variant → purchase-weight
+    ladder instead.
+    """
     # re is already imported at top of file
-    
+
     if not variant_name:
-        return 1.0  # Default to 1 kg if unknown
-    
+        return 0.0 if _strict else 1.0  # Legacy default; strict callers must detect & fallback
+
     variant_lower = variant_name.lower().strip()
     
     # Handle special cases
@@ -3558,8 +3647,8 @@ def parse_variant_weight(variant_name: str) -> float:
         if num > 10:
             return num / 1000
         return num  # Otherwise assume it's kg
-    
-    return 1.0  # Default to 1 kg if can't parse
+
+    return 0.0 if _strict else 1.0  # Legacy default; strict callers must detect & fallback
 
 
 @app.post("/api/retailer-daily-requirement")

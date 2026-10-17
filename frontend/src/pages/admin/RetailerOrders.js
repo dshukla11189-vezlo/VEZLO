@@ -5271,6 +5271,12 @@ export default function RetailerOrders() {
         requirementKg: roundUpRequirement(item.qty_kg), // Round up, min 1 kg
         purchaseUnit: item.purchase_unit || '',
         purchaseWeightName: item.purchase_weight_name || '',
+        // When any line in this product's aggregation uses a pack size
+        // that could not be resolved (ghost id / 'Unknown Variant'), the
+        // backend flips this flag so the row renders an 'unresolved size'
+        // badge and the admin can clean the catalogue.
+        unresolvedSize: !!item.unresolved_size,
+        unresolvedSizeUnits: item.unresolved_size_units || 0,
         retailers: item.retailers || [],
         remarks: ''
       }));
@@ -12380,13 +12386,22 @@ export default function RetailerOrders() {
                                             >
                                               <td className="p-2 text-gray-400 text-xs">{localIdx + 1}</td>
                                               <td className="p-2 font-medium">
-                                                <div className="flex items-center gap-1">
+                                                <div className="flex items-center gap-1 flex-wrap">
                                                   {item.retailers?.length > 0 && (
                                                     expandedPurchaseItem === `${item.productId}-${item.variantId || localIdx}` 
                                                       ? <ChevronDown size={14} className="text-blue-500" />
                                                       : <ChevronRight size={14} className="text-gray-400" />
                                                   )}
                                                   {displayName}
+                                                  {item.unresolvedSize && (
+                                                    <span
+                                                      className="text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5"
+                                                      title={`${item.unresolvedSizeUnits} unit(s) on this product reference a pack size that no longer exists in qc_packaging. The weight has been fallen back to the product's Order Variant / first valid purchase weight; please clean the retailer catalogue.`}
+                                                      data-testid={`unresolved-size-${item.productId}`}
+                                                    >
+                                                      unresolved size
+                                                    </span>
+                                                  )}
                                                 </div>
                                               </td>
                                               <td className="p-2 text-xs text-gray-600">{item.variants || '-'}</td>
@@ -12661,7 +12676,17 @@ export default function RetailerOrders() {
                                         {/* Row 1: Name, Qty, Purchase Req, Delete */}
                                         <div className="flex items-center gap-2">
                                           <span className="text-xs text-gray-400 w-5">{localIdx + 1}.</span>
-                                          <span className="flex-1 font-medium text-sm truncate">{displayName}</span>
+                                          <span className="flex-1 font-medium text-sm truncate">
+                                            {displayName}
+                                            {item.unresolvedSize && (
+                                              <span
+                                                className="ml-1 text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1 py-0.5"
+                                                title={`${item.unresolvedSizeUnits} unit(s) have an unresolved pack size. Weight fell back via Order Variant → first valid purchase weight.`}
+                                              >
+                                                unresolved size
+                                              </span>
+                                            )}
+                                          </span>
                                           <div className="flex items-center gap-1 text-xs">
                                             <span className="text-gray-500">Qty:</span>
                                             <span className="font-semibold">{item.qtyUnits}</span>

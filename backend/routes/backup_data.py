@@ -371,7 +371,21 @@ async def sync_from_production(
                     "status": "success",
                     "message": f"All user passwords reset to: {request.default_password}"
                 }
-            
+
+            # Auto-run `order_variants` backfill: production sync always
+            # wipes the local products collection and typically arrives
+            # without any order_variants, which would otherwise cause the
+            # Daily Purchase Requirement to over-count. See
+            # utils/order_variant_backfill.py.
+            try:
+                from utils.order_variant_backfill import backfill_missing_order_variants
+                ov_summary = await backfill_missing_order_variants(
+                    db, source_tag="post-sync-excel",
+                )
+                sync_results["order_variants_backfill"] = ov_summary
+            except Exception as _ov_err:
+                sync_results["order_variants_backfill"] = {"error": str(_ov_err)}
+
             return {
                 "success": True,
                 "message": f"Successfully synced {total_synced} records from production",
@@ -602,7 +616,17 @@ async def sync_from_production_direct(
                     {},
                     {"$set": {"password": hashed_password}}
                 )
-            
+
+            # Auto-run `order_variants` backfill after direct API sync.
+            try:
+                from utils.order_variant_backfill import backfill_missing_order_variants
+                ov_summary = await backfill_missing_order_variants(
+                    db, source_tag="post-sync-direct",
+                )
+                sync_results["order_variants_backfill"] = ov_summary
+            except Exception as _ov_err:
+                sync_results["order_variants_backfill"] = {"error": str(_ov_err)}
+
             return {
                 "message": f"Direct API sync completed. {total_synced} records synced.",
                 "method": "direct_api",
@@ -947,7 +971,17 @@ async def sync_from_production_full(
                         "status": "error",
                         "error": str(e)
                     }
-            
+
+            # Auto-run `order_variants` backfill after full sync.
+            try:
+                from utils.order_variant_backfill import backfill_missing_order_variants
+                ov_summary = await backfill_missing_order_variants(
+                    db, source_tag="post-sync-full",
+                )
+                sync_results["order_variants_backfill"] = ov_summary
+            except Exception as _ov_err:
+                sync_results["order_variants_backfill"] = {"error": str(_ov_err)}
+
             return {
                 "message": f"Full sync completed. {total_synced} records synced. {images_synced} images included.",
                 "method": "full_sync",

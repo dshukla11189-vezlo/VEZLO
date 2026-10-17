@@ -23,6 +23,12 @@ from dependencies import (
     can_edit_products,
 )
 from utils.variant_key import normalize_variant_key
+from utils.retailer_catalogue_cleanup import (
+    _snapshot_counts,
+    assert_snapshot_counts_unchanged,
+    pull_ids_from_retailer_catalogue,
+    find_ghost_pack_size_ids,
+)
 from models import (
     Product,
     ProductCreate,
@@ -1242,14 +1248,67 @@ async def delete_qc_packaging(packaging_id: str, replacement_id: Optional[str] =
     result = await db.qc_packaging.delete_one({"id": packaging_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Packaging not found")
-    
+
+    # ------------------------------------------------------------------
+    # Pack-size CLEANUP in retailer_catalogue ONLY
+    # ------------------------------------------------------------------
+    # Why: historically the deleted pack-size id lingered in every
+    # catalogue's `variants` / `purchase_weights` arrays. The catalogue
+    # editor and retailer order screens then showed a dead variant and the
+    # Daily Purchase Requirement calculator silently used 1 kg per unit.
+    #
+    # Scope guarantee: this ONLY mutates `retailer_catalogue`. Invoices,
+    # dispatches and indents keep their historical pack-size id / name /
+    # MRP / totals exactly as saved. `assert_snapshot_counts_unchanged`
+    # proves it by comparing row counts before and after.
+    #
+    # The migration-by-name path above (which rewrites invoices /
+    # dispatches when the admin picked a replacement) is unchanged and
+    # NOT reused here.
+    _snap_before = await _snapshot_counts(db)
+    _catalogue_cleanup = await pull_ids_from_retailer_catalogue(db, [packaging_id])
+    _snap_after = await assert_snapshot_counts_unchanged(db, _snap_before)
+
     if total_usage > 0:
         return {
             "message": f"Packaging '{packaging_name}' deleted. Migrated {total_usage} references to '{replacement_name}'.",
-            "migrated": total_usage
+            "migrated": total_usage,
+            "retailer_catalogue_cleanup": _catalogue_cleanup,
+            "operational_snapshot": {"before": _snap_before, "after": _snap_after},
         }
-    
-    return {"message": f"Packaging '{packaging_name}' deleted successfully"}
+
+    return {
+        "message": f"Packaging '{packaging_name}' deleted successfully",
+        "retailer_catalogue_cleanup": _catalogue_cleanup,
+        "operational_snapshot": {"before": _snap_before, "after": _snap_after},
+    }
+
+
+@router.post("/qc-packaging/cleanup-ghost-ids")
+async def cleanup_retailer_catalogue_ghost_ids(current_user: dict = Depends(get_current_user)):
+    """
+    Scrub stale pack-size ids out of `retailer_catalogue.variants` and
+    `retailer_catalogue.purchase_weights` for ids that no longer exist in
+    `qc_packaging`. Fixes historical data for cases like Ginger where a
+    pack size was deleted before the delete handler was taught to clean
+    the catalogue up (see delete_qc_packaging above).
+
+    Scope guarantee: ONLY `retailer_catalogue` is mutated. Invoice,
+    dispatch and indent counts (and their saved pack-size, MRP and
+    totals) are proven unchanged via `assert_snapshot_counts_unchanged`.
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can run catalogue cleanup")
+
+    ghost_ids = await find_ghost_pack_size_ids(db)
+    snap_before = await _snapshot_counts(db)
+    cleanup = await pull_ids_from_retailer_catalogue(db, ghost_ids)
+    snap_after = await assert_snapshot_counts_unchanged(db, snap_before)
+    return {
+        "ghost_ids_found": ghost_ids,
+        "retailer_catalogue_cleanup": cleanup,
+        "operational_snapshot": {"before": snap_before, "after": snap_after},
+    }
 
 
 @router.post("/qc-packaging/sync-weights")

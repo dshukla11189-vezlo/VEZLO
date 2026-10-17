@@ -1177,6 +1177,23 @@ async def startup_event():
             )
         except Exception as _ov_err:
             logger.warning(f"Startup order_variants backfill skipped: {_ov_err}")
+
+        # Auto-repair retailer-indent lines saved under an Order Variant id
+        # by moving them onto the real pack size, so they line up with
+        # retailer-placed lines in Stickers & MRP / daily MRP / dispatch.
+        # Scope: PENDING indents only (user requirement). Same self-healing
+        # pattern as the order_variants backfill above - previously only
+        # runnable by hand via scripts/repair_order_variant_indent_lines.py.
+        try:
+            from utils.order_variant_indent_repair import repair_pending_indent_lines
+            repair_summary = await repair_pending_indent_lines(db, source_tag="startup")
+            logger.info(
+                f"Startup OV→pack-size indent repair: "
+                f"lines_repaired={repair_summary['lines_repaired']}, "
+                f"indents_repaired={repair_summary['indents_repaired']}"
+            )
+        except Exception as _repair_err:
+            logger.warning(f"Startup indent-line repair skipped: {_repair_err}")
         
         # Migrate existing retailers to have upfront_collection_percentage = 50
         try:

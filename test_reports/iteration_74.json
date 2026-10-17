@@ -1,0 +1,40 @@
+{
+  "summary": "Tested the ghost pack-size cleanup, the catalogue defensive filter, the DPR weight fallback ladder, the unresolved-size badge, the startup Order Variant backfill and auto-indent. 14 backend tests ran: 13 passed, 1 failed. The failure: the catalogue write path still accepts dead ids. Fresh BEFORE/AFTER counts of all 6 operational collections were identical (retailer_invoices 1446, retailer_dispatches 1836, retailer_indents 1495, qc_invoices 232, qc_dispatches 308, qc_indents 276). The sampled ghost indent aff44d73-... was byte-identical after cleanup (variant_id d9e3e3e7..., variant_name 'Unknown Variant', mrp None). 10 indents still carry the ghost id, as intended. Ginger DPR for 2026-10-17 shows qty_kg=2.0 (6x100+gm + 7xUnknown -> Order Variant 200 gm seeded at startup), unresolved_size=false, and the UI shows 2 Kg. The unresolvable edge case returns unresolved_size=true, unresolved_size_units=5, qty_kg=0. Startup log shows seeded=0 + had_ov=115 + no_history=15 = 130 products. The 2026-10-18 auto-indent already exists (fc18a20e..., 35 items). A generate call for 2026-11-29 returned 200 with an indent_id; that indent was then deleted.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/retailer-catalogue, PUT /api/retailer-catalogue/{product_id}, POST /api/retailer-catalogue/bulk-add", "issue": "No validation against live qc_packaging ids. POST with variants=['ghost-<uuid>'] returned 200 and saved the dead id. Requirement 1 says the catalogue editor must never ACCEPT a dead id. Today the GET filter hides it, but the DB stays dirty until the next cleanup run."},
+      {"endpoint": "POST /api/qc-packaging/cleanup-ghost-ids and DELETE /api/qc-packaging/{id}", "issue": "assert_snapshot_counts_unchanged raises AssertionError AFTER the $pull is already done, so the endpoint returns 500. Any order or dispatch created at the same moment as the cleanup makes the check fail falsely, and the catalogue change is not rolled back. Also, comparing counts alone does not prove the content is unchanged."},
+      {"endpoint": "POST /api/admin/generate-auto-indent", "issue": "The same route is registered twice: routes/admin.py:30 and routes/retailer_portal.py:9042. The retailer_portal router is included first, so the admin.py handler is dead code."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "DPR mobile card (RetailerOrders.js ~12679)", "issue": "The 'unresolved size' badge sits inside the product-name span, which has the `truncate` class. At 390px the product name gets cut off ('lvab...') and the badge shows as an empty amber box. Move the badge outside the truncate span, or use flex with shrink-0.", "selector": "[data-testid^='unresolved-size-mobile-']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "DPR badge tooltip", "issues": ["The tooltip (desktop and mobile) says the weight 'has been fallen back to the product's Order Variant / first valid purchase weight'. But the badge only appears when that fallback FAILED and the weight is 0. The text is misleading and grammatically wrong."]},
+      {"screen": "DPR header", "issues": ["Date selector is a native <input type=date> rather than the shadcn calendar (an older issue, not part of this change)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_ghost_packsize_dpr_api.py", "/app/backend/tests/test_retailer_catalogue_cleanup.py", "/app/test_reports/pytest/pytest_ghost_dpr.xml"],
+  "action_items": [
+    "Validate or scrub variants and purchase_weights against live qc_packaging ids (plus unit_piece/unit_packet) in POST, PUT and bulk-add on /retailer-catalogue.",
+    "Fix the mobile DPR badge clipping: move it outside the `truncate` span.",
+    "Fix the unresolved-size tooltip text so it says the size could not be resolved and the row counted 0 kg.",
+    "Optional: make the snapshot check log a warning instead of a hard 500 after the catalogue mutation has already happened; remove the duplicate generate-auto-indent route in admin.py."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 4000+ lines and RetailerOrders.js is 24k lines; both are well past the 700-line guideline.",
+    "In the DPR unit_piece/unit_packet branch, parse_variant_weight is still called without _strict and there is a 0.5 kg default. That is acceptable, but it is a silent default that never raises unresolved_size.",
+    "The defensive scrub is only on GET /retailer-catalogue. Other catalogue reads in retailer_portal.py (lines ~9254, 9848, 9898, 11377) read the raw docs, so a ghost id could still leak through those paths."
+  ],
+  "updated_files": ["/app/frontend/src/pages/admin/RetailerOrders.js (added data-testid unresolved-size-mobile-{productId} to the mobile badge)", "/app/backend/tests/test_ghost_packsize_dpr_api.py (new)"],
+  "success_rate": {"backend": "93% (13/14)", "frontend": "90% (desktop Ginger 2 Kg + badge OK; mobile badge clipped)"},
+  "test_credentials": "admin@freshflow.com / admin123 (login JSON field 'identifier')",
+  "seed_data_creation": "Temporary TEST_ product, TEST_ indent and TEST_ catalogue docs, plus one auto-indent for 2026-11-29. All were deleted afterwards; counts were verified back at baseline.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "DPR UI path: /admin/retailer-orders -> 'Daily Requirement' button -> input[type=date].w-40 -> 'Refresh' button (there is no Calculate button). The badge only appears for products that are truly unresolvable. To check it, insert a TEST product with empty order_variants plus an indent on 2026-10-17 that uses a ghost variant_id. The test_write_path_rejects_or_scrubs_dead_id test should pass once write-path validation is added."
+}

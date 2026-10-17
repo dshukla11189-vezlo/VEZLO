@@ -12396,7 +12396,7 @@ export default function RetailerOrders() {
                                                   {item.unresolvedSize && (
                                                     <span
                                                       className="text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5"
-                                                      title={`${item.unresolvedSizeUnits} unit(s) on this product reference a pack size that no longer exists in qc_packaging. The weight has been fallen back to the product's Order Variant / first valid purchase weight; please clean the retailer catalogue.`}
+                                                      title={`${item.unresolvedSizeUnits} unit(s) ordered against a pack size that no longer exists in qc_packaging, and no fallback (Order Variant / live purchase weight) could resolve either. These units were counted as 0 kg - clean the retailer catalogue to make this row contribute.`}
                                                       data-testid={`unresolved-size-${item.productId}`}
                                                     >
                                                       unresolved size
@@ -12676,12 +12676,13 @@ export default function RetailerOrders() {
                                         {/* Row 1: Name, Qty, Purchase Req, Delete */}
                                         <div className="flex items-center gap-2">
                                           <span className="text-xs text-gray-400 w-5">{localIdx + 1}.</span>
-                                          <span className="flex-1 font-medium text-sm truncate">
-                                            {displayName}
+                                          <span className="flex-1 min-w-0 flex items-center gap-1">
+                                            <span className="font-medium text-sm truncate">{displayName}</span>
                                             {item.unresolvedSize && (
                                               <span
-                                                className="ml-1 text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1 py-0.5"
-                                                title={`${item.unresolvedSizeUnits} unit(s) have an unresolved pack size. Weight fell back via Order Variant → first valid purchase weight.`}
+                                                className="shrink-0 text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1 py-0.5"
+                                                title={`${item.unresolvedSizeUnits} unit(s) ordered against a pack size that no longer exists in qc_packaging, and no fallback (Order Variant / live purchase weight) could resolve either. These units were counted as 0 kg - clean the retailer catalogue to make this row contribute.`}
+                                                data-testid={`unresolved-size-mobile-${item.productId}`}
                                               >
                                                 unresolved size
                                               </span>

@@ -1267,7 +1267,12 @@ async def delete_qc_packaging(packaging_id: str, replacement_id: Optional[str] =
     # NOT reused here.
     _snap_before = await _snapshot_counts(db)
     _catalogue_cleanup = await pull_ids_from_retailer_catalogue(db, [packaging_id])
-    _snap_after = await assert_snapshot_counts_unchanged(db, _snap_before)
+    # strict=False: the catalogue change has already been committed by
+    # the $pull above; if an invoice/dispatch/indent happened to be
+    # written in a concurrent request between snapshots we would 500
+    # here, which would be worse than reporting the drift. We log it
+    # instead and surface it in the response for observability.
+    _snap_after = await assert_snapshot_counts_unchanged(db, _snap_before, strict=False)
 
     if total_usage > 0:
         return {

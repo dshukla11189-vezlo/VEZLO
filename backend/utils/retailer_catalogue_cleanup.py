@@ -40,6 +40,48 @@ logger = logging.getLogger(__name__)
 SYNTHETIC_CATALOGUE_KEYS: set[str] = {"unit_piece", "unit_packet"}
 
 
+async def _live_packaging_ids(db) -> set[str]:
+    """Current ids living in qc_packaging. Cheap enough to re-fetch per call."""
+    return {
+        p["id"]
+        for p in await db.qc_packaging.find({}, {"_id": 0, "id": 1}).to_list(5000)
+        if p.get("id")
+    }
+
+
+async def scrub_catalogue_payload(db, payload: dict) -> list[str]:
+    """
+    Mutate `payload['variants']` and `payload['purchase_weights']` in place
+    to drop any pack-size id that no longer exists in qc_packaging. The
+    synthetic 'unit_piece' / 'unit_packet' keys always pass through.
+
+    Returns the list of ids that were pulled so the write-path can log them.
+    This is the single enforcement point for user requirement #1: the
+    catalogue editor must NEVER accept a pack-size that doesn't exist.
+    """
+    live = await _live_packaging_ids(db)
+    dropped: list[str] = []
+    for key in ("variants", "purchase_weights"):
+        incoming = payload.get(key)
+        if not incoming:
+            continue
+        kept = []
+        for pid in incoming:
+            if not pid:
+                continue
+            if pid in SYNTHETIC_CATALOGUE_KEYS or pid in live:
+                kept.append(pid)
+            else:
+                dropped.append(pid)
+        payload[key] = kept
+    # Also silently drop legacy single-weight pointer if it's dead.
+    pwv = payload.get("purchase_weight_variant")
+    if pwv and pwv not in SYNTHETIC_CATALOGUE_KEYS and pwv not in live:
+        dropped.append(pwv)
+        payload["purchase_weight_variant"] = ""
+    return dropped
+
+
 async def _snapshot_counts(db) -> dict:
     """Row counts of invoice/dispatch/indent collections before mutation."""
     return {
@@ -52,21 +94,35 @@ async def _snapshot_counts(db) -> dict:
     }
 
 
-async def assert_snapshot_counts_unchanged(db, before: dict) -> dict:
+async def assert_snapshot_counts_unchanged(db, before: dict, *, strict: bool = True) -> dict:
     """
-    Prove the cleanup did not touch any invoice/dispatch/indent document.
-    Returns the `after` snapshot so callers can log the diff. Raises
-    AssertionError if any count moved - a canary for the contract.
+    Verify the cleanup did not touch any invoice/dispatch/indent document.
+    Returns `(after, drift_detected: bool)` so callers can log the diff.
+
+    When `strict=True` (default) raises AssertionError on any count drift —
+    useful for the one-shot cleanup endpoint where we want a hard canary.
+    When `strict=False` the drift is only reported in the return value so
+    the delete-packaging handler does not 500 on a benign concurrent write
+    that happened in between the snapshots.
     """
     after = await _snapshot_counts(db)
+    drift = []
     for key, before_n in before.items():
         after_n = after.get(key)
         if after_n != before_n:
-            raise AssertionError(
-                f"Cleanup touched {key}: before={before_n}, after={after_n}. "
-                "retailer-catalogue cleanup must never mutate invoice / "
-                "dispatch / indent records."
-            )
+            drift.append((key, before_n, after_n))
+    if drift and strict:
+        raise AssertionError(
+            "retailer-catalogue cleanup must never mutate invoice / dispatch / "
+            "indent records. Drift: "
+            + ", ".join(f"{k}: {b}->{a}" for k, b, a in drift)
+        )
+    if drift:
+        # Non-strict: log via caller. Attach the drift so the caller can
+        # surface it in the response for observability.
+        after["_drift"] = [
+            {"collection": k, "before": b, "after": a} for k, b, a in drift
+        ]
     return after
 
 

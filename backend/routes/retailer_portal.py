@@ -30,6 +30,7 @@ from dependencies import (
     MARATHI_PRODUCT_NAMES,
 )
 from pymongo import ReturnDocument
+from utils.retailer_catalogue_cleanup import scrub_catalogue_payload
 from models import (
     RetailerIndent,
     RetailerIndentCreate,
@@ -11546,7 +11547,17 @@ async def add_catalogue_item(
     product_id = input.get("product_id")
     if not product_id:
         raise HTTPException(status_code=400, detail="Product ID is required")
-    
+
+    # Reject / silently drop any pack-size id that no longer exists in
+    # qc_packaging. Prevents the Ginger-style bug from recurring at the
+    # editor level - the DB never persists a ghost id.
+    _dropped = await scrub_catalogue_payload(db, input)
+    if _dropped:
+        logger.info(
+            f"retailer-catalogue POST on product={product_id}: dropped "
+            f"{len(_dropped)} dead pack-size id(s) {_dropped}"
+        )
+
     # Check if product already exists in catalogue
     existing = await db.retailer_catalogue.find_one({"product_id": product_id})
     
@@ -11596,7 +11607,16 @@ async def update_catalogue_item(
     existing = await db.retailer_catalogue.find_one({"product_id": product_id})
     if not existing:
         raise HTTPException(status_code=404, detail="Catalogue item not found")
-    
+
+    # Reject / silently drop any pack-size id that no longer exists in
+    # qc_packaging before persisting.
+    _dropped = await scrub_catalogue_payload(db, input)
+    if _dropped:
+        logger.info(
+            f"retailer-catalogue PUT on product={product_id}: dropped "
+            f"{len(_dropped)} dead pack-size id(s) {_dropped}"
+        )
+
     update_data = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "updated_by": current_user["user_id"]
@@ -11669,7 +11689,16 @@ async def bulk_add_catalogue_items(
         product_id = item.get("product_id")
         if not product_id:
             continue
-        
+
+        # Reject / silently drop any pack-size id that no longer exists
+        # in qc_packaging.
+        _dropped = await scrub_catalogue_payload(db, item)
+        if _dropped:
+            logger.info(
+                f"retailer-catalogue bulk-add product={product_id}: dropped "
+                f"{len(_dropped)} dead pack-size id(s) {_dropped}"
+            )
+
         existing = await db.retailer_catalogue.find_one({"product_id": product_id})
         
         catalogue_item = {

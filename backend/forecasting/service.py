@@ -189,6 +189,37 @@ def _consistent_variant(vid: str, vname: str, lookup: tuple) -> tuple:
     return vid, vname
 
 
+async def _remap_order_variant_lines(
+    db, items: list, products_by_id: Optional[dict] = None,
+    packagings_by_id: Optional[dict] = None, ov_history: Optional[dict] = None,
+) -> list:
+    """Move lines keyed on an Order Variant id onto the real pack size
+    (see utils/order_variant_packaging.py)."""
+    from utils.order_variant_packaging import remap_order_variant_lines
+    if packagings_by_id is None:
+        pkgs = await db.qc_packaging.find({}, {"_id": 0}).to_list(5000)
+        packagings_by_id = {p["id"]: p for p in pkgs if p.get("id")}
+    if products_by_id is None:
+        products_by_id = {
+            p["id"]: p
+            for p in await db.products.find(
+                {"order_variants.0": {"$exists": True}},
+                {"_id": 0, "id": 1, "order_variants": 1},
+            ).to_list(5000)
+            if p.get("id")
+        }
+    catalogue_by_pid = {
+        c["product_id"]: c
+        for c in await db.retailer_catalogue.find(
+            {}, {"_id": 0, "product_id": 1, "variants": 1}
+        ).to_list(5000)
+        if c.get("product_id")
+    }
+    return remap_order_variant_lines(
+        items, products_by_id, catalogue_by_pid, packagings_by_id, ov_history,
+    )
+
+
 # =============================================================================
 # On-demand forecast for a single retailer (fallback path)
 # =============================================================================
@@ -517,6 +548,9 @@ async def _compute_order_suggestions(
     # line. Products without configured order_variants fall through to the
     # legacy actual-variant lines (back-compat).
     order_variant_splits_map: dict = {}
+    # (pid, order_variant_id) -> real pack-size splits that rolled into it,
+    # used to map the OV line back to a pack size before it is emitted.
+    ov_history: dict = {}
     for pid, splits in variant_splits_map.items():
         prod = products_by_id.get(pid)
         if not prod or not prod.get("order_variants"):
@@ -535,6 +569,7 @@ async def _compute_order_suggestions(
                 ov_id, ov_name = s.get("variant_id") or "", s.get("variant_name") or ""
             else:
                 ov_id, ov_name, _ = r
+                ov_history.setdefault((pid, ov_id), []).append(s)
             agg = rolled.setdefault(ov_id, {
                 "variant_id": ov_id,
                 "variant_name": ov_name,
@@ -786,6 +821,15 @@ async def _compute_order_suggestions(
                 "fresh_variant":  True,
             })
     items.sort(key=lambda x: (x["product_name"], not bool(x.get("fresh_variant"))))
+
+    # Order Variant ids are not pack sizes. Write every line under the real
+    # pack size (the one retailers order on the portal) so auto-generated
+    # and retailer-placed indents line up in Stickers & MRP, daily MRP and
+    # dispatch. The OV is kept on the line as order_variant_id/name.
+    items = await _remap_order_variant_lines(
+        db, items, products_by_id=products_by_id,
+        packagings_by_id=packagings_by_id, ov_history=ov_history,
+    )
 
     # Collapse pseudo unit-variant duplicates (unit_piece / unit_packet) into
     # their real weight-variant sibling. Real weight-variant multiples stay
@@ -1070,6 +1114,8 @@ async def _generate_auto_indent_v2(
                 "is_historical_fallback": True,
             })
         out.sort(key=lambda x: x["product_name"])
+        # Past auto-indents may carry Order Variant ids - put them back on pack sizes.
+        out = await _remap_order_variant_lines(db, out)
         # Collapse pseudo unit-variant duplicates here too (historical fallback path)
         _fb_variants_map = await _get_current_variants_map(db, retailer_id)
         out = _dedupe_pseudo_variant_items(out, _fb_variants_map)

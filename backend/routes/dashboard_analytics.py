@@ -2256,6 +2256,22 @@ async def get_pnl_report(
     direct_ve_by_retailer = {}  # retailer_id -> allocated amount
     legacy_retail_pool = 0  # Retail VEs that use legacy proportional allocation
     proportional_expenses = []  # Track proportional expenses with their active retailers
+
+    # NEW: Transport-only attribution. Mirror the exact same split_type
+    # logic above but scoped to category=='Transportation' AND
+    # vertical=='retail'. We keep a separate accumulator so the Daily
+    # P&L Breakdown table can show Transport as its own column without
+    # changing the overall Variable Expenses number (which still
+    # includes transport) or company Net Profit.
+    #
+    # Shape: {retailer_id: {YYYY-MM-DD: amount}}  (per date, per retailer)
+    transport_by_retailer_by_date = {}
+    transport_proportional_expenses = []
+    def _attribute_transport(rid: str, exp_date_str: str, amount: float) -> None:
+        if not rid or not exp_date_str or not amount:
+            return
+        by_date = transport_by_retailer_by_date.setdefault(rid, {})
+        by_date[exp_date_str] = by_date.get(exp_date_str, 0) + amount
     
     # Note: get_active_retailers_on_date and alloc_residual_to_first are imported from utils.retailers
     
@@ -2294,6 +2310,8 @@ async def get_pnl_report(
                     # Accumulate to direct_ve_by_retailer
                     for rid, share in expense_shares.items():
                         direct_ve_by_retailer[rid] = direct_ve_by_retailer.get(rid, 0) + share
+                        if category == "Transportation":
+                            _attribute_transport(rid, exp_date, share)
                 # If no active selected retailers, expense is not allocated (intentional)
                     
             elif split_type == "all_equal":
@@ -2304,6 +2322,8 @@ async def get_pnl_report(
                     expense_shares = alloc_residual_to_first(expense_shares, amount, active_retailer_ids[0])
                     for rid, share in expense_shares.items():
                         direct_ve_by_retailer[rid] = direct_ve_by_retailer.get(rid, 0) + share
+                        if category == "Transportation":
+                            _attribute_transport(rid, exp_date, share)
                 else:
                     # No active retailers - add to legacy pool
                     legacy_retail_pool += amount
@@ -2318,6 +2338,15 @@ async def get_pnl_report(
                         "exp_date": exp_date,
                         "active_retailer_ids": active_retailer_ids
                     })
+                    if category == "Transportation":
+                        # Queue for post-pass transport attribution using the
+                        # SAME whole-range sales ratio that the retail VE
+                        # proportional path uses below.
+                        transport_proportional_expenses.append({
+                            "amount": amount,
+                            "exp_date": exp_date,
+                            "active_retailer_ids": active_retailer_ids,
+                        })
                 legacy_retail_pool += amount
             
             # Still track total retail VE
@@ -2468,7 +2497,49 @@ async def get_pnl_report(
     
     net_profit = gross_profit - total_variable - total_fixed
     net_margin = (net_profit / total_sales * 100) if total_sales > 0 else 0
-    
+
+    # NEW: Resolve queued proportional Transportation expenses now that
+    # `sales_by_customer` is final. Uses whole-range sales shares among
+    # retailers active on each expense's date (same approach as the
+    # retail VE proportional path a bit further down), then credits each
+    # retailer's share to transport_by_retailer_by_date[rid][exp_date].
+    # Fallback: when no active retailer has any sales in the range,
+    # equal-split among active retailers so the per-customer transport
+    # sums still equal the retail Transportation total for the range.
+    _retailer_name_by_id = {}
+    for _r in all_retailers:
+        _rid = _r.get("id")
+        _rname = _r.get("company_name") or _r.get("name") or ""
+        if _rid and _rname:
+            _retailer_name_by_id[_rid] = _rname
+    for prop in transport_proportional_expenses:
+        _exp_date = prop["exp_date"]
+        _active = prop["active_retailer_ids"] or []
+        _amount = prop["amount"]
+        if not _active or not _amount:
+            continue
+        _sales_map = {}
+        for _rid in _active:
+            _nm = _retailer_name_by_id.get(_rid, "")
+            _sales_map[_rid] = sales_by_customer.get(_nm, {}).get("amount", 0) if _nm else 0
+        _total_sales = sum(_sales_map.values())
+        if _total_sales > 0:
+            for _rid, _s in _sales_map.items():
+                _attribute_transport(_rid, _exp_date, _amount * (_s / _total_sales))
+        else:
+            _share = _amount / len(_active)
+            for _rid in _active:
+                _attribute_transport(_rid, _exp_date, _share)
+
+    # Range totals (used after daily_pnl is built to spread any
+    # transport attributed to retailer+date combos that have no line
+    # items that day - e.g. an 'all_equal' expense credited to an
+    # active retailer who happened not to receive an order that day).
+    transport_by_retailer_total = {
+        rid: sum(by_date.values())
+        for rid, by_date in transport_by_retailer_by_date.items()
+    }
+
     # Daily P&L breakdown with product details
     daily_pnl = []
     for date_key in sorted(sales_by_date.keys()):
@@ -2518,6 +2589,7 @@ async def get_pnl_report(
                     customer_product_map[key] = {
                         "customer": line["customer"],
                         "customer_type": line["customer_type"],
+                        "retailer_id": line.get("retailer_id", ""),  # Carry forward for Transport attribution
                         "product": line["product"],
                         "unit": line["unit"],
                         "supplied_qty": 0,
@@ -2705,6 +2777,7 @@ async def get_pnl_report(
                 detailed_line_items.append({
                     "customer": item["customer"],
                     "customer_type": item["customer_type"],
+                    "retailer_id": item.get("retailer_id", ""),  # for Transport attribution + rejection joins
                     "product": product,
                     "unit": item["unit"],
                     "supplied_qty": round(item["supplied_qty"], 2),
@@ -2715,6 +2788,7 @@ async def get_pnl_report(
                     "wastage_kg": round(wastage_kg, 3),
                     "wastage_value": round(wastage_value, 2),
                     "commission": round(commission_value, 2),  # Commission amount for this product
+                    "transport_amount": 0,  # filled in after this loop, per retailer+date proportional to revenue
                     "rejection_qty": round(item.get("rejection_qty", 0), 2),
                     "rejection_value": round(item.get("rejection_value", 0), 2),  # Rejection at MRP
                     "rejection_cogs": round(item.get("rejection_cogs", 0), 2),  # Rejection at COGS
@@ -2812,7 +2886,72 @@ async def get_pnl_report(
         # Update day_data for consistency (purchase = COGS from line items)
         day_data["purchase"] = day_cogs_from_items
         day_data["wastage"] = day_wastage_from_items + unsold_wastage_total  # Include unsold wastage
-        
+
+        # ---- Transport attribution per line item ----
+        # Attribute each retailer's day-total transport across its line
+        # items (proportional to revenue), then redistribute any
+        # 'orphan' share - transport credited to a retailer who has
+        # no line_items on this date (e.g. an 'all_equal' expense that
+        # landed on an inactive retailer) - across the retailers who DO
+        # have line_items this date, so that:
+        #   sum(line_items[*].transport_amount) == day.retail_transport
+        #     == sum of transport expenses dated this day attributable
+        #        to retail.
+        # Preserves "sum of per-customer transport == retail
+        # Transportation total for the range" by construction.
+        _rid_day_transport = {
+            _rid: _by_date.get(date_key, 0)
+            for _rid, _by_date in transport_by_retailer_by_date.items()
+            if _by_date.get(date_key, 0) > 0
+        }
+        _day_transport_total = sum(_rid_day_transport.values())
+        if _rid_day_transport:
+            # Revenue per retailer on this date, used both for the
+            # per-retailer proportional allocation and for the orphan
+            # redistribution base.
+            _rid_revenue = {}
+            for _li in detailed_line_items:
+                if _li.get("customer_type") == "QC":
+                    continue
+                _rid = _li.get("retailer_id") or ""
+                _rid_revenue[_rid] = _rid_revenue.get(_rid, 0) + (_li.get("revenue") or 0)
+            _attributable_rev_total = sum(
+                _rev for _rid, _rev in _rid_revenue.items() if _rev > 0
+            )
+            # Orphan pool: transport credited to retailers with no revenue
+            # on this date. Will be redistributed to attributable retailers
+            # proportional to their revenue, if any exist.
+            _orphan_pool = sum(
+                _amt for _rid, _amt in _rid_day_transport.items()
+                if _rid_revenue.get(_rid, 0) <= 0
+            )
+            # Pass 1: each attributable retailer's own share.
+            for _li in detailed_line_items:
+                if _li.get("customer_type") == "QC":
+                    continue
+                _rid = _li.get("retailer_id") or ""
+                _own = _rid_day_transport.get(_rid, 0)
+                if _own > 0 and _rid_revenue.get(_rid, 0) > 0:
+                    _li["transport_amount"] = round(
+                        _own * ((_li.get("revenue") or 0) / _rid_revenue[_rid]), 2
+                    )
+            # Pass 2: orphan pool spread across all attributable line
+            # items proportional to revenue.
+            if _orphan_pool > 0 and _attributable_rev_total > 0:
+                for _li in detailed_line_items:
+                    if _li.get("customer_type") == "QC":
+                        continue
+                    _rev = _li.get("revenue") or 0
+                    _rid = _li.get("retailer_id") or ""
+                    if _rev <= 0 or _rid_revenue.get(_rid, 0) <= 0:
+                        continue
+                    _share = round(
+                        _orphan_pool * (_rev / _attributable_rev_total), 2
+                    )
+                    _li["transport_amount"] = round(
+                        (_li.get("transport_amount") or 0) + _share, 2
+                    )
+
         daily_pnl.append({
             "date": date_key,
             "sales": round(day_data["sales"], 2),
@@ -2841,6 +2980,12 @@ async def get_pnl_report(
             "fixed_exp": round(day_data["fixed_exp"], 2),
             "labour_cost": round(day_data.get("labour_cost", 0), 2),
             "net_profit": round(day_net, 2),
+            # Retail Transportation sub-total for this date (sum across
+            # retailers). Already included inside variable_exp above —
+            # exposed as its own field so the Daily P&L Breakdown table
+            # can show a Transport column and subtract it from the retail
+            # Gross P/L without double-counting in Net Profit.
+            "retail_transport": round(_day_transport_total, 2),
             "products": products_detail,
             "line_items": detailed_line_items,  # Customer→Product breakdown
             "product_wastage_summary": product_wastage_summary,  # Product-level wastage with correct %
@@ -2848,6 +2993,46 @@ async def get_pnl_report(
             "unsold_wastage_total": round(unsold_wastage_total, 2)
         })
     
+    # ---- Transport global reconciliation ----
+    # After the per-day attribution + per-day orphan redistribution, a
+    # residual pool may still be unattributed when there are NO retail
+    # line_items at all on a date that had transport credited to active
+    # retailers (unusual but possible when all dispatches that day are
+    # QC-only). Spread that residual across the whole range's retail
+    # line_items proportional to revenue, then re-align each day's
+    # retail_transport with the sum of its own line_items so the
+    # per-day totals also reconcile with per-line sums.
+    _total_credited = sum(
+        _by_date_val
+        for _by_date in transport_by_retailer_by_date.values()
+        for _by_date_val in _by_date.values()
+    )
+    _total_attributed = 0
+    _all_retail_lines = []
+    for _day in daily_pnl:
+        for _li in (_day.get("line_items") or []):
+            if _li.get("customer_type") == "QC":
+                continue
+            _all_retail_lines.append((_day, _li))
+            _total_attributed += (_li.get("transport_amount") or 0)
+    _residual = round(_total_credited - _total_attributed, 2)
+    if _residual != 0 and _all_retail_lines:
+        _range_rev = sum((li.get("revenue") or 0) for _, li in _all_retail_lines)
+        if _range_rev > 0:
+            for _day, _li in _all_retail_lines:
+                _share = round(_residual * ((_li.get("revenue") or 0) / _range_rev), 2)
+                _li["transport_amount"] = round((_li.get("transport_amount") or 0) + _share, 2)
+    # Re-align daily totals so day sum == line sum == per-customer sum.
+    for _day in daily_pnl:
+        _day["retail_transport"] = round(
+            sum(
+                (li.get("transport_amount") or 0)
+                for li in (_day.get("line_items") or [])
+                if li.get("customer_type") != "QC"
+            ),
+            2,
+        )
+
     # Customer P&L - calculate GRN loss later after we have total_grn_loss
     customer_pnl_data = []
     for customer, data in sorted(sales_by_customer.items(), key=lambda x: x[1]["amount"], reverse=True):

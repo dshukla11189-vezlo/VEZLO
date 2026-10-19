@@ -779,6 +779,104 @@ export default function AdminDashboard() {
     });
   }, [productPnlData, productSortColumn, productSortDirection]);
 
+  // ---- Product P&L Grouping (by Category → Product Type) ----
+  // Expansion state (all collapsed by default)
+  const [expandedProductGroups, setExpandedProductGroups] = useState({});
+  const [expandedProductSubGroups, setExpandedProductSubGroups] = useState({});
+  // Modal date-row expansion (retailer breakdown)
+  const [expandedProductDates, setExpandedProductDates] = useState({});
+
+  const CATEGORY_ORDER = ['Fruits', 'Vegetables', 'Exotic', 'Flowers', 'Sprouts', 'Others'];
+  const PRODUCT_TYPE_ORDER = ['Hard', 'Semi Hard', 'Leafy', 'Unclassified'];
+  // Explicit combo products that should bucket into a dedicated group
+  const COMBO_PATTERN = /(fresh\s*spices\s*mix|herbs?\s*mix|immunity\s*booster)/i;
+
+  const toggleProductGroup = (cat) => {
+    setExpandedProductGroups((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  };
+  const toggleProductSubGroup = (key) => {
+    setExpandedProductSubGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+  const toggleProductDate = (dateKey) => {
+    setExpandedProductDates((prev) => ({ ...prev, [dateKey]: !prev[dateKey] }));
+  };
+
+  // Build grouped structure: [{ category, aggregate, subGroups: [{ name, aggregate, products }] }]
+  const groupedProductPnl = useMemo(() => {
+    const items = sortedProductPnlData || [];
+    if (items.length === 0) return [];
+    const meta = (productPnlRawData && productPnlRawData.productMetaByName) || {};
+
+    // Bucket products into {category: {subGroup: [products]}}
+    const buckets = {};
+    items.forEach((p) => {
+      const name = p.product || '';
+      let category;
+      let subGroup;
+      if (COMBO_PATTERN.test(name)) {
+        category = 'Combos/Mixes';
+        subGroup = 'Combos/Mixes';
+      } else {
+        const m = meta[name] || {};
+        category = m.category || 'Others';
+        subGroup = (m.product_type && m.product_type.trim()) || 'Unclassified';
+      }
+      if (!buckets[category]) buckets[category] = {};
+      if (!buckets[category][subGroup]) buckets[category][subGroup] = [];
+      buckets[category][subGroup].push(p);
+    });
+
+    const aggregate = (list) => {
+      const sales_amount = list.reduce((s, p) => s + (p.sales_amount || 0), 0);
+      const sales_qty = list.reduce((s, p) => s + (p.sales_qty || 0), 0);
+      const purchase_amount = list.reduce((s, p) => s + (p.purchase_amount || 0), 0);
+      const purchase_qty = list.reduce((s, p) => s + (p.purchase_qty || 0), 0);
+      const wastage_amount = list.reduce((s, p) => s + (p.wastage_amount || 0), 0);
+      const rejection_amount = list.reduce((s, p) => s + (p.rejection_amount || 0), 0);
+      const commission_amount = list.reduce((s, p) => s + (p.commission_amount || 0), 0);
+      const profit = list.reduce((s, p) => s + (p.profit || 0), 0);
+      const margin = sales_amount > 0 ? (profit / sales_amount) * 100 : 0;
+      const profit_per_unit = sales_qty > 0 ? profit / sales_qty : 0;
+      return {
+        sales_amount, sales_qty, purchase_amount, purchase_qty,
+        wastage_amount, rejection_amount, commission_amount,
+        profit, margin, profit_per_unit, count: list.length,
+      };
+    };
+
+    // Compose ordered categories: known order + Combos/Mixes + any extras alphabetically
+    const knownCats = [...CATEGORY_ORDER, 'Combos/Mixes'];
+    const extraCats = Object.keys(buckets).filter((c) => !knownCats.includes(c)).sort();
+    const catOrder = [...knownCats, ...extraCats];
+
+    const result = [];
+    catOrder.forEach((cat) => {
+      const sub = buckets[cat];
+      if (!sub) return;
+      const subNames = Object.keys(sub);
+      let orderedSubNames;
+      if (cat === 'Combos/Mixes') {
+        orderedSubNames = subNames;
+      } else {
+        const extraSubs = subNames.filter((s) => !PRODUCT_TYPE_ORDER.includes(s)).sort();
+        orderedSubNames = [...PRODUCT_TYPE_ORDER.filter((s) => subNames.includes(s)), ...extraSubs];
+      }
+      const subGroupsOut = orderedSubNames.map((s) => ({
+        name: s,
+        products: sub[s], // already sorted according to current sort column
+        aggregate: aggregate(sub[s]),
+      }));
+      const allItems = Object.values(sub).reduce((acc, arr) => acc.concat(arr), []);
+      result.push({
+        category: cat,
+        aggregate: aggregate(allItems),
+        subGroups: subGroupsOut,
+      });
+    });
+
+    return result;
+  }, [sortedProductPnlData, productPnlRawData]);
+
   // Toggle customer date expand
   const toggleCustomerDateExpand = (date) => {
     setExpandedCustomerDates(prev => ({
@@ -1100,8 +1198,20 @@ export default function AdminDashboard() {
         });
       });
       
+      // Build product metadata map (category, product_type) by name for grouping
+      // Aliased products aggregate under alias target name, which already exists in productList
+      const productMetaByName = {};
+      productList.forEach(p => {
+        if (p.name) {
+          productMetaByName[p.name] = {
+            category: p.category || 'Others',
+            product_type: p.product_type || ''
+          };
+        }
+      });
+
       // Store raw data and rejection data for filtering
-      setProductPnlRawData({ lineItems: allLineItems, rejectionByProduct, avgPricesByProduct });
+      setProductPnlRawData({ lineItems: allLineItems, rejectionByProduct, avgPricesByProduct, productMetaByName });
       
     } catch (error) {
       console.error('Failed to load product P&L:', error);
@@ -1220,6 +1330,7 @@ export default function AdminDashboard() {
   const loadProductDetail = useCallback(async (productName, vertical = 'all') => {
     if (!productName) return;
     setSelectedProduct(productName);
+    setExpandedProductDates({}); // reset date-row expansion state for a fresh modal
     setLoadingProductDetail(true);
     
     try {
@@ -1387,7 +1498,9 @@ export default function AdminDashboard() {
           wastage_pct: wastagePct.toFixed(1),
           avg_purchase_price: avgPurchasePrice.toFixed(2),
           avg_selling_price: salesKg > 0 ? (salesAmt / salesKg).toFixed(2) : 0,
-          is_wastage_only: productLineItems.length === 0 && productUnsoldWastage.length > 0  // Flag for wastage-only days
+          is_wastage_only: productLineItems.length === 0 && productUnsoldWastage.length > 0,  // Flag for wastage-only days
+          // Line items for this product on this date (filtered by vertical) — used by retailer breakdown
+          line_items: productLineItems
         });
       });
       
@@ -2291,6 +2404,7 @@ export default function AdminDashboard() {
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">WASTAGE</th>
                         <th className="p-2 text-right font-medium text-red-500 bg-gray-50">REJECTION</th>
                         <th className="p-2 text-right font-medium text-amber-600 bg-gray-50">COMMISSION</th>
+                        <th className="p-2 text-right font-medium text-indigo-600 bg-gray-50" data-testid="dpl-transport-header">TRANSPORT</th>
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">GROSS P/L</th>
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">GM %</th>
                         <th className="p-2 text-right font-medium text-gray-500 bg-gray-50">₹/UNIT</th>
@@ -2308,7 +2422,7 @@ export default function AdminDashboard() {
                     <tbody>
                       {dailyPnl.length === 0 ? (
                         <tr>
-                          <td colSpan={pnlOverviewViewMode === 'retail' ? 15 : 14} className="p-4 text-center text-gray-400">No data</td>
+                          <td colSpan={pnlOverviewViewMode === 'retail' ? 16 : 15} className="p-4 text-center text-gray-400">No data</td>
                         </tr>
                       ) : (
                         dailyPnl.map((day, dayIdx) => {
@@ -2337,12 +2451,16 @@ export default function AdminDashboard() {
                           const retailRejectionMRP = Math.round(day.retail_rejection || 0);
                           const retailRejectionCOGS = Math.round(day.retail_rejection_cogs || 0);
                           const retailCommission = Math.round(day.retail_commission || 0);
-                          // Gross P/L = Net Sales - Net COGS - Rejection COGS - Wastage - Commission
+                          // Transport = retail Transportation expenses attributed to this day.
+                          // Pulled out of Variable Expenses for display; VE total and company
+                          // Net Profit still account for it exactly once.
+                          const retailTransport = Math.round(day.retail_transport || 0);
+                          // Gross P/L = Net Sales - Net COGS - Rejection COGS - Wastage - Commission - Transport
                           // Rejection COGS is deducted as a separate line item
-                          const retailGross = Math.round(retailNetSales - retailNetCogs - retailRejectionCOGS - retailWastage - retailCommission);
+                          const retailGross = Math.round(retailNetSales - retailNetCogs - retailRejectionCOGS - retailWastage - retailCommission - retailTransport);
                           const retailMargin = retailNetSales > 0 ? (retailGross / retailNetSales * 100) : 0;
-                          
-                          // Day total (rejection and commission only apply to retail)
+
+                          // Day total (rejection, commission and transport only apply to retail)
                           // Calculate day purchase from line items COGS, not procurement
                           // Use NET values for retail to reflect only what was actually sold
                           const dayPurchase = Math.round(qcPurchase + retailNetCogs);
@@ -2351,7 +2469,8 @@ export default function AdminDashboard() {
                           // Day sales should also use net retail sales
                           const dayNetSales = Math.round(qcSales + retailNetSales);
                           const dayCommission = retailCommission;
-                          const dayGrossWithDeductions = Math.round(dayNetSales - dayPurchase - dayWastage - dayCommission);
+                          const dayTransport = retailTransport;
+                          const dayGrossWithDeductions = Math.round(dayNetSales - dayPurchase - dayWastage - dayCommission - dayTransport);
                           const dayMarginWithDeductions = dayNetSales > 0 ? (dayGrossWithDeductions / dayNetSales * 100) : 0;
                           
                           // Group by customer within each vertical
@@ -2410,6 +2529,7 @@ export default function AdminDashboard() {
                                   </td>
                                   <td className="p-2 text-right text-gray-400">—</td>
                                   <td className="p-2 text-right text-gray-400">—</td>
+                                  <td className="p-2 text-right text-gray-400" data-testid={`dpl-qc-transport-${day.date}`}>—</td>
                                   <td className={`p-2 text-right font-semibold ${qcGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                     {qcGross >= 0 ? '' : '-'}₹{Math.abs(qcGross).toLocaleString()}
                                   </td>
@@ -2466,6 +2586,7 @@ export default function AdminDashboard() {
                                         </td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                         <td className="p-2 text-right text-gray-400 text-sm">—</td>
+                                        <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                         <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                           {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
                                         </td>
@@ -2500,6 +2621,7 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-orange-500 text-sm">₹{item.cogs.toLocaleString()}</td>
                                             <td className="p-2 text-right text-orange-700 text-sm font-medium">₹{itemPPKg.toFixed(1)}</td>
                                             <td className="p-2 text-right text-red-500 text-sm">₹{item.wastage_value.toLocaleString()}</td>
+                                            <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                             <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                             <td className="p-2 text-right text-gray-400 text-sm">—</td>
                                             <td className={`p-2 text-right text-sm font-semibold ${itemGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
@@ -2577,6 +2699,16 @@ export default function AdminDashboard() {
                                       </>
                                     ) : '-'}
                                   </td>
+                                  <td className="p-2 text-right text-indigo-600" data-testid={`dpl-retail-transport-${day.date}`}>
+                                    {retailTransport > 0 ? (
+                                      <>
+                                        -₹{retailTransport.toLocaleString()}
+                                        {retailNetSales > 0 && (
+                                          <span className="ml-1 text-[9px] text-gray-500">({(retailTransport / retailNetSales * 100).toFixed(1)}%)</span>
+                                        )}
+                                      </>
+                                    ) : '-'}
+                                  </td>
                                   <td className={`p-2 text-right font-semibold ${retailGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                     {retailGross >= 0 ? '' : '-'}₹{Math.abs(retailGross).toLocaleString()}
                                   </td>
@@ -2614,11 +2746,14 @@ export default function AdminDashboard() {
                                       const custPurchase = items.reduce((sum, i) => sum + (i.cogs || 0), 0);
                                       const custWastage = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
                                       const custCommission = items.reduce((sum, i) => sum + (i.commission || 0), 0);
+                                      // Per-customer transport = sum of items' transport_amount
+                                      // (populated by backend proportional-to-revenue allocation).
+                                      const custTransport = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
                                       const custRetailerId = customerToRetailerId[customer] || '';
                                       const rejectionKey = `${day.date}_${custRetailerId}`;
                                       const custRejectionData = rejectionByDateRetailer[rejectionKey] || { cogs: 0, value: 0, qty: 0 };
                                       const custRejection = Math.round(custRejectionData.cogs || 0);
-                                      const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission);
+                                      const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission - custTransport);
                                       const custMargin = custSales > 0 ? (custGross / custSales * 100) : 0;
                                       const custProfitPerUnit = custQty > 0 ? (custGross / custQty) : 0;
                                       const custKey = `${day.date}_Retail_${customer}`;
@@ -2661,6 +2796,16 @@ export default function AdminDashboard() {
                                                   -₹{Math.round(custCommission).toLocaleString()}
                                                   {custSales > 0 && (
                                                     <span className="ml-1 text-[9px] text-gray-400">({(custCommission / custSales * 100).toFixed(1)}%)</span>
+                                                  )}
+                                                </>
+                                              ) : '-'}
+                                            </td>
+                                            <td className="p-2 text-right text-indigo-500 text-sm">
+                                              {custTransport > 0 ? (
+                                                <>
+                                                  -₹{Math.round(custTransport).toLocaleString()}
+                                                  {custSales > 0 && (
+                                                    <span className="ml-1 text-[9px] text-gray-400">({(custTransport / custSales * 100).toFixed(1)}%)</span>
                                                   )}
                                                 </>
                                               ) : '-'}
@@ -2725,6 +2870,7 @@ export default function AdminDashboard() {
                                                 <td className="p-2 text-right text-red-500 text-sm">₹{item.wastage_value.toLocaleString()}</td>
                                                 <td className="p-2 text-right text-red-500 text-sm">{itemRejectionCogs > 0 ? `-₹${Math.round(itemRejectionCogs).toLocaleString()}` : '-'}</td>
                                                 <td className="p-2 text-right text-amber-500 text-sm">{itemCommission > 0 ? `-₹${Math.round(itemCommission).toLocaleString()}` : '-'}</td>
+                                                <td className="p-2 text-right text-indigo-500 text-sm">{(item.transport_amount || 0) > 0 ? `-₹${Math.round(item.transport_amount).toLocaleString()}` : '-'}</td>
                                                 <td className={`p-2 text-right text-sm font-semibold ${itemGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                                   ₹{Math.round(itemGross).toLocaleString()}
                                                 </td>
@@ -2754,7 +2900,7 @@ export default function AdminDashboard() {
                                           <td className="p-2 text-right text-amber-700 font-medium text-xs">
                                             ₹{day.unsold_wastage_total?.toLocaleString()}
                                           </td>
-                                          <td colSpan={pnlOverviewViewMode === 'retail' ? 6 : 5}></td>
+                                          <td colSpan={pnlOverviewViewMode === 'retail' ? 7 : 6}></td>
                                         </tr>
                                         {day.unsold_wastage.map((item, widx) => (
                                           <tr key={`uw-${widx}`} className="bg-amber-50/50 border-t border-amber-100">
@@ -2767,7 +2913,7 @@ export default function AdminDashboard() {
                                             <td className="p-2 text-right text-xs text-amber-700 font-medium">
                                               ₹{item.value?.toLocaleString()}
                                             </td>
-                                            <td colSpan={pnlOverviewViewMode === 'retail' ? 6 : 5}></td>
+                                            <td colSpan={pnlOverviewViewMode === 'retail' ? 7 : 6}></td>
                                           </tr>
                                         ))}
                                       </>
@@ -2814,6 +2960,16 @@ export default function AdminDashboard() {
                                       -₹{dayCommission.toLocaleString()}
                                       {dayNetSales > 0 && (
                                         <span className="ml-1 text-[9px] text-gray-500">({(dayCommission / dayNetSales * 100).toFixed(1)}%)</span>
+                                      )}
+                                    </>
+                                  ) : '-'}
+                                </td>
+                                <td className="p-2 text-right text-indigo-600" data-testid={`dpl-all-transport-${day.date}`}>
+                                  {dayTransport > 0 ? (
+                                    <>
+                                      -₹{dayTransport.toLocaleString()}
+                                      {dayNetSales > 0 && (
+                                        <span className="ml-1 text-[9px] text-gray-500">({(dayTransport / dayNetSales * 100).toFixed(1)}%)</span>
                                       )}
                                     </>
                                   ) : '-'}
@@ -2872,6 +3028,7 @@ export default function AdminDashboard() {
                                       <span className={`ml-1 text-[9px] font-medium ${wastagePctClass((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0)}`}>({((qcWastage + qcPurchase) > 0 ? qcWastage / (qcWastage + qcPurchase) * 100 : 0).toFixed(1)}%)</span>
                                     )}
                                   </td>
+                                        <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className="p-2 text-right text-gray-400">-</td>
                                         <td className={`p-2 text-right font-semibold ${qcGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
@@ -3044,6 +3201,16 @@ export default function AdminDashboard() {
                                       </>
                                     ) : '-'}
                                   </td>
+                                        <td className="p-2 text-right text-indigo-600" data-testid={`dpl-all-retail-transport-${day.date}`}>
+                                          {retailTransport > 0 ? (
+                                            <>
+                                              -₹{retailTransport.toLocaleString()}
+                                              {retailNetSales > 0 && (
+                                                <span className="ml-1 text-[9px] text-gray-500">({(retailTransport / retailNetSales * 100).toFixed(1)}%)</span>
+                                              )}
+                                            </>
+                                          ) : '-'}
+                                        </td>
                                         <td className={`p-2 text-right font-semibold ${retailGross >= 0 ? 'text-green-700' : 'text-red-700'}`}>
                                           {retailGross >= 0 ? '' : '-'}₹{Math.abs(retailGross).toLocaleString()}
                                         </td>
@@ -3065,6 +3232,8 @@ export default function AdminDashboard() {
                                         const custWastage = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
                                         // Commission is now tracked per item from backend - sum up item commissions
                                         const custCommission = items.reduce((sum, i) => sum + (i.commission || 0), 0);
+                                        // Per-customer transport = sum of items' transport_amount (ALL view).
+                                        const custTransport = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
                                         
                                         // Get retailer_id from customerToRetailerId mapping (line_items don't have retailer_id)
                                         const custRetailerId = customerToRetailerId[customer] || '';
@@ -3074,7 +3243,7 @@ export default function AdminDashboard() {
                                         // Use COGS value directly from backend (no conversion needed)
                                         const custRejection = Math.round(custRejectionData.cogs || 0);
                                         
-                                        const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission);
+                                        const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission - custTransport);
                                         const custMargin = custSales > 0 ? (custGross / custSales * 100) : 0;
                                         const custProfitPerUnit = custQty > 0 ? (custGross / custQty) : 0;
                                         const custKey = `${day.date}_Retail_${customer}`;
@@ -3123,6 +3292,16 @@ export default function AdminDashboard() {
                                                 </>
                                               ) : '-'}
                                             </td>
+                                              <td className="p-2 text-right text-indigo-500 text-sm">
+                                                {custTransport > 0 ? (
+                                                  <>
+                                                    -₹{Math.round(custTransport).toLocaleString()}
+                                                    {custSales > 0 && (
+                                                      <span className="ml-1 text-[9px] text-gray-400">({(custTransport / custSales * 100).toFixed(1)}%)</span>
+                                                    )}
+                                                  </>
+                                                ) : '-'}
+                                              </td>
                                               <td className={`p-2 text-right text-sm font-semibold ${custGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                                 {custGross >= 0 ? '' : '-'}₹{Math.abs(custGross).toLocaleString()}
                                               </td>
@@ -3178,6 +3357,7 @@ export default function AdminDashboard() {
                                                   <td className="p-2 text-right text-red-500 text-sm">₹{item.wastage_value.toLocaleString()}</td>
                                                   <td className="p-2 text-right text-red-500 text-sm">{itemRejectionCogs > 0 ? `-₹${Math.round(itemRejectionCogs).toLocaleString()}` : '-'}</td>
                                                   <td className="p-2 text-right text-amber-500 text-sm">{itemCommission > 0 ? `-₹${Math.round(itemCommission).toLocaleString()}` : '-'}</td>
+                                                  <td className="p-2 text-right text-indigo-500 text-sm">{(item.transport_amount || 0) > 0 ? `-₹${Math.round(item.transport_amount).toLocaleString()}` : '-'}</td>
                                                   <td className={`p-2 text-right text-sm font-semibold ${itemGross >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                                                     ₹{Math.round(itemGross).toLocaleString()}
                                                   </td>
@@ -3208,7 +3388,7 @@ export default function AdminDashboard() {
                                         <td className="p-2 text-right text-amber-700 font-medium text-xs">
                                           ₹{day.unsold_wastage_total?.toLocaleString()}
                                         </td>
-                                        <td colSpan={5}></td>
+                                        <td colSpan={6}></td>
                                       </tr>
                                       {day.unsold_wastage.map((item, widx) => (
                                         <tr key={`uw-${widx}`} className="bg-amber-50/50 border-t border-amber-100">
@@ -3221,7 +3401,7 @@ export default function AdminDashboard() {
                                           <td className="p-2 text-right text-xs text-amber-700 font-medium">
                                             ₹{item.value?.toLocaleString()}
                                           </td>
-                                          <td colSpan={5}></td>
+                                          <td colSpan={6}></td>
                                         </tr>
                                       ))}
                                     </>
@@ -3230,7 +3410,7 @@ export default function AdminDashboard() {
                                   {/* No data message */}
                                   {qcItems.length === 0 && retailItems.length === 0 && (!day.unsold_wastage || day.unsold_wastage.length === 0) && (
                                     <tr className="bg-gray-50">
-                                      <td colSpan={14} className="p-2 pl-8 text-xs text-gray-400 italic">
+                                      <td colSpan={15} className="p-2 pl-8 text-xs text-gray-400 italic">
                                         No detailed line items available for this date
                                       </td>
                                     </tr>
@@ -3244,7 +3424,7 @@ export default function AdminDashboard() {
                     </tbody>
                     {dailyPnl.length > 0 && (() => {
                       // Calculate totals based on view mode (tab)
-                      let totalSales = 0, totalQty = 0, totalPurchase = 0, totalWastage = 0, totalRejection = 0, totalCommission = 0;
+                      let totalSales = 0, totalQty = 0, totalPurchase = 0, totalWastage = 0, totalRejection = 0, totalCommission = 0, totalTransport = 0;
                       
                       if (pnlOverviewViewMode === 'qc') {
                         // QC-only totals
@@ -3254,7 +3434,7 @@ export default function AdminDashboard() {
                           totalQty += qcItems.reduce((s, i) => s + (i.supplied_qty || 0), 0);
                           totalPurchase += qcItems.reduce((s, i) => s + (i.cogs || 0), 0);
                           totalWastage += qcItems.reduce((s, i) => s + (i.wastage_value || 0), 0);
-                          // QC has no rejection or commission
+                          // QC has no rejection, commission or transport
                         });
                       } else if (pnlOverviewViewMode === 'retail') {
                         // Retail-only totals (use net values)
@@ -3267,6 +3447,7 @@ export default function AdminDashboard() {
                           totalWastage += retailItems.reduce((s, i) => s + (i.wastage_value || 0), 0) + unsoldWastage;
                           totalRejection += day.retail_rejection_cogs || 0;
                           totalCommission += day.retail_commission || 0;
+                          totalTransport += day.retail_transport || 0;
                         });
                       } else {
                         // All (existing logic)
@@ -3283,9 +3464,11 @@ export default function AdminDashboard() {
                         }, 0);
                         totalRejection = dailyPnl.reduce((sum, d) => sum + (d.retail_rejection || 0), 0);
                         totalCommission = dailyPnl.reduce((sum, d) => sum + (d.retail_commission || 0), 0);
+                        totalTransport = dailyPnl.reduce((sum, d) => sum + (d.retail_transport || 0), 0);
                       }
                       
-                      const totalGross = totalSales - totalPurchase - totalWastage - totalRejection - totalCommission;
+                      // Gross P/L in the table subtracts Transport too, matching the per-day/per-row formulas.
+                      const totalGross = totalSales - totalPurchase - totalWastage - totalRejection - totalCommission - totalTransport;
                       const totalMargin = totalSales > 0 ? (totalGross / totalSales * 100) : 0;
                       
                       return (
@@ -3320,6 +3503,18 @@ export default function AdminDashboard() {
                                     -₹{Math.round(totalCommission).toLocaleString()}
                                     {totalSales > 0 && (
                                       <span className="ml-1 text-[9px] text-gray-500">({(totalCommission / totalSales * 100).toFixed(1)}%)</span>
+                                    )}
+                                  </>
+                                ) : '-'
+                              )}
+                            </td>
+                            <td className="p-2 text-right text-indigo-600" data-testid="dpl-total-transport">
+                              {pnlOverviewViewMode === 'qc' ? '—' : (
+                                totalTransport > 0 ? (
+                                  <>
+                                    -₹{Math.round(totalTransport).toLocaleString()}
+                                    {totalSales > 0 && (
+                                      <span className="ml-1 text-[9px] text-gray-500">({(totalTransport / totalSales * 100).toFixed(1)}%)</span>
                                     )}
                                   </>
                                 ) : '-'
@@ -4029,9 +4224,12 @@ export default function AdminDashboard() {
                 </div>
               ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full text-sm" data-testid="product-pnl-table">
                   <thead className="bg-gray-50 border-b">
                     <tr>
+                      <th className="p-2.5 text-left font-medium text-gray-600 w-12">
+                        <div className="text-xs">S.NO</div>
+                      </th>
                       <th 
                         className="p-2.5 text-left font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
                         onClick={() => handleProductSort('product')}
@@ -4162,60 +4360,161 @@ export default function AdminDashboard() {
                   <tbody>
                     {sortedProductPnlData.length === 0 ? (
                       <tr>
-                        <td colSpan={productVertical === 'retail' ? 11 : 9} className="p-4 text-center text-gray-400">No products</td>
+                        <td colSpan={productVertical === 'retail' ? 12 : 10} className="p-4 text-center text-gray-400">No products</td>
                       </tr>
                     ) : (
-                      sortedProductPnlData.map((p, idx) => (
-                        <tr key={idx} className="border-b hover:bg-gray-50">
-                          <td className="p-2.5 font-medium">
-                            <button 
-                              onClick={() => loadProductDetail(p.product, productVertical)}
-                              className="text-left text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
-                              data-testid={`product-detail-btn-${idx}`}
+                      groupedProductPnl.map((group) => {
+                        const groupKey = group.category;
+                        const groupOpen = !!expandedProductGroups[groupKey];
+                        const a = group.aggregate;
+                        return (
+                          <React.Fragment key={`grp-${groupKey}`}>
+                            {/* Category header row (aggregated) */}
+                            <tr
+                              className="border-b bg-amber-50/80 hover:bg-amber-100 cursor-pointer font-semibold"
+                              onClick={() => toggleProductGroup(groupKey)}
+                              data-testid={`product-group-${groupKey.replace(/[^a-zA-Z0-9]/g, '-')}`}
                             >
-                              {p.product}
-                            </button>
-                          </td>
-                          <td className="p-2.5 text-right text-green-600">₹{p.sales_amount?.toLocaleString()}</td>
-                          <td className="p-2.5 text-right">{p.sales_qty?.toLocaleString()}</td>
-                          <td className="p-2.5 text-right text-orange-600">₹{p.purchase_amount?.toLocaleString()}</td>
-                          <td className="p-2.5 text-right">{p.purchase_qty?.toLocaleString()} Kg</td>
-                          <td className="p-2.5 text-right text-red-600">₹{p.wastage_amount?.toLocaleString()}</td>
-                          {productVertical === 'retail' && (
-                            <>
-                              <td className="p-2.5 text-right text-pink-600">
-                                <div>₹{(p.rejection_amount || 0).toLocaleString()}</div>
-                                <div className="text-xs text-pink-500">({(p.rejection_pct || 0).toFixed(1)}%)</div>
+                              <td className="p-2.5" colSpan={2}>
+                                <div className="flex items-center gap-1.5">
+                                  {groupOpen ? <ChevronDown size={14} className="text-amber-700" /> : <ChevronRight size={14} className="text-amber-700" />}
+                                  <span className="text-amber-900">{groupKey}</span>
+                                  <span className="text-[11px] font-normal text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">{a.count}</span>
+                                </div>
                               </td>
-                              <td className="p-2.5 text-right text-purple-600">
-                                <div>₹{(p.commission_amount || 0).toLocaleString()}</div>
-                                <div className="text-xs text-purple-500">({p.commission_pct || 20}%)</div>
+                              <td className="p-2.5 text-right text-green-700">₹{Math.round(a.sales_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right">{Math.round(a.sales_qty).toLocaleString()}</td>
+                              <td className="p-2.5 text-right text-orange-700">₹{Math.round(a.purchase_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right">{Math.round(a.purchase_qty).toLocaleString()} Kg</td>
+                              <td className="p-2.5 text-right text-red-700">₹{Math.round(a.wastage_amount).toLocaleString()}</td>
+                              {productVertical === 'retail' && (
+                                <>
+                                  <td className="p-2.5 text-right text-pink-700">₹{Math.round(a.rejection_amount).toLocaleString()}</td>
+                                  <td className="p-2.5 text-right text-purple-700">₹{Math.round(a.commission_amount).toLocaleString()}</td>
+                                </>
+                              )}
+                              <td className={`p-2.5 text-right ${a.profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
+                                {a.profit >= 0 ? '+' : ''}₹{Math.round(a.profit).toLocaleString()}
                               </td>
-                            </>
-                          )}
-                          <td className={`p-2.5 text-right font-semibold ${p.profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                            {p.profit >= 0 ? '+' : ''}₹{p.profit?.toLocaleString()}
-                          </td>
-                          <td className="p-2.5 text-right">
-                            <span className={`px-2 py-0.5 rounded text-xs font-medium ${
-                              p.margin >= 20 ? 'bg-green-100 text-green-700' : 
-                              p.margin >= 10 ? 'bg-yellow-100 text-yellow-700' : 
-                              p.margin >= 0 ? 'bg-orange-100 text-orange-700' :
-                              'bg-red-100 text-red-700'
-                            }`}>
-                              {p.margin?.toFixed(1)}%
-                            </span>
-                          </td>
-                          <td className={`p-2.5 text-right ${p.profit_per_unit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                            ₹{p.profit_per_unit?.toFixed(2) || '0.00'}
-                          </td>
-                        </tr>
-                      ))
+                              <td className="p-2.5 text-right">
+                                <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                  a.margin >= 20 ? 'bg-green-100 text-green-700' :
+                                  a.margin >= 10 ? 'bg-yellow-100 text-yellow-700' :
+                                  a.margin >= 0 ? 'bg-orange-100 text-orange-700' :
+                                  'bg-red-100 text-red-700'
+                                }`}>
+                                  {a.margin.toFixed(1)}%
+                                </span>
+                              </td>
+                              <td className={`p-2.5 text-right ${a.profit_per_unit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                ₹{a.profit_per_unit.toFixed(2)}
+                              </td>
+                            </tr>
+                            {groupOpen && group.subGroups.map((sg) => {
+                              const subKey = `${groupKey}||${sg.name}`;
+                              const subOpen = !!expandedProductSubGroups[subKey];
+                              const sa = sg.aggregate;
+                              return (
+                                <React.Fragment key={`sub-${subKey}`}>
+                                  <tr
+                                    className="border-b bg-slate-50 hover:bg-slate-100 cursor-pointer"
+                                    onClick={() => toggleProductSubGroup(subKey)}
+                                    data-testid={`product-subgroup-${subKey.replace(/[^a-zA-Z0-9]/g, '-')}`}
+                                  >
+                                    <td className="p-2 pl-4" colSpan={2}>
+                                      <div className="flex items-center gap-1.5 pl-3">
+                                        {subOpen ? <ChevronDown size={12} className="text-slate-600" /> : <ChevronRight size={12} className="text-slate-600" />}
+                                        <span className="text-slate-800 font-medium text-xs uppercase tracking-wide">{sg.name}</span>
+                                        <span className="text-[10px] font-normal text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded">{sa.count}</span>
+                                      </div>
+                                    </td>
+                                    <td className="p-2 text-right text-green-700 text-xs">₹{Math.round(sa.sales_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-xs">{Math.round(sa.sales_qty).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-orange-700 text-xs">₹{Math.round(sa.purchase_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-xs">{Math.round(sa.purchase_qty).toLocaleString()} Kg</td>
+                                    <td className="p-2 text-right text-red-700 text-xs">₹{Math.round(sa.wastage_amount).toLocaleString()}</td>
+                                    {productVertical === 'retail' && (
+                                      <>
+                                        <td className="p-2 text-right text-pink-700 text-xs">₹{Math.round(sa.rejection_amount).toLocaleString()}</td>
+                                        <td className="p-2 text-right text-purple-700 text-xs">₹{Math.round(sa.commission_amount).toLocaleString()}</td>
+                                      </>
+                                    )}
+                                    <td className={`p-2 text-right font-medium text-xs ${sa.profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
+                                      {sa.profit >= 0 ? '+' : ''}₹{Math.round(sa.profit).toLocaleString()}
+                                    </td>
+                                    <td className="p-2 text-right">
+                                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                        sa.margin >= 20 ? 'bg-green-100 text-green-700' :
+                                        sa.margin >= 10 ? 'bg-yellow-100 text-yellow-700' :
+                                        sa.margin >= 0 ? 'bg-orange-100 text-orange-700' :
+                                        'bg-red-100 text-red-700'
+                                      }`}>
+                                        {sa.margin.toFixed(1)}%
+                                      </span>
+                                    </td>
+                                    <td className={`p-2 text-right text-xs ${sa.profit_per_unit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                      ₹{sa.profit_per_unit.toFixed(2)}
+                                    </td>
+                                  </tr>
+                                  {subOpen && sg.products.map((p, pIdx) => (
+                                    <tr key={`${subKey}-${p.product}-${pIdx}`} className="border-b hover:bg-gray-50">
+                                      <td className="p-2.5 text-center text-gray-500 text-xs">{pIdx + 1}</td>
+                                      <td className="p-2.5 font-medium pl-8">
+                                        <button
+                                          onClick={() => loadProductDetail(p.product, productVertical)}
+                                          className="text-left text-blue-600 hover:text-blue-800 hover:underline cursor-pointer"
+                                          data-testid={`product-detail-btn-${groupKey}-${sg.name}-${pIdx}`.replace(/[^a-zA-Z0-9-]/g, '-')}
+                                        >
+                                          {p.product}
+                                        </button>
+                                      </td>
+                                      <td className="p-2.5 text-right text-green-600">₹{p.sales_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right">{p.sales_qty?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right text-orange-600">₹{p.purchase_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right">{p.purchase_qty?.toLocaleString()} Kg</td>
+                                      <td className="p-2.5 text-right text-red-600">₹{p.wastage_amount?.toLocaleString()}</td>
+                                      {productVertical === 'retail' && (
+                                        <>
+                                          <td className="p-2.5 text-right text-pink-600">
+                                            <div>₹{(p.rejection_amount || 0).toLocaleString()}</div>
+                                            <div className="text-xs text-pink-500">({(p.rejection_pct || 0).toFixed(1)}%)</div>
+                                          </td>
+                                          <td className="p-2.5 text-right text-purple-600">
+                                            <div>₹{(p.commission_amount || 0).toLocaleString()}</div>
+                                            <div className="text-xs text-purple-500">({p.commission_pct || 20}%)</div>
+                                          </td>
+                                        </>
+                                      )}
+                                      <td className={`p-2.5 text-right font-semibold ${p.profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                                        {p.profit >= 0 ? '+' : ''}₹{p.profit?.toLocaleString()}
+                                      </td>
+                                      <td className="p-2.5 text-right">
+                                        <span className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                          p.margin >= 20 ? 'bg-green-100 text-green-700' :
+                                          p.margin >= 10 ? 'bg-yellow-100 text-yellow-700' :
+                                          p.margin >= 0 ? 'bg-orange-100 text-orange-700' :
+                                          'bg-red-100 text-red-700'
+                                        }`}>
+                                          {p.margin?.toFixed(1)}%
+                                        </span>
+                                      </td>
+                                      <td className={`p-2.5 text-right ${p.profit_per_unit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                                        ₹{p.profit_per_unit?.toFixed(2) || '0.00'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </React.Fragment>
+                              );
+                            })}
+                          </React.Fragment>
+                        );
+                      })
                     )}
                   </tbody>
                   {productPnlData.length > 0 && (
                     <tfoot className="bg-gray-100 font-semibold border-t-2">
                       <tr>
+                        <td className="p-2.5 text-center text-gray-400">-</td>
                         <td className="p-2.5">TOTAL ({productPnlData.length} products)</td>
                         <td className="p-2.5 text-right text-green-700">
                           ₹{productPnlData.reduce((sum, p) => sum + (p.sales_amount || 0), 0).toLocaleString()}
@@ -5059,55 +5358,183 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {productDetailData.map((day, idx) => (
-                      <tr key={idx} className={`border-b hover:bg-gray-50 ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
-                        <td className="p-2 font-medium text-xs">
-                          {new Date(day.date).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })}
-                        </td>
-                        <td className="p-2 text-right text-green-600 text-xs">₹{day.sales_amount?.toLocaleString()}</td>
-                        <td className="p-2 text-right text-xs">{day.sales_qty?.toLocaleString()}</td>
-                        <td className="p-2 text-right text-green-700 text-xs font-medium">₹{day.avg_selling_price}</td>
-                        <td className="p-2 text-right text-orange-600 text-xs">₹{day.purchase_amount?.toLocaleString()}</td>
-                        <td className="p-2 text-right text-xs">{day.purchase_qty?.toLocaleString()} Kg</td>
-                        <td className="p-2 text-right text-orange-700 text-xs font-medium">₹{day.avg_purchase_price}</td>
-                        <td className="p-2 text-right text-red-600 text-xs">₹{day.wastage_amount?.toLocaleString()}</td>
-                        <td className="p-2 text-right text-xs">
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                            day.wastage_pct <= 5 ? 'bg-green-100 text-green-700' : 
-                            day.wastage_pct <= 15 ? 'bg-yellow-100 text-yellow-700' : 
-                            day.wastage_pct <= 25 ? 'bg-orange-100 text-orange-700' :
-                            'bg-red-100 text-red-700'
-                          }`}>
-                            {day.wastage_pct}%
-                          </span>
-                        </td>
-                        {productVertical === 'retail' && (
-                          <>
-                            <td className="p-2 text-right text-pink-600 text-xs">
-                              <div>₹{(day.rejection_amount || 0).toLocaleString()}</div>
-                              <div className="text-[10px] text-pink-500">({(day.rejection_pct || 0).toFixed(1)}%)</div>
+                    {productDetailData.map((day, idx) => {
+                      const dateKey = `pdate-${day.date}`;
+                      const dateOpen = !!expandedProductDates[dateKey];
+                      const detailColSpan = productVertical === 'retail' ? 13 : 11;
+                      // Build retailer-wise breakdown for the expanded sub-row
+                      const byCustomer = {};
+                      (day.line_items || []).forEach((it) => {
+                        const c = it.customer || 'Unknown';
+                        if (!byCustomer[c]) {
+                          byCustomer[c] = {
+                            customer: c,
+                            customer_type: it.customer_type || '',
+                            sales_amount: 0, sales_qty: 0, sales_kg: 0,
+                            purchase_amount: 0, wastage_amount: 0,
+                            rejection_cogs_sum: 0,
+                          };
+                        }
+                        byCustomer[c].sales_amount += it.revenue || 0;
+                        byCustomer[c].sales_qty += it.supplied_qty || 0;
+                        byCustomer[c].sales_kg += it.supplied_kg || 0;
+                        byCustomer[c].purchase_amount += it.cogs || 0;
+                        byCustomer[c].wastage_amount += it.wastage_value || 0;
+                        byCustomer[c].rejection_cogs_sum += it.rejection_cogs || 0;
+                      });
+                      const customerRows = Object.values(byCustomer).map((cr) => {
+                        const avgSP = cr.sales_kg > 0 ? (cr.sales_amount / cr.sales_kg) : 0;
+                        const avgPP = cr.sales_kg > 0 ? (cr.purchase_amount / cr.sales_kg) : 0;
+                        const rejection_amount = productVertical === 'retail' ? cr.rejection_cogs_sum : 0;
+                        const commission_amount = productVertical === 'retail' ? cr.sales_amount * 0.20 : 0;
+                        const gross_profit = productVertical === 'retail'
+                          ? cr.sales_amount - cr.purchase_amount - cr.wastage_amount - rejection_amount - commission_amount
+                          : cr.sales_amount - cr.purchase_amount - cr.wastage_amount;
+                        const margin = cr.sales_amount > 0 ? (gross_profit / cr.sales_amount) * 100 : 0;
+                        const wastagePct = (cr.wastage_amount + cr.purchase_amount) > 0
+                          ? (cr.wastage_amount / (cr.wastage_amount + cr.purchase_amount)) * 100
+                          : 0;
+                        const rejection_pct = cr.sales_amount > 0 ? (rejection_amount / cr.sales_amount) * 100 : 0;
+                        return { ...cr, avgSP, avgPP, rejection_amount, commission_amount, gross_profit, margin, wastagePct, rejection_pct };
+                      }).sort((a, b) => b.sales_amount - a.sales_amount);
+
+                      return (
+                        <React.Fragment key={idx}>
+                          <tr className={`border-b hover:bg-gray-50 ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
+                            <td className="p-2 font-medium text-xs">
+                              <button
+                                type="button"
+                                onClick={() => toggleProductDate(dateKey)}
+                                disabled={customerRows.length === 0}
+                                className={`flex items-center gap-1 ${customerRows.length === 0 ? 'opacity-50 cursor-default' : 'hover:text-blue-700'}`}
+                                data-testid={`product-date-toggle-${day.date}`}
+                              >
+                                {customerRows.length > 0 && (
+                                  dateOpen ? <ChevronDown size={12} className="text-blue-500" /> : <ChevronRight size={12} className="text-blue-500" />
+                                )}
+                                {new Date(day.date).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })}
+                              </button>
                             </td>
-                            <td className="p-2 text-right text-purple-600 text-xs">
-                              <div>₹{(day.commission_amount || 0).toLocaleString()}</div>
-                              <div className="text-[10px] text-purple-500">({day.commission_pct || 20}%)</div>
+                            <td className="p-2 text-right text-green-600 text-xs">₹{day.sales_amount?.toLocaleString()}</td>
+                            <td className="p-2 text-right text-xs">{day.sales_qty?.toLocaleString()}</td>
+                            <td className="p-2 text-right text-green-700 text-xs font-medium">₹{day.avg_selling_price}</td>
+                            <td className="p-2 text-right text-orange-600 text-xs">₹{day.purchase_amount?.toLocaleString()}</td>
+                            <td className="p-2 text-right text-xs">{day.purchase_qty?.toLocaleString()} Kg</td>
+                            <td className="p-2 text-right text-orange-700 text-xs font-medium">₹{day.avg_purchase_price}</td>
+                            <td className="p-2 text-right text-red-600 text-xs">₹{day.wastage_amount?.toLocaleString()}</td>
+                            <td className="p-2 text-right text-xs">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                day.wastage_pct <= 5 ? 'bg-green-100 text-green-700' :
+                                day.wastage_pct <= 15 ? 'bg-yellow-100 text-yellow-700' :
+                                day.wastage_pct <= 25 ? 'bg-orange-100 text-orange-700' :
+                                'bg-red-100 text-red-700'
+                              }`}>
+                                {day.wastage_pct}%
+                              </span>
                             </td>
-                          </>
-                        )}
-                        <td className={`p-2 text-right font-semibold text-xs ${day.gross_profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                          {day.gross_profit >= 0 ? '+' : ''}₹{day.gross_profit?.toLocaleString()}
-                        </td>
-                        <td className="p-2 text-right text-xs">
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                            day.margin >= 20 ? 'bg-green-100 text-green-700' : 
-                            day.margin >= 10 ? 'bg-yellow-100 text-yellow-700' : 
-                            day.margin >= 0 ? 'bg-orange-100 text-orange-700' :
-                            'bg-red-100 text-red-700'
-                          }`}>
-                            {day.margin}%
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                            {productVertical === 'retail' && (
+                              <>
+                                <td className="p-2 text-right text-pink-600 text-xs">
+                                  <div>₹{(day.rejection_amount || 0).toLocaleString()}</div>
+                                  <div className="text-[10px] text-pink-500">({(day.rejection_pct || 0).toFixed(1)}%)</div>
+                                </td>
+                                <td className="p-2 text-right text-purple-600 text-xs">
+                                  <div>₹{(day.commission_amount || 0).toLocaleString()}</div>
+                                  <div className="text-[10px] text-purple-500">({day.commission_pct || 20}%)</div>
+                                </td>
+                              </>
+                            )}
+                            <td className={`p-2 text-right font-semibold text-xs ${day.gross_profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+                              {day.gross_profit >= 0 ? '+' : ''}₹{day.gross_profit?.toLocaleString()}
+                            </td>
+                            <td className="p-2 text-right text-xs">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                day.margin >= 20 ? 'bg-green-100 text-green-700' :
+                                day.margin >= 10 ? 'bg-yellow-100 text-yellow-700' :
+                                day.margin >= 0 ? 'bg-orange-100 text-orange-700' :
+                                'bg-red-100 text-red-700'
+                              }`}>
+                                {day.margin}%
+                              </span>
+                            </td>
+                          </tr>
+                          {dateOpen && customerRows.length > 0 && (
+                            <tr className="bg-blue-50/40 border-b" data-testid={`product-date-retailers-${day.date}`}>
+                              <td colSpan={detailColSpan} className="p-0">
+                                <table className="w-full text-[11px]">
+                                  <thead>
+                                    <tr className="bg-blue-100/70 text-blue-900">
+                                      <th className="p-1.5 text-left pl-6">CUSTOMER</th>
+                                      <th className="p-1.5 text-right">SALES</th>
+                                      <th className="p-1.5 text-right">SALES QTY</th>
+                                      <th className="p-1.5 text-right">AVG SP</th>
+                                      <th className="p-1.5 text-right">COGS</th>
+                                      <th className="p-1.5 text-right">COGS QTY</th>
+                                      <th className="p-1.5 text-right">AVG PP</th>
+                                      <th className="p-1.5 text-right">WASTAGE</th>
+                                      <th className="p-1.5 text-right">WASTAGE %</th>
+                                      {productVertical === 'retail' && (
+                                        <>
+                                          <th className="p-1.5 text-right">REJECTION</th>
+                                          <th className="p-1.5 text-right">COMMISSION</th>
+                                        </>
+                                      )}
+                                      <th className="p-1.5 text-right">GROSS P/L</th>
+                                      <th className="p-1.5 text-right">MARGIN %</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {customerRows.map((cr, cIdx) => (
+                                      <tr key={cIdx} className="border-b border-blue-100 hover:bg-blue-100/40">
+                                        <td className="p-1.5 pl-6 font-medium text-blue-900">
+                                          {cr.customer}
+                                          {cr.customer_type && (
+                                            <span className="ml-1.5 text-[9px] bg-white/70 text-blue-700 px-1 rounded border border-blue-200">{cr.customer_type}</span>
+                                          )}
+                                        </td>
+                                        <td className="p-1.5 text-right text-green-700">₹{Math.round(cr.sales_amount).toLocaleString()}</td>
+                                        <td className="p-1.5 text-right">{cr.sales_qty.toLocaleString()}</td>
+                                        <td className="p-1.5 text-right text-green-700">₹{cr.avgSP.toFixed(2)}</td>
+                                        <td className="p-1.5 text-right text-orange-700">₹{Math.round(cr.purchase_amount).toLocaleString()}</td>
+                                        <td className="p-1.5 text-right">{cr.sales_kg.toFixed(2)} Kg</td>
+                                        <td className="p-1.5 text-right text-orange-700">₹{cr.avgPP.toFixed(2)}</td>
+                                        <td className="p-1.5 text-right text-red-700">₹{Math.round(cr.wastage_amount).toLocaleString()}</td>
+                                        <td className="p-1.5 text-right">{cr.wastagePct.toFixed(1)}%</td>
+                                        {productVertical === 'retail' && (
+                                          <>
+                                            <td className="p-1.5 text-right text-pink-700">
+                                              <div>₹{Math.round(cr.rejection_amount).toLocaleString()}</div>
+                                              <div className="text-[9px] text-pink-500">({cr.rejection_pct.toFixed(1)}%)</div>
+                                            </td>
+                                            <td className="p-1.5 text-right text-purple-700">
+                                              <div>₹{Math.round(cr.commission_amount).toLocaleString()}</div>
+                                              <div className="text-[9px] text-purple-500">(20%)</div>
+                                            </td>
+                                          </>
+                                        )}
+                                        <td className={`p-1.5 text-right font-semibold ${cr.gross_profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
+                                          {cr.gross_profit >= 0 ? '+' : ''}₹{Math.round(cr.gross_profit).toLocaleString()}
+                                        </td>
+                                        <td className="p-1.5 text-right">
+                                          <span className={`px-1 py-0.5 rounded text-[9px] font-medium ${
+                                            cr.margin >= 20 ? 'bg-green-100 text-green-700' :
+                                            cr.margin >= 10 ? 'bg-yellow-100 text-yellow-700' :
+                                            cr.margin >= 0 ? 'bg-orange-100 text-orange-700' :
+                                            'bg-red-100 text-red-700'
+                                          }`}>
+                                            {cr.margin.toFixed(1)}%
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                   <tfoot className="bg-gray-100 font-semibold border-t-2 text-xs">
                     {(() => {

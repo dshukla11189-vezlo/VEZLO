@@ -102,6 +102,9 @@ export default function VariableExpenses() {
   // Bulk settlement
   const [selectedExpenses, setSelectedExpenses] = useState([]);
   const [settlementRemarks, setSettlementRemarks] = useState('');
+
+  // Search box inside the Add/Edit expense retailer picker ('selected' split type)
+  const [retailerPickerSearch, setRetailerPickerSearch] = useState('');
   
   // View Payment Modal state
   const [showViewPaymentModal, setShowViewPaymentModal] = useState(false);
@@ -245,6 +248,7 @@ export default function VariableExpenses() {
       retailer_ids: []
     });
     setEditingExpense(null);
+    setRetailerPickerSearch('');
   };
 
   const handleSubmit = async () => {
@@ -1745,26 +1749,60 @@ export default function VariableExpenses() {
                           })}
                         </div>
                       )}
-                      
+
+                      {/* Search box */}
+                      <div className="relative mb-2">
+                        <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={retailerPickerSearch}
+                          onChange={(e) => setRetailerPickerSearch(e.target.value)}
+                          placeholder="Search retailers..."
+                          className="w-full pl-7 pr-7 py-1.5 text-sm border rounded bg-white focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          data-testid="expense-retailer-picker-search"
+                        />
+                        {retailerPickerSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setRetailerPickerSearch('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                            data-testid="expense-retailer-picker-clear"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+
                       {/* Retailer Checkbox List */}
-                      <div className="max-h-40 overflow-y-auto space-y-1 border rounded bg-white p-2">
-                        {retailers.filter(r => (r.status || 'active') !== 'churned').map(retailer => (
-                          <label key={retailer.id} className="flex items-center gap-2 cursor-pointer text-sm hover:bg-gray-50 p-1 rounded">
-                            <input 
-                              type="checkbox"
-                              checked={(formData.retailer_ids || []).includes(retailer.id)}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setFormData(prev => ({ ...prev, retailer_ids: [...(prev.retailer_ids || []), retailer.id] }));
-                                } else {
-                                  setFormData(prev => ({ ...prev, retailer_ids: (prev.retailer_ids || []).filter(id => id !== retailer.id) }));
-                                }
-                              }}
-                              className="w-4 h-4 text-blue-600 rounded"
-                            />
-                            {retailer.company_name || retailer.name || retailer.email}
-                          </label>
-                        ))}
+                      <div className="max-h-40 overflow-y-auto space-y-1 border rounded bg-white p-2" data-testid="expense-retailer-picker-list">
+                        {(() => {
+                          const nameOf = (r) => (r.company_name || r.name || r.email || '');
+                          const q = retailerPickerSearch.trim().toLowerCase();
+                          const list = retailers
+                            .filter(r => (r.status || 'active') !== 'churned')
+                            .filter(r => !q || nameOf(r).toLowerCase().includes(q))
+                            .sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' }));
+                          if (list.length === 0) {
+                            return <p className="text-xs text-gray-500 italic p-1">No retailers match "{retailerPickerSearch}"</p>;
+                          }
+                          return list.map(retailer => (
+                            <label key={retailer.id} className="flex items-center gap-2 cursor-pointer text-sm hover:bg-gray-50 p-1 rounded">
+                              <input
+                                type="checkbox"
+                                checked={(formData.retailer_ids || []).includes(retailer.id)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setFormData(prev => ({ ...prev, retailer_ids: [...(prev.retailer_ids || []), retailer.id] }));
+                                  } else {
+                                    setFormData(prev => ({ ...prev, retailer_ids: (prev.retailer_ids || []).filter(id => id !== retailer.id) }));
+                                  }
+                                }}
+                                className="w-4 h-4 text-blue-600 rounded"
+                              />
+                              {nameOf(retailer)}
+                            </label>
+                          ));
+                        })()}
                       </div>
                       {(formData.retailer_ids || []).length === 0 && (
                         <p className="text-xs text-red-500 mt-2">Please select at least one retailer</p>

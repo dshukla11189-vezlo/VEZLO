@@ -4877,14 +4877,23 @@ export default function RetailerDashboard({
                     variant="outline"
                     size="sm"
                     onClick={() => {
+                      // Separate 'Discard Changes' control (replaces the
+                      // old non-confirming 'Cancel Edit'). Only this button
+                      // is allowed to wipe the autosaved draft + edit
+                      // state, and only after an explicit confirmation.
+                      // eslint-disable-next-line no-restricted-globals
+                      if (!window.confirm('Discard all unsaved changes to this order?')) {
+                        return;
+                      }
                       setEditingIndentId(null);
                       setCart({});
                       setActiveTab('orders');
                     }}
                     className="text-gray-600"
+                    data-testid="discard-changes-btn"
                   >
                     <X size={16} className="mr-1" />
-                    Cancel Edit
+                    Discard Changes
                   </Button>
                 )}
               </div>
@@ -5301,7 +5310,13 @@ export default function RetailerDashboard({
                   <h3 className="font-semibold">{editingIndentId ? 'Edit Order' : 'Your Cart'}</h3>
                   <span className="text-sm opacity-80">({cartItemCount} items)</span>
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => { setShowCart(false); if (editingIndentId) { setEditingIndentId(null); setCart({}); } }} className="text-white hover:bg-white/20">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowCart(false)}
+                  className="text-white hover:bg-white/20"
+                  data-testid="review-popup-close-btn"
+                >
                   <X size={20} />
                 </Button>
               </div>

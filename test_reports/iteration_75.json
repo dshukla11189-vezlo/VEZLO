@@ -1,0 +1,30 @@
+{
+  "summary": "Frontend-only test of retailer Dashboard.js edit-mode fix: Review popup X now only closes the popup, the new 'Discard Changes' button asks for window.confirm before clearing, and Create Order still reloads the existing pending order. All 5 requested checks passed (100%). Seeded a TEST pending indent (3 visible items) for Tamanna Mart for tomorrow (2026-10-20 on the preview clock) and deleted it after testing.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "verified": [
+    "Create Order (home-create-order-btn) with a pending indent -> edit mode ('Edit Order' header, discard-changes-btn visible), cart rows = 3 = saved indent item count, badge 'Review Changes (6)'",
+    "Create Order from the Orders tab (create-order-btn) after Discard -> edit mode again with the indent reloaded",
+    "Edit mode: +1 qty in popup -> X (review-popup-close-btn) -> popup closed, badge 6->7, still in edit mode, localStorage orderDraft:<retailer_id> holds the modified qty (Bitter gourd:3), and the draft survives a page reload",
+    "Discard Changes -> confirm dialog shown ('Discard all unsaved changes to this order?'). Dismiss: nothing changed (badge, edit header, draft intact). Accept: edit mode exits, cart cleared, draft key removed, lands on Orders tab",
+    "Create-new mode (jameel, no pending indent): AI-prefilled cart of 39 items; X keeps the cart (badge unchanged) and the draft persists in localStorage across a reload",
+    "Build: 'webpack compiled with 1 warning' (only the old react-hooks/exhaustive-deps warnings), no compile errors"
+  ],
+  "test_report_links": ["/app/tests/check_indents.py", "/app/tests/seed_pending_indent.py"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Old issue, not caused by this fix: editingIndentId is not saved anywhere. After a reload the draft is put back into the cart, but in create mode. Clicking Create Order then runs handleCreateOrderClick -> setCart({}), and the server indent replaces the restored draft, so unsaved edits are lost after a reload even though the draft was kept. Consider saving editingIndentId with the draft, or merging the draft into the auto-load path.",
+    "Old issue, not caused by this fix: the auto-load path (around line 1911) quietly skips indent items whose product is missing from the retailer catalogue (e.g. show_on_portal=false). Seen during seeding: an indent with 2 hidden Amaranthus items loaded only 1 of 3 rows, and pressing 'Update Order' would then remove the hidden items from the indent without warning.",
+    "Minor: the qty +/-/trash buttons inside the Review popup have no data-testid."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "seed_data_creation": "Created a TEST_edit_mode pending indent for Tamanna Mart (2026-10-20) and deleted it after testing. The localStorage drafts in the test browser were cleared.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Retailer logins: tamannamart08@gmail.com / jameel@gmail.com, password retailer123. Draft key is orderDraft:<retailer.id> (not 'self') for retailer logins. Use /app/tests/seed_pending_indent.py to create a pending indent for tomorrow (it picks show_on_portal items). The Review popup's qty buttons have no testid: use the modal (ancestor of review-popup-close-btn) and 'button.bg-green-600'."
+}

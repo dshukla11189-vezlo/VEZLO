@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
@@ -39,6 +39,12 @@ export default function WastageDashboard() {
   const [dashboardData, setDashboardData] = useState(null);
   const [yesterdayWastage, setYesterdayWastage] = useState(null);
   const [loading, setLoading] = useState(true);
+  // Persistent error banner so a failed refresh does not blank out the
+  // page. Null when the last fetch succeeded.
+  const [loadError, setLoadError] = useState(null);
+  // Monotonic request-id so an older in-flight response does not clobber
+  // the latest range's data when the user changes the range mid-fetch.
+  const latestLoadReqIdRef = useRef(0);
   const [selectedPeriod, setSelectedPeriod] = useState(() => {
     const saved = localStorage.getItem('wastage_selectedPeriod');
     return saved ? parseInt(saved) : 7;
@@ -104,28 +110,49 @@ export default function WastageDashboard() {
     return item.product_name || item.name || '';
   }, [productMap, i18n.language]);
   
-  // Date range filter - persist in localStorage
+  // Date range filter - persist in localStorage.
+  // Guard: only persist a value when it's a plausible YYYY-MM-DD with
+  // year >= 2000 and parseable (user requirement 5).
+  const _isPlausibleDateString = (s) => {
+    if (!s || typeof s !== 'string') return false;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const [y] = s.split('-');
+    if (parseInt(y, 10) < 2000) return false;
+    const t = Date.parse(s);
+    return !Number.isNaN(t);
+  };
+  // Both-dates valid AND dateFrom <= dateTo — the fetch-only-when-valid gate.
+  const _isValidRange = (from, to) => {
+    if (!_isPlausibleDateString(from) || !_isPlausibleDateString(to)) return false;
+    return from <= to;  // ISO date strings are lexicographically comparable
+  };
   const [dateFrom, setDateFrom] = useState(() => {
     const saved = localStorage.getItem('wastage_dateFrom');
-    if (saved) return saved;
+    if (saved && _isPlausibleDateString(saved)) return saved;
     const d = new Date();
     d.setDate(d.getDate() - 30); // Default to 30 days instead of 7
     return d.toISOString().split('T')[0];
   });
   const [dateTo, setDateTo] = useState(() => {
     const saved = localStorage.getItem('wastage_dateTo');
-    if (saved) return saved;
+    if (saved && _isPlausibleDateString(saved)) return saved;
     return new Date().toISOString().split('T')[0];
   });
-  
-  // Persist date filters
+
+  // Persist date filters ONLY when the single value is plausible AND the
+  // pair forms a valid range. Previously, every keystroke / invalid state
+  // was persisted (e.g. year 0023), poisoning the next page load.
   useEffect(() => {
-    localStorage.setItem('wastage_dateFrom', dateFrom);
-  }, [dateFrom]);
-  
+    if (_isPlausibleDateString(dateFrom) && _isValidRange(dateFrom, dateTo)) {
+      localStorage.setItem('wastage_dateFrom', dateFrom);
+    }
+  }, [dateFrom, dateTo]);
+
   useEffect(() => {
-    localStorage.setItem('wastage_dateTo', dateTo);
-  }, [dateTo]);
+    if (_isPlausibleDateString(dateTo) && _isValidRange(dateFrom, dateTo)) {
+      localStorage.setItem('wastage_dateTo', dateTo);
+    }
+  }, [dateFrom, dateTo]);
   
   // Selected date for detailed wastage view - persist in localStorage
   const [selectedWastageDate, setSelectedWastageDate] = useState(() => {
@@ -348,19 +375,42 @@ export default function WastageDashboard() {
   };
 
   const loadDashboardData = useCallback(async () => {
+    // Fetch-gate: only when both dates are valid AND from <= to AND year
+    // >= 2000. Prevents noisy fetches while the user is still typing in
+    // the date inputs (user requirement 2).
+    if (!_isValidRange(dateFrom, dateTo)) {
+      return;
+    }
+    // Race-safe: tag each fetch with a monotonically increasing id. On
+    // return, we only commit the response if it is the LATEST fetch -
+    // otherwise an older, slower response could overwrite the data for
+    // the current range (user requirement 3).
+    const requestId = ++latestLoadReqIdRef.current;
     setLoading(true);
     try {
       const [wastageRes, productsRes] = await Promise.all([
         api.get(`/api/stock-status/wastage-dashboard?from_date=${dateFrom}&to_date=${dateTo}`),
         api.get('/api/products?include_images=false')
       ]);
+      if (requestId !== latestLoadReqIdRef.current) {
+        // Out-of-date response - discard silently.
+        return;
+      }
       setDashboardData(wastageRes.data);
       setProducts(productsRes.data);
+      setLoadError(null);  // success — clear any stale banner
     } catch (error) {
       console.error('Load wastage dashboard error:', error);
-      toast.error('Failed to load wastage data');
+      if (requestId !== latestLoadReqIdRef.current) return;
+      // Keep the previously-loaded dashboardData so the page is not
+      // emptied on a slow / failing refresh. Surface the problem via a
+      // persistent error banner above the content (user requirement 4).
+      setLoadError(error?.response?.data?.detail || error?.message || 'Failed to load wastage data');
+      toast.error('Failed to refresh wastage data; showing previous values');
     } finally {
-      setLoading(false);
+      if (requestId === latestLoadReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [dateFrom, dateTo]);
 
@@ -692,12 +742,40 @@ export default function WastageDashboard() {
   return (
     <Layout>
       <div data-testid="wastage-dashboard-page">
-        {loading ? (
-          <div className="flex items-center justify-center h-64">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#14532D]"></div>
-          </div>
-        ) : (
-          <>
+        {/* Keep the page + date inputs mounted at all times. The small
+            inline spinner on the Period bar (data-testid='wastage-inline-loading')
+            is the only loading affordance; the full-page spinner that used
+            to replace the whole dashboard has been removed so the user can
+            keep adjusting the range while a fetch is in flight. */}
+        <>
+          {loadError && (
+            <div
+              className="mb-4 p-3 rounded border border-red-300 bg-red-50 text-sm text-red-800 flex items-center justify-between"
+              data-testid="wastage-load-error-banner"
+            >
+              <div>
+                <strong>Could not refresh wastage data:</strong> {loadError}
+                {dashboardData && ' Showing previously loaded values.'}
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => { setLoadError(null); loadDashboardData(); }}
+                className="ml-3"
+                data-testid="wastage-retry-btn"
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+          {!dashboardData && !loadError && loading && (
+            <div
+              className="mb-4 p-3 rounded border border-gray-200 bg-gray-50 text-sm text-gray-600"
+              data-testid="wastage-initial-loading"
+            >
+              Loading wastage data…
+            </div>
+          )}
             {/* Header */}
             <div className="flex flex-col gap-4 mb-6">
               <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -1445,7 +1523,6 @@ export default function WastageDashboard() {
         </Card>
       )}
           </>
-        )}
       </div>
     </Layout>
   );

@@ -13778,7 +13778,7 @@ export default function RetailerOrders() {
                   {/* Recently Deleted — admin + staff only. Lists the last 3
                       indents soft-deleted today/yesterday (IST). Each row
                       has a Restore button. */}
-                  {['admin','staff'].includes(user?.role) && (
+                  {['admin','staff'].includes(getCurrentUserRole()) && (
                     <Button
                       size="sm"
                       variant="outline"

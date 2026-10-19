@@ -1,0 +1,39 @@
+{
+  "summary": "Tested indent soft-delete, Recently Deleted and Restore, backend and frontend. Backend: 12 of 12 pytest checks pass. They cover the soft-delete response flag and snapshot fields, the deleted-recent list (max 3, newest first), staff allowed, 403 for retailer and field_team on list and restore, 404 on restore of an unknown id, restore that flags the ghost variant, the 409 duplicate guard keeping the snapshot, other collections left untouched by delete, and retailer-side deletes also being soft. Frontend: the Retailer Orders page (/admin/retailer-orders) CRASHED for every admin and staff user with 'ReferenceError: user is not defined' because the new button checked `user?.role` and there is no `user` variable in that component. I fixed it with a one-line change to `getCurrentUserRole()`. After the fix: the button shows between Print and Auto Indent with the amber outline. The modal lists rows with retailer, indent date, item count, deleted time and who deleted it. Restore removes the row and shows a success toast that includes the unresolved-variant count. A 409 shows the server message as an error toast and the row stays. The empty state and the close button work.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/retailer-indents/deleted-recent", "issue": "deleted_at is stored as a BSON datetime and Motor reads it back without a timezone, so the API returns '2026-10-19T01:05:47.632000' with no 'Z' or offset. The frontend's `new Date(ind.deleted_at)` reads that as browser local time, so for a user in India the 'Deleted ...' time shows 5h30m earlier than the real time. It looked right in testing only because the test browser was in UTC. Fix: return deleted_at as an ISO string with the offset, e.g. `.replace(tzinfo=timezone.utc).isoformat()` per item, or append 'Z' on the frontend."},
+      {"endpoint": "DELETE /api/retailer-indents/{id}", "issue": "deleted_by.name always falls back to the email because current_user is the JWT payload, which has no 'name'. The modal shows 'by admin@freshflow.com' instead of the user's name. Fix: look up db.users for the name."},
+      {"endpoint": "POST /api/retailer-indents/{id}/restore", "issue": "Lines with variant_id='' are flagged unresolved_variant=true. Create allows those lines and gives them variant_name 'Kg' by default, so that is a false positive. Consider treating empty variant_id with variant_name 'Kg' as resolved, or skipping it."},
+      {"endpoint": "POST /api/retailer-indents/{id}/restore", "issue": "insert_one into retailer_indents and delete_one from deleted_indents are not atomic, and the duplicate check and insert can race. Low risk."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "RetailerOrders Indents toolbar", "issue": "FIXED BY TESTING AGENT: the whole page crashed (white error overlay) because `['admin','staff'].includes(user?.role)` referenced an undefined `user`. Changed to `getCurrentUserRole()`.", "selector": "[data-testid='recently-deleted-indents-btn']", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Recently Deleted modal", "issues": ["The deleted time can be off by 5h30m in IST browsers (see backend minor issue).", "The modal does not list which items were unresolved after a restore, only a count in the toast."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_indent_soft_delete_restore.py", "/app/backend/tests/seed_recently_deleted_ui.py", "/app/test_reports/pytest/pytest_iteration_76.xml"],
+  "action_items": [
+    "Review the testing agent's fix in RetailerOrders.js (button visibility now uses getCurrentUserRole()). Self-test the page before shipping changes like this.",
+    "Serialize deleted_at with a timezone (UTC 'Z' or +05:30) so the modal shows the correct IST time.",
+    "Store or look up the real user name for deleted_by.name.",
+    "Optionally stop flagging empty-variant 'Kg' lines as unresolved on restore."
+  ],
+  "critical_code_review_comments": [
+    "RetailerOrders.js is over 23,000 lines, far above the size guideline.",
+    "Restore re-inserts the old status as-is. That is fine because dispatched indents cannot be deleted, but worth knowing."
+  ],
+  "updated_files": ["/app/frontend/src/pages/admin/RetailerOrders.js", "/app/backend/tests/test_indent_soft_delete_restore.py", "/app/backend/tests/seed_recently_deleted_ui.py"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "100% after the crash fix (0% before)"},
+  "test_credentials": "admin@freshflow.com/admin123; staff vanitachopade99@gmail.com/staff123 works; retailer and field-team logins from /app/memory/test_credentials.md work",
+  "seed_data_creation": "All test indents use remarks='TEST_SOFTDEL_RESTORE' with dates in 2031 or 2032. They were cleaned up from retailer_indents and deleted_indents (deleted_indents count is 0).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest on /app/backend/tests/test_indent_soft_delete_restore.py. For UI, run `python /app/backend/tests/seed_recently_deleted_ui.py seed`: it creates one deleted indent that will hit the 409 duplicate guard and one restorable indent with a ghost line. Run it again with `cleanup` afterwards. The test browser runs in UTC, so emulate Asia/Kolkata to check the time display."
+}

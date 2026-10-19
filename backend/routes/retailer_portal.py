@@ -832,10 +832,18 @@ async def delete_retailer_indent(indent_id: str, current_user: dict = Depends(ge
     # in indent listings, exports and operational joins.
     snapshot = {k: v for k, v in existing.items() if k != "_id"}
     snapshot["deleted_at"] = datetime.now(timezone.utc)
+    # Look up the deleting user's name from `users` so the Recently Deleted
+    # panel shows a human-readable name instead of the login email. Falls
+    # back to the JWT's name/email if the lookup fails.
+    deleter_name = current_user.get("name") or current_user.get("email")
+    if user_id:
+        _u = await db.users.find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
+        if _u:
+            deleter_name = _u.get("name") or _u.get("email") or deleter_name
     snapshot["deleted_by"] = {
         "user_id": user_id,
         "role": role,
-        "name": current_user.get("name") or current_user.get("email"),
+        "name": deleter_name,
     }
     # Upsert on id so re-deleting a restored indent overwrites the old
     # snapshot cleanly (no duplicates in deleted_indents).
@@ -868,6 +876,17 @@ async def get_recently_deleted_retailer_indents(current_user: dict = Depends(get
         {"_id": 0},
     ).sort("deleted_at", -1).limit(3)
     items = await cursor.to_list(3)
+    # Motor returns BSON datetimes as tz-naive Python datetimes even though
+    # they are UTC on the wire. Attach tz=UTC so the ISO string carries a
+    # 'Z' / '+00:00' - without it, the browser interprets the naive string
+    # as local time and the Recently Deleted panel shows the wrong IST
+    # time for users not already in UTC.
+    for it in items:
+        da = it.get("deleted_at")
+        if isinstance(da, datetime):
+            if da.tzinfo is None:
+                da = da.replace(tzinfo=timezone.utc)
+            it["deleted_at"] = da.isoformat()
     return {"items": items}
 
 
@@ -940,13 +959,22 @@ async def restore_deleted_retailer_indent(indent_id: str, current_user: dict = D
     for item in deleted.get("items") or []:
         it = {**item}
         pid = it.get("product_id")
-        vid = it.get("variant_id")
+        vid = it.get("variant_id") or ""
+        vname = (it.get("variant_name") or "").strip()
         cat = catalogue_by_pid.get(pid) or {}
         cat_variants = set(cat.get("variants") or [])
+        # Lines created without an explicit pack size default to variant
+        # name 'Kg' and an empty variant_id - the retailer order flow
+        # accepts them. Treat those as resolved so the restore flag does
+        # not fire a false positive.
+        is_default_kg_line = (not vid) and vname.lower() == "kg"
         is_resolved = bool(
-            vid and (
-                vid in SYNTHETIC
-                or (vid in live_pkg_ids and (not cat_variants or vid in cat_variants))
+            is_default_kg_line
+            or (
+                vid and (
+                    vid in SYNTHETIC
+                    or (vid in live_pkg_ids and (not cat_variants or vid in cat_variants))
+                )
             )
         )
         it["unresolved_variant"] = not is_resolved

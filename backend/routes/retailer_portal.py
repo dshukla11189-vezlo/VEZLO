@@ -823,9 +823,158 @@ async def delete_retailer_indent(indent_id: str, current_user: dict = Depends(ge
     dispatches = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(100)
     if len(dispatches) > 0:
         raise HTTPException(status_code=400, detail="Cannot delete indent with existing dispatches. Delete dispatches first.")
-    
+
+    # Soft-delete: snapshot the full doc into `deleted_indents` so an admin
+    # or staff user can recover it from the 'Recently deleted' panel. The
+    # id is preserved; `deleted_at` is stored as an aware UTC datetime so
+    # the restore list query can scope to today/yesterday IST. The source
+    # row is then removed from `retailer_indents` so it stops showing up
+    # in indent listings, exports and operational joins.
+    snapshot = {k: v for k, v in existing.items() if k != "_id"}
+    snapshot["deleted_at"] = datetime.now(timezone.utc)
+    snapshot["deleted_by"] = {
+        "user_id": user_id,
+        "role": role,
+        "name": current_user.get("name") or current_user.get("email"),
+    }
+    # Upsert on id so re-deleting a restored indent overwrites the old
+    # snapshot cleanly (no duplicates in deleted_indents).
+    await db.deleted_indents.replace_one({"id": indent_id}, snapshot, upsert=True)
     await db.retailer_indents.delete_one({"id": indent_id})
-    return {"message": "Indent deleted successfully"}
+    return {"message": "Indent deleted successfully", "soft_deleted": True}
+
+
+@router.get("/retailer-indents/deleted-recent")
+async def get_recently_deleted_retailer_indents(current_user: dict = Depends(get_current_user)):
+    """
+    Return the last 3 deleted indents from today or yesterday (IST), by
+    `deleted_at` descending. Used by the admin/staff 'Recently deleted'
+    panel on the indent page.
+
+    Scope: admin and staff only. Field-team / retailer users cannot see
+    other retailers' deleted indents.
+    """
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Only admin or staff can view recently deleted indents")
+
+    # Window = yesterday 00:00 IST → now, converted to UTC for Mongo.
+    IST = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(IST)
+    start_ist = (now_ist - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    start_utc = start_ist.astimezone(timezone.utc)
+
+    cursor = db.deleted_indents.find(
+        {"deleted_at": {"$gte": start_utc}},
+        {"_id": 0},
+    ).sort("deleted_at", -1).limit(3)
+    items = await cursor.to_list(3)
+    return {"items": items}
+
+
+@router.post("/retailer-indents/{indent_id}/restore")
+async def restore_deleted_retailer_indent(indent_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    Put a previously soft-deleted indent back into `retailer_indents`.
+
+    Guard rails:
+      * admin + staff only.
+      * If an indent already exists in `retailer_indents` for the same
+        retailer_id + indent_date, the restore is blocked with a 409 so
+        we never create a duplicate operational row.
+      * Each line's variant_id is re-checked against the current
+        catalogue (`retailer_catalogue.variants` / `qc_packaging`); lines
+        whose variant no longer resolves are flagged on the restored
+        indent (`items[].unresolved_variant = true`) and the response
+        lists them so the operator can clean up.
+    """
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Only admin or staff can restore deleted indents")
+
+    deleted = await db.deleted_indents.find_one({"id": indent_id}, {"_id": 0})
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Deleted indent not found")
+
+    retailer_id = deleted.get("retailer_id")
+    indent_date = deleted.get("indent_date")
+
+    # Duplicate guard — never shadow an existing row for the same
+    # retailer + date.
+    if retailer_id and indent_date:
+        clash = await db.retailer_indents.find_one(
+            {"retailer_id": retailer_id, "indent_date": indent_date},
+            {"_id": 0, "id": 1, "indent_date": 1, "status": 1},
+        )
+        if clash:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": (
+                        f"An indent already exists for this retailer on "
+                        f"{indent_date} (status: {clash.get('status')}). "
+                        "Restore blocked to prevent a duplicate."
+                    ),
+                    "existing_indent_id": clash.get("id"),
+                    "retailer_id": retailer_id,
+                    "indent_date": indent_date,
+                },
+            )
+
+    # Re-check every item's variant against the current catalogue so
+    # ghost pack sizes become visible instead of silently rolling into
+    # DPR as 'Unknown Variant'.
+    live_pkg_ids = {
+        p["id"]
+        for p in await db.qc_packaging.find({}, {"_id": 0, "id": 1}).to_list(5000)
+        if p.get("id")
+    }
+    catalogue_by_pid = {
+        c["product_id"]: c
+        for c in await db.retailer_catalogue.find(
+            {}, {"_id": 0, "product_id": 1, "variants": 1},
+        ).to_list(5000) if c.get("product_id")
+    }
+    SYNTHETIC = {"unit_piece", "unit_packet"}
+
+    unresolved_items = []
+    new_items = []
+    for item in deleted.get("items") or []:
+        it = {**item}
+        pid = it.get("product_id")
+        vid = it.get("variant_id")
+        cat = catalogue_by_pid.get(pid) or {}
+        cat_variants = set(cat.get("variants") or [])
+        is_resolved = bool(
+            vid and (
+                vid in SYNTHETIC
+                or (vid in live_pkg_ids and (not cat_variants or vid in cat_variants))
+            )
+        )
+        it["unresolved_variant"] = not is_resolved
+        if not is_resolved:
+            unresolved_items.append({
+                "product_id": pid,
+                "product_name": it.get("product_name"),
+                "variant_id": vid,
+                "variant_name": it.get("variant_name"),
+                "quantity": it.get("quantity"),
+            })
+        new_items.append(it)
+
+    # Build the row we re-insert — strip the deleted-metadata; preserve
+    # everything else (status, timestamps, mrp, etc).
+    restored = {k: v for k, v in deleted.items() if k not in ("deleted_at", "deleted_by")}
+    restored["items"] = new_items
+    restored["restored_at"] = datetime.now(timezone.utc).isoformat()
+    restored["restored_by"] = current_user.get("user_id")
+
+    await db.retailer_indents.insert_one(restored)
+    await db.deleted_indents.delete_one({"id": indent_id})
+
+    return {
+        "message": "Indent restored",
+        "indent_id": indent_id,
+        "unresolved_items": unresolved_items,
+    }
 
 @router.get("/retailer-indents/previous/{retailer_id}")
 async def get_previous_retailer_indent(retailer_id: str, current_user: dict = Depends(get_current_user)):

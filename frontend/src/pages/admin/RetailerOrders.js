@@ -799,6 +799,12 @@ export default function RetailerOrders() {
   // Auto Indent Creation state
   const [showAutoIndentModal, setShowAutoIndentModal] = useState(false);
   const [autoIndentDate, setAutoIndentDate] = useState(getISTDateWithOffset(1)); // Tomorrow in IST
+
+  // Recently Deleted Indents panel (admin + staff)
+  const [showRecentlyDeleted, setShowRecentlyDeleted] = useState(false);
+  const [recentlyDeletedIndents, setRecentlyDeletedIndents] = useState([]);
+  const [recentlyDeletedLoading, setRecentlyDeletedLoading] = useState(false);
+  const [restoringIndentId, setRestoringIndentId] = useState(null);
   const [autoIndentRetailerId, setAutoIndentRetailerId] = useState('');
   // Multi-select: selected retailer IDs and search query
   const [autoIndentSelectedIds, setAutoIndentSelectedIds] = useState([]);
@@ -1103,6 +1109,56 @@ export default function RetailerOrders() {
       console.error('Failed to load indents:', error);
     }
   }, [selectedRetailer, indentRetailerFilter, indentDateFrom, indentDateTo]);
+
+  // Admin + staff: open the Recently Deleted panel and fetch the last 3
+  // soft-deleted indents from today / yesterday (IST, by deleted_at desc).
+  const openRecentlyDeletedIndents = useCallback(async () => {
+    setShowRecentlyDeleted(true);
+    setRecentlyDeletedLoading(true);
+    try {
+      const res = await api.get('/api/retailer-indents/deleted-recent');
+      setRecentlyDeletedIndents(res.data?.items || []);
+    } catch (err) {
+      console.error('Failed to load recently deleted indents:', err);
+      toast.error(err?.response?.data?.detail || 'Failed to load recently deleted indents');
+      setRecentlyDeletedIndents([]);
+    } finally {
+      setRecentlyDeletedLoading(false);
+    }
+  }, []);
+
+  // Restore a soft-deleted indent. The backend blocks the restore with a
+  // 409 if an indent already exists for the same retailer + date; we show
+  // the server message in a toast instead of creating a duplicate. On
+  // success, flag any items whose variant no longer resolves against the
+  // current catalogue (surfaced via toast + the Recently Deleted row).
+  const restoreDeletedIndent = useCallback(async (indent) => {
+    if (!indent?.id) return;
+    setRestoringIndentId(indent.id);
+    try {
+      const res = await api.post(`/api/retailer-indents/${indent.id}/restore`);
+      const unresolved = res.data?.unresolved_items || [];
+      if (unresolved.length > 0) {
+        toast.success(
+          `Indent restored. ${unresolved.length} item(s) have an unresolved variant and need review.`,
+          { duration: 6000 }
+        );
+      } else {
+        toast.success('Indent restored successfully');
+      }
+      // Drop it from the panel list and refresh the main indents table.
+      setRecentlyDeletedIndents((prev) => prev.filter((i) => i.id !== indent.id));
+      loadIndents();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      const message = typeof detail === 'string'
+        ? detail
+        : (detail?.message || 'Failed to restore indent');
+      toast.error(message, { duration: 6000 });
+    } finally {
+      setRestoringIndentId(null);
+    }
+  }, [loadIndents]);
 
   const loadDispatches = useCallback(async () => {
     try {
@@ -13719,6 +13775,21 @@ export default function RetailerOrders() {
                   <Button size="sm" variant="outline" onClick={printIndents} title="Print" className="flex-shrink-0">
                     <Printer size={14} className="mr-1" /> Print
                   </Button>
+                  {/* Recently Deleted — admin + staff only. Lists the last 3
+                      indents soft-deleted today/yesterday (IST). Each row
+                      has a Restore button. */}
+                  {['admin','staff'].includes(user?.role) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={openRecentlyDeletedIndents}
+                      title="Recently deleted"
+                      className="flex-shrink-0 border-amber-300 text-amber-700 hover:bg-amber-50"
+                      data-testid="recently-deleted-indents-btn"
+                    >
+                      <Trash2 size={14} className="mr-1" /> Recently Deleted
+                    </Button>
+                  )}
                   <Button size="sm" variant="outline" onClick={() => setShowAutoIndentModal(true)} className="border-purple-300 text-purple-600 hover:bg-purple-50 flex-shrink-0">
                     <Zap size={14} className="mr-1" /> Auto Indent
                   </Button>
@@ -23006,6 +23077,76 @@ export default function RetailerOrders() {
                   </Button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== RECENTLY DELETED INDENTS MODAL ==================== */}
+        {showRecentlyDeleted && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="recently-deleted-modal">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-xl max-h-[85vh] flex flex-col">
+              <div className="flex items-center justify-between p-4 border-b flex-shrink-0">
+                <h3 className="text-lg font-semibold flex items-center gap-2">
+                  <Trash2 size={20} className="text-amber-600" />
+                  Recently Deleted Indents
+                </h3>
+                <button
+                  onClick={() => setShowRecentlyDeleted(false)}
+                  className="p-1 hover:bg-gray-100 rounded"
+                  data-testid="recently-deleted-close-btn"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="px-4 py-3 border-b bg-amber-50/50 text-xs text-amber-800">
+                Last 3 indents deleted today or yesterday (IST). Restoring an indent will put it back into the live list. If an indent already exists for that retailer + date, the restore is blocked.
+              </div>
+              <div className="p-4 overflow-y-auto flex-1">
+                {recentlyDeletedLoading ? (
+                  <div className="flex items-center justify-center py-8 text-sm text-gray-500">
+                    <div className="w-5 h-5 border-2 border-gray-400 border-t-transparent rounded-full animate-spin mr-2" />
+                    Loading…
+                  </div>
+                ) : recentlyDeletedIndents.length === 0 ? (
+                  <div className="text-center py-8 text-sm text-gray-500" data-testid="recently-deleted-empty">
+                    No indents deleted today or yesterday.
+                  </div>
+                ) : (
+                  <ul className="space-y-3">
+                    {recentlyDeletedIndents.map((ind) => (
+                      <li
+                        key={ind.id}
+                        className="border rounded-md p-3 flex items-start justify-between gap-3"
+                        data-testid={`recently-deleted-row-${ind.id}`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-sm truncate">
+                            {ind.retailer_name || ind.retailer_id || 'Unknown retailer'}
+                          </div>
+                          <div className="text-xs text-gray-500 mt-0.5">
+                            Indent date: <span className="font-medium text-gray-700">{formatDate(ind.indent_date)}</span>
+                            {' · '}
+                            {(ind.items || []).length} item{(ind.items || []).length === 1 ? '' : 's'}
+                          </div>
+                          <div className="text-xs text-gray-500 mt-0.5">
+                            Deleted {ind.deleted_at ? new Date(ind.deleted_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''}
+                            {ind.deleted_by?.name ? ` by ${ind.deleted_by.name}` : ''}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          className="bg-[#14532D] hover:bg-[#0f3f22] flex-shrink-0"
+                          onClick={() => restoreDeletedIndent(ind)}
+                          disabled={restoringIndentId === ind.id}
+                          data-testid={`restore-indent-btn-${ind.id}`}
+                        >
+                          {restoringIndentId === ind.id ? 'Restoring…' : 'Restore'}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           </div>
         )}

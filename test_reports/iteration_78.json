@@ -1,0 +1,44 @@
+{
+  "summary": "Frontend-only UI testing of Product P&L tab grouping (Dashboard.js) with Playwright as admin@freshflow.com. Tested: S.NO column, category/sub-category grouping, collapsed default, aggregate math, S.No per sub-group, sorting within groups, All/QC/Retail column consistency, date-range updates, Combos/Mixes bucket, product modal date-row retailer breakdown, and other tabs for regressions. Almost everything works. One data mismatch: in the Retail modal, the per-customer Rejection values do not always add up to the date-row Rejection, so per-customer Gross P/L does not add up to the date row either.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Product detail modal (Retail) -> date-row retailer breakdown", "issue": "The per-customer REJECTION values do not add up to the parent date-row REJECTION. Example: Banana, 2026-10-02 (Retail). Parent rejection is Rs 368.16, but the customers add up to Rs 295. The customers' Gross P/L adds up to -307, while the parent shows -382.28. Offline cross-check over Oct 1-19: 45 of 223 retail product-dates with rejections differ by more than Rs 1. RCA: the parent row (loadProductDetail ~L1410-1433) uses /api/retailer-rejections rejection_value (at MRP) x (avgPP/avgSP). The child rows (~L5383/5388) add up line_item.rejection_cogs instead. These are two different sources. Sales, Qty, COGS, COGS Qty, Wastage and Commission (20%) all match.", "affected_selectors": ["[data-testid^='product-date-retailers-']"]}
+    ],
+    "design_issues": [
+      {"screen": "Product modal retailer breakdown", "issues": ["Per-customer WASTAGE % uses wastage/(wastage+cogs), while the parent uses product_wastage_summary.wastage_pct. With a single customer, the date row shows 63.6% but the customer row shows 72.3% (Coriander, 15 Oct, QC). Inconsistent.", "In All/QC, unsold_wastage is added to the parent row's wastage but not shared out to customers. When unsold wastage exists, the customer wastage will not add up to the parent.", "The nested table's columns do not line up with the parent date-row columns (separate inner table). Cosmetic.", "Pressing Escape does not close the modal; only Close/X work (probably pre-existing)."]},
+      {"screen": "Product P&L table", "issues": ["Long combo product names (e.g. 'fresh spices mix(620 gm Pack)-FK : (...)') make the PRODUCT column very wide and squeeze the numeric columns.", "Negative aggregate values show as '₹-9,617', while the TOTAL style elsewhere is '-₹...'. Product rows already had this format, so not a blocker.", "Sorting by PRODUCT defaults to desc (Z-A) on first click. This is existing behaviour, noted only."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Make the Retail retailer-breakdown REJECTION add up to the parent date row. Either share the parent rejectionAmt across customers in proportion (e.g. by rejection_cogs or by sales), or work out per-customer rejection from /api/retailer-rejections (grouped by retailer) with the same MRP->PP conversion. Then per-customer Gross P/L will also add up to the parent.",
+    "Optional: make the per-customer Wastage % formula match the parent, or label it differently. Consider showing an 'Unsold wastage' line in the breakdown when the parent includes unsold_wastage."
+  ],
+  "critical_code_review_comments": [
+    "Dashboard.js is 5800+ lines. The grouped product table and the product modal should move into their own components (ProductPnlTable, ProductDetailModal).",
+    "The category header row and sub-group header row JSX are near-duplicates (~45 lines each). Extract a shared AggregateRow component.",
+    "The customer breakdown is rebuilt on every render for every date row inside the map, even when collapsed. Compute it lazily when expanded, or memoize it.",
+    "groupedProductPnl useMemo uses CATEGORY_ORDER/COMBO_PATTERN constants defined inside the component. Move them to module scope.",
+    "Expand/collapse state is keyed by category name and persists when switching vertical or date. This is fine but intentional? Groups stay expanded after a vertical switch."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped)", "frontend": "~95% (12/12 checklist items pass; 1 data-consistency issue in the Retail rejection breakdown)"},
+  "verified_details": [
+    "Headers: S.NO, PRODUCT first; TOTAL footer S.No '-' with full totals (Oct 1-19 All: 54 products, Rs 657,359.57).",
+    "Collapsed by default. Oct 1-19 groups: Fruits 8, Vegetables 35, Exotic 7, Sprouts 4; sums match TOTAL.",
+    "Vegetables -> Hard/Semi Hard/Leafy: header sums equal the child sums for sales, qty, cogs, wastage and P/L. Margin uses aggregates: Hard shows 22.4%, while a plain average of child margins would be 26.6%. ₹/Unit also uses aggregates (7.55). S.No resets per sub-group.",
+    "Sales sort toggles asc/desc, products re-order inside the sub-group, and group order stays fixed.",
+    "Retail: 12 columns in every row type including TOTAL (REJECTION, COMMISSION). QC/All: 10 columns everywhere.",
+    "Date change to Jun 18-30 2026: aggregates updated (118 products). Unclassified sub-group appeared under Vegetables. Flowers and Others groups appeared. Combos/Mixes group (testid product-group-Combos-Mixes, sub testid product-subgroup-Combos-Mixes--Combos-Mixes) holds 6 combo products, none left in Vegetables.",
+    "Modal: date toggles have a chevron and expand/collapse. Customer columns are correct per vertical. Sales, Qty, COGS, COGS Qty and Wastage add up to the parent (All/QC/Retail). Retail commission adds up to the parent (= Sales x 20%).",
+    "Overview, Customers, Costs and COGS tabs render without errors. The Daily P&L Breakdown TRANSPORT column is still there."
+  ],
+  "seed_data_creation": "None",
+  "test_credentials": "admin@freshflow.com / admin123 (from /app/memory/test_credentials.md)",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Products tab button has no testid; use get_by_role('button', name='Products', exact=True). The product date inputs are input[type=date] nth(2) and nth(3), saved in localStorage. Combo products only have sales around 2026-06-18..07-08, not Oct 1-19. The modal closes via the 'Close' button, not Escape. To find a Retail rejection mismatch: Banana 2026-10-02, Fruits group, Retail vertical.",
+  "rca of the issue": "The Retail retailer-breakdown rejection mismatch comes from two different data sources. The parent date row uses retailer-rejections MRP value converted to purchase-price basis. The child rows use line_items[].rejection_cogs from /api/reports/pnl. Repro: Products tab -> Retail -> Fruits -> expand subgroups -> Banana -> expand 2026-10-02. Mitigation: share the parent amount across customers, or use the same source and conversion for both."
+}

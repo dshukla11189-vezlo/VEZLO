@@ -12,6 +12,17 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - QC (records rejections/wastage)
 
 ## Recent milestones
+- **Daily P&L Product tab: category/sub-category grouping + retailer-breakdown drill-down (Feb 2026)**:
+  - Admin's Dashboard "Products" sub-tab (`admin/Dashboard.js`) was a flat 50-200 row table with no hierarchy. Rebuilt as a 2-level collapsible grid:
+    1. **Grouping**: products roll up by `category` (Fruits / Vegetables / Exotic / Flowers / Sprouts / Others, plus a **Combos/Mixes** bucket keyed off the product-name regex) and inside each category by `product_type` (Hard / Semi Hard / Leafy / Unclassified). All headers are collapsed by default.
+    2. **Aggregates on each header row**: Sales, Qty, COGS, COGS Qty, Wastage, Rejection, Commission, Gross P/L, Margin% and ₹/Unit are computed from children (not averaged) so a sub-group's Margin% is `aggregate_gross / aggregate_sales` and ₹/Unit is `aggregate_gross / aggregate_qty`. Retail vertical shows 12 cols (adds Rejection + Commission); All / QC show 10.
+    3. **S.No column**: new leftmost column; S.No resets per sub-group; TOTAL row S.No is '-'.
+    4. **Product detail modal → date rows expandable**: each date row now toggles a nested retailer-wise breakdown built client-side from the existing `line_items[]` payload — no new backend endpoint. Retailer rows show Customer, Sales, Qty, Avg SP, COGS, COGS Qty, Avg PP, Wastage, Wastage%, (Retail: Rejection, Commission), Gross P/L, Margin%.
+  - **Rejection reconciliation**: parent date row's rejection comes from `/api/retailer-rejections` (MRP × avgPP/avgSP), while child line items only have `rejection_cogs`. Children now receive a share of the parent's rejection (`parentRejection × child.rejection_cogs / Σ rejection_cogs`, fallback: sales-weighted). Per-customer Gross P/L is then recomputed from the allocated share so children sum to the parent (verified: Elaichi Banana 2026-10-02 → parent Rej ₹906.28 vs child sum ₹905 (Δ₹1.28); parent Gross −₹1638.72 vs child sum −₹1637 (Δ₹1.72); sales/commission exact).
+  - **Wastage % consistency**: per-customer Wastage % now mirrors the parent day's `wastage_pct` so children show the same % as the row they sit under.
+  - Verified end-to-end via testing agent (iteration 78): 12/12 checklist items pass (headers, collapse-by-default, aggregate math, S.No reset, sort, All/QC/Retail column consistency, date-range updates, Combos/Mixes bucket, modal retailer breakdown). Rejection-mismatch bug flagged by iter 78 was patched and re-verified live after context recovery.
+- **Daily P&L Breakdown table: Transport column added (Feb 2026)**:
+  - Added a "Transport" column immediately right of Commission on the Daily P&L Breakdown table (`admin/Dashboard.js`) — retail view and the day-total row. Gross P/L now subtracts transport and GM% is recomputed accordingly.
 - **Full brand rename: Mr Organix → VEZLO, with ONE central settings module (Feb 2026)**:
   - Problem: brand name 'Mr Organix' / 'MR ORGANIX' was hard-coded across invoice PDFs, revised invoices, indents, dispatch sheets, purchase orders, receipts, QC reports, wastage report, PDFs, OCR UI labels and backup filenames. Changing the brand meant touching dozens of files; worse, the strings drifted (e.g. mrorganix in backup filenames vs 'Mr Organix' on invoices).
   - Fix (single source of truth):

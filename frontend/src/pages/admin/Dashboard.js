@@ -5382,18 +5382,32 @@ export default function AdminDashboard() {
                         byCustomer[c].wastage_amount += it.wastage_value || 0;
                         byCustomer[c].rejection_cogs_sum += it.rejection_cogs || 0;
                       });
+                      // Scale per-customer rejection so children sum to the parent date-row rejection
+                      const parentRejection = day.rejection_amount || 0;
+                      const totalChildRejCogs = Object.values(byCustomer)
+                        .reduce((s, cr) => s + (cr.rejection_cogs_sum || 0), 0);
+                      const parentSales = Object.values(byCustomer)
+                        .reduce((s, cr) => s + (cr.sales_amount || 0), 0);
                       const customerRows = Object.values(byCustomer).map((cr) => {
                         const avgSP = cr.sales_kg > 0 ? (cr.sales_amount / cr.sales_kg) : 0;
                         const avgPP = cr.sales_kg > 0 ? (cr.purchase_amount / cr.sales_kg) : 0;
-                        const rejection_amount = productVertical === 'retail' ? cr.rejection_cogs_sum : 0;
+                        // Allocate rejection: proportional to rejection_cogs if any exist; else by sales
+                        let rejection_amount = 0;
+                        if (productVertical === 'retail' && parentRejection > 0) {
+                          if (totalChildRejCogs > 0) {
+                            rejection_amount = parentRejection * ((cr.rejection_cogs_sum || 0) / totalChildRejCogs);
+                          } else if (parentSales > 0) {
+                            rejection_amount = parentRejection * ((cr.sales_amount || 0) / parentSales);
+                          }
+                        }
                         const commission_amount = productVertical === 'retail' ? cr.sales_amount * 0.20 : 0;
                         const gross_profit = productVertical === 'retail'
                           ? cr.sales_amount - cr.purchase_amount - cr.wastage_amount - rejection_amount - commission_amount
                           : cr.sales_amount - cr.purchase_amount - cr.wastage_amount;
                         const margin = cr.sales_amount > 0 ? (gross_profit / cr.sales_amount) * 100 : 0;
-                        const wastagePct = (cr.wastage_amount + cr.purchase_amount) > 0
-                          ? (cr.wastage_amount / (cr.wastage_amount + cr.purchase_amount)) * 100
-                          : 0;
+                        // Use the parent day's wastage_pct for per-customer rows so the shown % stays
+                        // consistent with the parent row's product-level Wastage % metric.
+                        const wastagePct = parseFloat(day.wastage_pct || 0) || 0;
                         const rejection_pct = cr.sales_amount > 0 ? (rejection_amount / cr.sales_amount) * 100 : 0;
                         return { ...cr, avgSP, avgPP, rejection_amount, commission_amount, gross_profit, margin, wastagePct, rejection_pct };
                       }).sort((a, b) => b.sales_amount - a.sales_amount);

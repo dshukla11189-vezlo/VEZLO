@@ -1,0 +1,35 @@
+{
+  "summary": "Frontend-only test of WastageDashboard.js responsiveness refactor (Playwright, desktop 1920x1080, admin login). All 9 requested items PASS: page + Period inputs stay mounted (initial 'Loading wastage data…' banner shown above the cards during a slowed first fetch); invalid year 1999 → no fetch, last data kept, localStorage unchanged; 2000-01-01 → 1 fetch + LS updated; inverted range (10-25 > 10-20) → no fetch, LS untouched, fixing dateTo → fetch + both LS keys updated; race test with page.route delays in both orders (30D slow/7D fast clicked 30→15→7 shows 7D 2026-10-12..10-19 = 1102.82 Kg; 7D slow/30D fast clicked 7→15→30 shows 30D 2026-09-19..10-19) → stale responses discarded; 500 stub → previous data kept (8319.88 Kg) + red banner 'Could not refresh wastage data: Simulated server error Showing previously loaded values.' + Retry button; Retry after unroute re-fetches and clears banner; network abort → banner with network error text; inputs editable during a 5s slow fetch and latest range lands; invalid-then-reload keeps previous valid LS value; totals for 2026-09-19→2026-10-19 = 8319.88 Kg / ₹243442 / 308.14 Kg / 24.4% (match); /admin/retailer-orders renders fine; no console errors in normal flows; webpack compiled with 1 warning (3 exhaustive-deps warnings for _isValidRange only).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Error banner timing", "issue": "On a 500 the banner only appears after ~7s because utils/api.js retries GET 500s 3 times (1s+2s+4s backoff). Until then only the tiny spinner shows. Works, but 'slow load' feedback is delayed.", "selector": "[data-testid='wastage-load-error-banner']", "priority": "LOW"},
+      {"component": "Error banner text", "issue": "Missing separator: '...Simulated server error Showing previously loaded values.' (no period/space between detail and suffix).", "selector": "[data-testid='wastage-load-error-banner']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Wastage Dashboard - initial boot", "issues": ["While dashboardData is null, header shows ' to ' and the cards render bare 'Kg', '₹', 'Kg', '%' with no numbers - use '—' or a skeleton."]},
+      {"screen": "Wastage Dashboard - after failed refresh", "issues": ["Period inputs and the Daily Wastage Trend / Top Wastage Products subtitles show the NEW range (e.g. 2026-10-12 to 2026-10-19) while the data/cards/header are from the OLD range (2026-09-19 to 2026-10-19). Subtitles should use dashboardData.start_date/end_date to avoid mislabeling."]},
+      {"screen": "Wastage Dashboard - period chips", "issues": ["7D chip is highlighted while the restored range is 30 days (pre-existing selectedPeriod vs date mismatch)."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: add data-testid to Period from/to inputs, 7D/15D/30D chips, and the inline spinner (code comment references data-testid='wastage-inline-loading' but the RefreshCw spinner has no testid).",
+    "Optional: fix banner text separator ('. Showing previously loaded values.').",
+    "Optional: render '—' placeholders on cards/header when dashboardData is null.",
+    "Optional: use dashboardData.start_date/end_date for chart subtitles so they don't mislabel after a failed refresh."
+  ],
+  "critical_code_review_comments": [
+    "_isPlausibleDateString/_isValidRange are recreated each render and cause 3 exhaustive-deps warnings; move them outside the component (pure functions) to silence warnings cleanly.",
+    "Invalid-range bail does not bump latestLoadReqIdRef, so an in-flight valid request still lands after the user moves to an invalid range - acceptable (shows last valid data) but worth noting.",
+    "Retry onClick calls setLoadError(null) before the fetch; combined with 3x axios retries the banner vanishes for ~7s before reappearing on persistent failure.",
+    "File is 1530 lines - should be split (cards, export bar, wastage details table)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "seed_data_creation": "None. localStorage wastage_dateFrom/To were set to 2026-09-19/2026-10-19 in the test browser only.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Browser date is 2026-10-19. 7D=2026-10-12 (1102.82 Kg), 10-10..10-19=1845.66 Kg, 30D=2026-09-19 (8319.88 Kg, ₹243442, 308.14 Kg, 24.4%). Card values read via p:text-is('Total Wastage') + p. Use re-based from_date parsing in page.route handlers (some URLs contain 'wastage-dashboard' without query, e.g. the page route itself). api.js retries 500s 3x - wait ~10-20s for error banner."
+}

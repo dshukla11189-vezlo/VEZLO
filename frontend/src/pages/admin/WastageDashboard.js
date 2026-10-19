@@ -755,7 +755,7 @@ export default function WastageDashboard() {
             >
               <div>
                 <strong>Could not refresh wastage data:</strong> {loadError}
-                {dashboardData && ' Showing previously loaded values.'}
+                {dashboardData && ' · Showing previously loaded values.'}
               </div>
               <Button
                 size="sm"

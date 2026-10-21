@@ -2265,7 +2265,11 @@ export default function QuickCommerce() {
     // Company Details - sourced from the central company_settings module so
     // the invoice stays in sync with every other generated document.
     const cs = getCompanySettings();
-    const companyName = cs.company_name;
+    // Ninjacart contracts/branding were onboarded under the legacy name
+    // "Mr Organix" — on Ninjacart tax invoices (top heading + footer signatory
+    // block) we keep that legacy name so their payment reconciliation stays
+    // aligned. Retail / other QC invoices continue to show the current brand.
+    const companyName = isNinjacart ? 'Mr Organix' : cs.company_name;
     const companyPhone = cs.company_phone;
     const companyEmail = cs.company_email;
     const companyState = cs.company_state;

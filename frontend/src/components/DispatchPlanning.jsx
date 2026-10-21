@@ -629,31 +629,14 @@ export default function DispatchPlanning({ dailyReqDate }) {
 
       const allocByPid = {};
       if (needAlloc.length > 0) {
-        const results = await Promise.all(needAlloc.map(p => {
-          const seen = new Set();
-          const retailersDedup = [];
-          (p.retailers || []).forEach(r => {
-            if (seen.has(r.retailer_id)) return;
-            seen.add(r.retailer_id);
-            retailersDedup.push({
-              retailer_id: r.retailer_id,
-              retailer_name: r.retailer_name,
-              indent_qty: parseNum(r.indent_qty),
-              planned_qty: 0,
-            });
-          });
-          return api.post('/api/dispatch-plans/auto-allocate', {
-            date: dailyReqDate,
-            product_id: p.product_id,
-            variants: (p.variants || []).filter(v => parseNum(v.planned_qty) > 0).map(v => ({
-              variant: v.variant || '',
-              variant_id: v.variant_id || '',
-              mrp: parseNum(v.mrp),
-              planned_qty: parseNum(v.planned_qty),
-            })),
-            retailers: retailersDedup,
-          }).then(res => ({ pid: p.product_id, retailers: res.data?.retailers || [] }));
-        }));
+        // Use the same payload builder as the Auto-Allocate buttons so the
+        // per-retailer variant_indents breakdown is always sent. Without it the
+        // allocator treats every retailer as 'any size' and piles a multi-variant
+        // order onto the first variant (e.g. 8 x 50 gm instead of 4 x 50 gm + 4 x 100 gm).
+        const results = await Promise.all(needAlloc.map(p => (
+          api.post('/api/dispatch-plans/auto-allocate', buildAllocPayload(p))
+            .then(res => ({ pid: p.product_id, retailers: res.data?.retailers || [] }))
+        )));
         results.forEach(r => { allocByPid[r.pid] = r.retailers; });
 
         // Reflect the allocation in local state (so UI updates too)

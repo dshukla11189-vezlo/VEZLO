@@ -35,7 +35,12 @@ router = APIRouter(prefix="/api", tags=["Rate List PDF"])
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 FONT_REGULAR = BACKEND_DIR / "assets" / "fonts" / "NotoSansDevanagari-Regular.ttf"
 FONT_BOLD = BACKEND_DIR / "assets" / "fonts" / "NotoSansDevanagari-Bold.ttf"
-LOGO_PATH = BACKEND_DIR.parent / "frontend" / "public" / "vezlo-logo.png"
+# Same high-resolution logo the admin dashboard sidebar renders
+# (frontend/src/components/Sidebar.js). A local copy lives under
+# backend/assets/ so the PDF generator doesn't depend on the CDN at
+# runtime.
+LOGO_PATH = BACKEND_DIR / "assets" / "vezlo_logo_PRINT_300dpi.webp"
+LOGO_MIME = "image/webp"
 
 # ---------------------------------------------------------------------------
 # Translations (headings & table labels). We keep this co-located with the
@@ -262,7 +267,7 @@ def _build_html(rows_by_category: list, labels: dict, date_str: str, lang: str) 
     """
     font_regular_b64 = _asset_data_url(FONT_REGULAR, "font/ttf")
     font_bold_b64 = _asset_data_url(FONT_BOLD, "font/ttf")
-    logo_b64 = _asset_data_url(LOGO_PATH, "image/png")
+    logo_b64 = _asset_data_url(LOGO_PATH, LOGO_MIME)
 
     # Default to Noto Devanagari everywhere so Latin + Devanagari stay in a
     # single consistent typeface. The TTF has Latin glyphs too.
@@ -373,6 +378,17 @@ def _html_to_pdf(html_str: str) -> bytes:
             return f.read()
 
 
+async def _catalogue_enabled_product_ids(db) -> set:
+    """Return the set of product_ids enabled on the retailer portal
+    (`retailer_catalogue.is_active=True AND show_on_portal=True`). Used
+    to constrain rate-list PDFs to the SKUs retailers actually see.
+    """
+    ids = await db.retailer_catalogue.distinct(
+        "product_id", {"is_active": True, "show_on_portal": True}
+    )
+    return {pid for pid in ids if pid}
+
+
 @router.get("/dpr/rate-list/pdf")
 async def download_rate_list_pdf(
     date: str = Query(..., description="YYYY-MM-DD"),
@@ -391,8 +407,19 @@ async def download_rate_list_pdf(
     # Pre-aggregate the "most used variant of the day" per product.
     best_variants = await _most_used_variants_on_date(db, date)
 
-    # Pull all products (treated as active - no is_active flag in schema).
-    products = await db.products.find({}, {"_id": 0}).to_list(5000)
+    # Only include products enabled on the retailer catalogue (what retailers
+    # actually see). All other products are skipped so the PDF doesn't leak
+    # internal SKUs or future items.
+    enabled_pids = await _catalogue_enabled_product_ids(db)
+
+    # Pull products that are both in the retailer catalogue and have a
+    # products collection entry (needed for category + translations).
+    if not enabled_pids:
+        products = []
+    else:
+        products = await db.products.find(
+            {"id": {"$in": list(enabled_pids)}}, {"_id": 0}
+        ).to_list(5000)
 
     # Shape rows & group by category.
     labels = LABELS[lang]
@@ -462,6 +489,219 @@ async def download_rate_list_pdf(
     pdf_bytes = _html_to_pdf(html_str)
 
     filename = f"VEZLO-Rate-List-{date}-{lang}.pdf"
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# All-languages variant: one PDF with EN · HI · MR names side by side
+# ---------------------------------------------------------------------------
+ALL_LANG_LABELS = {
+    "brand": "VEZLO",
+    "heading": "Rate List · रेट सूची · दर यादी",
+    "date": "Date · दिनांक",
+    "category": "Category",
+    "serial": "#",
+    "product_en": "Product (English)",
+    "product_hi": "हिंदी",
+    "product_mr": "मराठी",
+    "variant": "Variant",
+    "mrp": "MRP (Rs.)",
+    "no_products": "No products available.",
+}
+
+
+def _build_all_languages_html(rows_by_category: list, date_str: str) -> str:
+    """Catalogue-style HTML with 6 columns: #, Product EN, हिंदी, मराठी,
+    Variant, MRP. Reuses the same Noto Devanagari embedded fonts + sidebar
+    logo as the single-language PDFs so Devanagari glyphs shape correctly.
+    """
+    font_regular_b64 = _asset_data_url(FONT_REGULAR, "font/ttf")
+    font_bold_b64 = _asset_data_url(FONT_BOLD, "font/ttf")
+    logo_b64 = _asset_data_url(LOGO_PATH, LOGO_MIME)
+
+    css = """
+    @page { size: A4; margin: 14mm 10mm 12mm 10mm; }
+    @font-face { font-family: 'Noto'; font-weight: 400;
+      src: url('""" + font_regular_b64 + """') format('truetype'); }
+    @font-face { font-family: 'Noto'; font-weight: 700;
+      src: url('""" + font_bold_b64 + """') format('truetype'); }
+    * { box-sizing: border-box; }
+    body { font-family: 'Noto', 'Noto Sans Devanagari', Arial, sans-serif;
+           color: #111; margin: 0; padding: 0; font-size: 10.5pt; }
+    .header { display: flex; align-items: center; gap: 14px;
+              border-bottom: 2px solid #14532D; padding-bottom: 10px;
+              margin-bottom: 10px; }
+    .header img { height: 56px; width: auto; }
+    .brand { font-size: 22pt; font-weight: 700; color: #14532D;
+             letter-spacing: 2px; }
+    .heading { font-size: 13pt; font-weight: 700; margin-top: 2px; }
+    .date { font-size: 10pt; color: #555; margin-top: 4px; }
+    .cat { margin-top: 12px; margin-bottom: 4px; font-size: 12pt;
+           font-weight: 700; color: #14532D; border-bottom: 1px dashed #c7d2cf;
+           padding-bottom: 3px; }
+    .cat .cat-count { font-size: 9pt; color: #6b7280; font-weight: 500;
+                      margin-left: 6px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 2px;
+            page-break-inside: auto; table-layout: fixed; }
+    thead { display: table-header-group; }
+    thead tr { background: #F3F4F6; }
+    th { text-align: left; font-size: 9.5pt; font-weight: 700; color: #374151;
+         padding: 6px 6px; border-bottom: 1px solid #E5E7EB; }
+    td { padding: 5px 6px; border-bottom: 1px solid #F1F5F4; vertical-align: top;
+         word-wrap: break-word; }
+    td.sn, th.sn { width: 5%; color: #9ca3af; }
+    td.en, th.en { width: 22%; font-weight: 600; }
+    td.hi, th.hi { width: 20%; }
+    td.mr, th.mr { width: 20%; }
+    td.variant, th.variant { width: 20%; white-space: nowrap; color: #374151; }
+    td.mrp, th.mrp { width: 13%; text-align: right; white-space: nowrap;
+                     font-weight: 600; }
+    tr { page-break-inside: avoid; }
+    .empty { color: #666; padding: 20px; text-align: center; font-style: italic; }
+    """
+
+    def esc(s):
+        return html.escape(str(s or ""), quote=True)
+
+    parts = []
+    parts.append("<!DOCTYPE html><html><head><meta charset='utf-8'>")
+    parts.append("<style>" + css + "</style></head><body>")
+    parts.append("<div class='header'>")
+    if logo_b64:
+        parts.append(f"<img src='{logo_b64}' alt='VEZLO logo' />")
+    parts.append("<div>")
+    parts.append(f"<div class='brand'>{esc(ALL_LANG_LABELS['brand'])}</div>")
+    parts.append(f"<div class='heading'>{esc(ALL_LANG_LABELS['heading'])}</div>")
+    parts.append(f"<div class='date'>{esc(ALL_LANG_LABELS['date'])}: {esc(date_str)}</div>")
+    parts.append("</div></div>")
+
+    total_rows = sum(len(rows) for _, rows in rows_by_category)
+    if total_rows == 0:
+        parts.append(f"<div class='empty'>{esc(ALL_LANG_LABELS['no_products'])}</div>")
+    else:
+        for cat_label, rows in rows_by_category:
+            if not rows:
+                continue
+            parts.append(
+                f"<div class='cat'>{esc(cat_label)}"
+                f"<span class='cat-count'>{len(rows)} items</span></div>"
+            )
+            parts.append("<table><thead><tr>")
+            parts.append(f"<th class='sn'>{esc(ALL_LANG_LABELS['serial'])}</th>")
+            parts.append(f"<th class='en'>{esc(ALL_LANG_LABELS['product_en'])}</th>")
+            parts.append(f"<th class='hi'>{esc(ALL_LANG_LABELS['product_hi'])}</th>")
+            parts.append(f"<th class='mr'>{esc(ALL_LANG_LABELS['product_mr'])}</th>")
+            parts.append(f"<th class='variant'>{esc(ALL_LANG_LABELS['variant'])}</th>")
+            parts.append(f"<th class='mrp'>{esc(ALL_LANG_LABELS['mrp'])}</th>")
+            parts.append("</tr></thead><tbody>")
+            for idx, r in enumerate(rows, 1):
+                mrp = r.get("mrp") or 0.0
+                mrp_str = (
+                    "" if mrp <= 0
+                    else (f"{mrp:.0f}" if abs(mrp - round(mrp)) < 1e-6 else f"{mrp:.2f}")
+                )
+                parts.append("<tr>")
+                parts.append(f"<td class='sn'>{idx}</td>")
+                parts.append(f"<td class='en'>{esc(r.get('product_en'))}</td>")
+                parts.append(f"<td class='hi'>{esc(r.get('product_hi'))}</td>")
+                parts.append(f"<td class='mr'>{esc(r.get('product_mr'))}</td>")
+                parts.append(f"<td class='variant'>{esc(r.get('variant_name'))}</td>")
+                parts.append(f"<td class='mrp'>{esc(mrp_str)}</td>")
+                parts.append("</tr>")
+            parts.append("</tbody></table>")
+
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+@router.get("/dpr/rate-list/pdf/all-languages")
+async def download_rate_list_pdf_all_languages(
+    date: str = Query(..., description="YYYY-MM-DD"),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Rate list PDF with the English, Hindi and Marathi product name shown
+    side by side (one row per product). Uses the SAME catalogue filter and
+    variant/MRP picking logic as the single-language PDFs.
+    """
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except Exception:
+        raise HTTPException(status_code=400, detail="date must be yyyy-mm-dd")
+
+    from server import db
+
+    best_variants = await _most_used_variants_on_date(db, date)
+    enabled_pids = await _catalogue_enabled_product_ids(db)
+    products = []
+    if enabled_pids:
+        products = await db.products.find(
+            {"id": {"$in": list(enabled_pids)}}, {"_id": 0}
+        ).to_list(5000)
+
+    grouped: dict = {}
+    for p in products:
+        pname_en = (p.get("name") or "").strip()
+        if not pname_en:
+            continue
+        pkey = _norm(pname_en)
+        best = best_variants.get(pkey)
+        if best:
+            variant_en = best.get("variant_name") or ""
+            mrp = best.get("mrp") or 0.0
+        else:
+            variant_en = ""
+            mrp = 0.0
+            ovs = p.get("order_variants") or []
+            if ovs:
+                variant_en = (ovs[0].get("name") or "").strip()
+
+        if mrp <= 0:
+            mrp = await _effective_mrp_on_or_before(
+                db, p.get("id") or "", pname_en, variant_en, date
+            )
+        if mrp <= 0:
+            if p.get("price_per_kg"):
+                mrp = float(p["price_per_kg"])
+            elif p.get("price_per_packet"):
+                mrp = float(p["price_per_packet"])
+
+        category_raw = (p.get("category") or "Other").strip() or "Other"
+        bucket = grouped.setdefault(category_raw, [])
+        bucket.append({
+            "product_en": _localize_product(p, "en"),
+            "product_hi": _localize_product(p, "hi"),
+            "product_mr": _localize_product(p, "mr"),
+            "variant_name": variant_en,
+            "mrp": mrp,
+            "_sort_key": pname_en.lower(),
+        })
+
+    ordered: list = []
+    for cat_raw in sorted(
+        grouped.keys(),
+        key=lambda c: (CATEGORY_ORDER.get(c, 999), c.lower()),
+    ):
+        rows = sorted(grouped[cat_raw], key=lambda r: r["_sort_key"])
+        for r in rows:
+            r.pop("_sort_key", None)
+        # Header carries the English category name for the trilingual PDF.
+        ordered.append((cat_raw, rows))
+
+    html_str = _build_all_languages_html(ordered, date)
+    pdf_bytes = _html_to_pdf(html_str)
+
+    filename = f"VEZLO-Rate-List-{date}-all-languages.pdf"
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",

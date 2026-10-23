@@ -5629,20 +5629,23 @@ export default function RetailerOrders() {
     }
     setRateListPdfDownloading(true);
     try {
-      const res = await api.get(
-        `/api/dpr/rate-list/pdf?date=${rateListPdfDate}&lang=${rateListPdfLang}`,
-        { responseType: 'blob', timeout: 60000 }
-      );
+      // 'all' hits the trilingual endpoint; other langs hit the single-lang
+      // endpoint. Backend restricts both paths to catalogue-enabled products.
+      const url = rateListPdfLang === 'all'
+        ? `/api/dpr/rate-list/pdf/all-languages?date=${rateListPdfDate}`
+        : `/api/dpr/rate-list/pdf?date=${rateListPdfDate}&lang=${rateListPdfLang}`;
+      const filenameSuffix = rateListPdfLang === 'all' ? 'all-languages' : rateListPdfLang;
+      const res = await api.get(url, { responseType: 'blob', timeout: 60000 });
       const blob = new Blob([res.data], { type: 'application/pdf' });
-      const url = window.URL.createObjectURL(blob);
+      const blobUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `VEZLO-Rate-List-${rateListPdfDate}-${rateListPdfLang}.pdf`);
+      link.href = blobUrl;
+      link.setAttribute('download', `VEZLO-Rate-List-${rateListPdfDate}-${filenameSuffix}.pdf`);
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.URL.revokeObjectURL(url);
-      toast.success(`Rate list downloaded (${rateListPdfLang.toUpperCase()})`);
+      window.URL.revokeObjectURL(blobUrl);
+      toast.success(`Rate list downloaded (${rateListPdfLang === 'all' ? 'EN · HI · MR' : rateListPdfLang.toUpperCase()})`);
     } catch (err) {
       console.error('Rate list PDF download failed:', err);
       toast.error(err?.response?.data?.detail || 'Failed to download rate list');
@@ -7180,7 +7183,8 @@ export default function RetailerOrders() {
       productName: 'Product Name',
       qtyUnits: 'Qty (Units)',
       purchaseReq: 'Purchase Req',
-      purchasePrice: 'Required PP/Kg',
+      purchasePrice: 'Purchase Price (KG)',
+      mrp: 'MRP',
       quantity: 'Quantity (Kg)',
       remarks: 'Remarks',
       total: 'TOTAL',
@@ -7203,6 +7207,7 @@ export default function RetailerOrders() {
       qtyUnits: 'मात्रा (इकाई)',
       purchaseReq: 'खरीद आवश्यकता',
       purchasePrice: 'आवश्यक खरीद मूल्य/किलो',
+      mrp: 'MRP',
       quantity: 'मात्रा (किलो)',
       remarks: 'टिप्पणी',
       total: 'कुल',
@@ -7225,6 +7230,7 @@ export default function RetailerOrders() {
       qtyUnits: 'प्रमाण (युनिट)',
       purchaseReq: 'खरेदी आवश्यकता',
       purchasePrice: 'आवश्यक खरेदी किंमत/किलो',
+      mrp: 'MRP',
       quantity: 'प्रमाण (किलो)',
       remarks: 'टीप',
       total: 'एकूण',
@@ -7566,14 +7572,28 @@ export default function RetailerOrders() {
       const qtyStr = qty; // qty is already a whole number for all unit branches
       return `${qtyStr} ${unitStr}${weightSuffix}`;
     };
+
+    // MRP per kg for the CSV. Value is `retail_sp_per_kg` from the COGS
+    // snapshot - the same source the COGS table and Daily P&L read from and
+    // the same map Required PP uses on this page - shown as-is so the CSV
+    // mirrors what admins already see in those views. If the backend has no
+    // retail_sp_per_kg for a product, leave MRP blank.
+    const getMrpPerKgDisplay = (item) => {
+      if (!purchasePriceCogsData) return '';
+      const name = (item.productName || '').toLowerCase().trim();
+      const base = purchasePriceCogsData[name];
+      if (!base || base <= 0) return '';
+      return `₹${parseFloat(base).toFixed(2)}`;
+    };
     
-    // Prepare CSV content - Serial#, Product Name, Purchase Req, Required PP/Kg, Remarks
-    const headers = [labels.serial, labels.productName, labels.purchaseReq, labels.purchasePrice, labels.remarks];
+    // Prepare CSV content - Serial#, Product Name, Purchase Req, Required PP/Kg, MRP, Remarks
+    const headers = [labels.serial, labels.productName, labels.purchaseReq, labels.purchasePrice, labels.mrp, labels.remarks];
     const rows = dailyReqData.map((item, idx) => [
       idx + 1,
       getDisplayName(item),
       getFinalPurchaseReqDisplay(item),
       item.purchasePrice ? `₹${parseFloat(item.purchasePrice).toFixed(2)}` : '',
+      getMrpPerKgDisplay(item),
       item.remarks || ''
     ]);
     
@@ -7582,6 +7602,7 @@ export default function RetailerOrders() {
       '',
       labels.total,
       `${dailyReqData.reduce((sum, item) => sum + (item.requirementKg || 0), 0).toFixed(2)} ${labels.kg}`,
+      '',
       '',
       ''
     ]);
@@ -13058,7 +13079,7 @@ export default function RetailerOrders() {
                         Download Rate List (PDF)
                       </span>
                       <span className="text-[11px] text-gray-500">
-                        Snapshot of all active products with MRP effective on the selected date.
+                        Snapshot of all retailer-catalogue products with MRP effective on the selected date.
                       </span>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -13078,6 +13099,7 @@ export default function RetailerOrders() {
                         <option value="en">English</option>
                         <option value="hi">हिंदी</option>
                         <option value="mr">मराठी</option>
+                        <option value="all">All (EN · हिंदी · मराठी)</option>
                       </select>
                       <Button
                         size="sm"

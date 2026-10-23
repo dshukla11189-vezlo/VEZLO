@@ -170,17 +170,30 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "unit": pd.get("unit") or "Kg",
         }
 
-    # Available packaging variants per product (unit-matched) for the variant dropdown
+    # Available packaging variants for the variant dropdown.
+    # IMPORTANT: qc_packaging records historically have no `unit` field, so
+    # bucketing by unit (as we used to do with pkgs_by_unit[unit]) returned
+    # an empty list for Dozen / Piece products like Elaichi Banana, Tender
+    # Coconut, Pineapple-FK-Pcs. Instead, build ONE flat list of all packs
+    # and reuse it for every product; the per-product "recent variants"
+    # list below drives what shows at the top of the dropdown.
     all_pkgs = await db.qc_packaging.find({}, {"_id": 0}).to_list(1000)
-    pkgs_by_unit = {}  # unit -> [ {id, name, size, unit} ]
+    all_pkg_options = []
+    seen_pkg_ids = set()
     for pk in all_pkgs:
-        unit = pk.get("unit") or "Kg"
-        pkgs_by_unit.setdefault(unit, []).append({
-            "id": pk.get("id"),
+        pk_id = pk.get("id")
+        if not pk_id or pk_id in seen_pkg_ids:
+            continue
+        seen_pkg_ids.add(pk_id)
+        all_pkg_options.append({
+            "id": pk_id,
             "name": pk.get("name") or "",
             "size": pk.get("size"),
-            "unit": unit,
+            "unit": pk.get("unit") or "",
         })
+    # Keep stable alphabetical order so the dropdown reads predictably when
+    # a product has no recently-used variants to pin at the top.
+    all_pkg_options.sort(key=lambda o: (o.get("name") or "").lower())
 
     # Yesterday's dispatch variants (recent) per (product, retailer) so UI can
     # push the last-used variant to the top of the suggestions. Also compute the
@@ -523,9 +536,26 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             for v, cnt in sorted(variant_counts.items(), key=lambda kv: -kv[1])
         )
 
-        # Available packaging variants for this product's unit (dropdown source)
+        # Available packaging variants for the variant dropdown.
+        # Full catalog is shared across products; this product's recently-used
+        # variants (yesterday's picks) are pinned at the top so the common case
+        # stays a single click. Matches on packaging name, case-insensitive.
         unit = agg.get("unit") or "Kg"
-        variant_options = pkgs_by_unit.get(unit, [])
+        prod_recent = recent_by_p.get(pid, []) or []
+        top_opts, tail_opts = [], []
+        seen_top = set()
+        for name_lc in [n.lower() for n in prod_recent if n]:
+            for opt in all_pkg_options:
+                opt_name_lc = (opt.get("name") or "").lower()
+                if opt_name_lc == name_lc and opt.get("id") not in seen_top:
+                    top_opts.append(opt)
+                    seen_top.add(opt.get("id"))
+                    break
+        for opt in all_pkg_options:
+            if opt.get("id") in seen_top:
+                continue
+            tail_opts.append(opt)
+        variant_options = top_opts + tail_opts
 
         # Detect indent drift: compare saved snapshot with the fresh retailer
         # indent qtys. If any retailer's indent has changed since the plan was

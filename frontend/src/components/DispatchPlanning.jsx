@@ -62,6 +62,10 @@ function computeRatioMrp(newVariantName, refVariantName, refMrp) {
 // (last-dispatched yesterday) at the top; matches the Stickers & MRP feel.
 function VariantCombobox({ value, options = [], recent = [], onChange, testId }) {
   const [open, setOpen] = useState(false);
+  // `text` is the inner field value shown to the user. Parent state is only
+  // updated when the user COMMITS a value picked from the list - we never
+  // save a typed-but-unmatched variant since every saved line needs a real
+  // variant_id (packaging catalog FK). See handleCommit below.
   const [text, setText] = useState(value || '');
   const wrapRef = useRef(null);
 
@@ -70,28 +74,74 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
   useEffect(() => {
     if (!open) return;
     const onClick = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        // Clicking away = treat like blur: either match-and-commit, or revert.
+        handleCommit(text, { fromBlur: true });
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', onClick);
     return () => document.removeEventListener('mousedown', onClick);
-  }, [open]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, text]);
+
+  // Build the ordered option list once, with recent variants pinned at the
+  // top. `options` is the full {id, name, size, unit} catalog from the API.
+  const orderedOptions = useMemo(() => {
+    const byLower = new Map();
+    (options || []).forEach(o => {
+      const key = (o?.name || '').toLowerCase();
+      if (key && !byLower.has(key)) byLower.set(key, o);
+    });
+    const recentOpts = [];
+    const seen = new Set();
+    (recent || []).forEach(r => {
+      const key = (r || '').toLowerCase();
+      const opt = byLower.get(key);
+      if (opt && !seen.has(opt.id)) {
+        recentOpts.push(opt);
+        seen.add(opt.id);
+      }
+    });
+    const restOpts = [];
+    (options || []).forEach(o => {
+      if (!o?.id || seen.has(o.id)) return;
+      restOpts.push(o);
+      seen.add(o.id);
+    });
+    return [...recentOpts, ...restOpts];
+  }, [options, recent]);
 
   const suggestions = useMemo(() => {
     const q = (text || '').trim().toLowerCase();
-    const recentSet = new Set((recent || []).map(v => v));
-    const optNames = (options || []).map(o => o.name);
-    // Recent first (deduped), then remaining options
-    const ordered = [
-      ...recent.filter(v => optNames.includes(v)),
-      ...optNames.filter(v => !recentSet.has(v)),
-    ];
-    if (!q) return ordered.slice(0, 25);
-    return ordered.filter(v => v.toLowerCase().includes(q)).slice(0, 25);
-  }, [text, options, recent]);
+    if (!q) return orderedOptions.slice(0, 25);
+    return orderedOptions.filter(o => (o.name || '').toLowerCase().includes(q)).slice(0, 25);
+  }, [text, orderedOptions]);
 
-  const commit = (v) => {
-    setText(v);
-    onChange(v, { committed: true });
+  // Commit a value only if it exactly matches a packaging in the catalog
+  // (case-insensitive). Empty string is also commit-able (clears the field).
+  const handleCommit = (candidate, { fromBlur = false } = {}) => {
+    const trimmed = (candidate || '').trim();
+    if (trimmed === '') {
+      // Blank is allowed (clears variant + variant_id).
+      setText('');
+      onChange('', { committed: true, variant_id: '' });
+      setOpen(false);
+      return;
+    }
+    const match = (options || []).find(o => (o.name || '').toLowerCase() === trimmed.toLowerCase());
+    if (!match) {
+      // Not a known pack: show error, revert, keep dropdown open so the user
+      // can click a valid option.
+      if (fromBlur) {
+        toast.error('Please select a pack size from the list');
+      }
+      setText(value || '');
+      setOpen(true);
+      return;
+    }
+    setText(match.name);
+    onChange(match.name, { committed: true, variant_id: match.id });
     setOpen(false);
   };
 
@@ -101,32 +151,37 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
         type="text"
         value={text}
         onFocus={() => setOpen(true)}
-        onChange={(e) => { setText(e.target.value); setOpen(true); onChange(e.target.value, { committed: false }); }}
-        onBlur={() => { onChange(text, { committed: true }); }}
+        onChange={(e) => { setText(e.target.value); setOpen(true); }}
+        onBlur={() => { handleCommit(text, { fromBlur: true }); }}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') setOpen(false);
-          if (e.key === 'Enter') { e.preventDefault(); commit(text); }
+          if (e.key === 'Escape') { setText(value || ''); setOpen(false); }
+          if (e.key === 'Enter') { e.preventDefault(); handleCommit(text, { fromBlur: true }); }
         }}
-        placeholder="e.g. 500g"
+        placeholder="Pick a pack size"
         className="w-full h-7 px-2 border rounded text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
         data-testid={testId}
       />
       {open && suggestions.length > 0 && (
         <div className="absolute z-20 mt-0.5 left-0 right-0 bg-white border rounded-md shadow-lg max-h-52 overflow-y-auto text-xs">
-          {suggestions.map((s, i) => {
-            const isRecent = (recent || []).includes(s);
+          {suggestions.map((opt, i) => {
+            const isRecent = (recent || []).some(r => (r || '').toLowerCase() === (opt.name || '').toLowerCase());
             return (
               <button
                 type="button"
-                key={`${s}-${i}`}
+                key={`${opt.id}-${i}`}
                 className={`w-full text-left px-2 py-1 hover:bg-emerald-50 flex items-center justify-between ${isRecent ? 'bg-yellow-50' : ''}`}
-                onMouseDown={(e) => { e.preventDefault(); commit(s); }}
+                onMouseDown={(e) => { e.preventDefault(); handleCommit(opt.name); }}
               >
-                <span>{s}</span>
+                <span>{opt.name}</span>
                 {isRecent && <span className="text-[9px] text-yellow-700 font-medium">recent</span>}
               </button>
             );
           })}
+        </div>
+      )}
+      {open && suggestions.length === 0 && (
+        <div className="absolute z-20 mt-0.5 left-0 right-0 bg-white border rounded-md shadow-lg text-xs">
+          <div className="px-2 py-2 text-gray-500 italic">No pack size matches "{text}"</div>
         </div>
       )}
     </div>
@@ -330,7 +385,20 @@ export default function DispatchPlanning({ dailyReqDate }) {
           return p;
         }
       }
-      let newVariants = (p.variants || []).map((v, i) => (i === index ? { ...v, [field]: val } : v));
+      let newVariants = (p.variants || []).map((v, i) => {
+        if (i !== index) return v;
+        // When the variant name is committed from the dropdown, VariantCombobox
+        // passes { variant_id } alongside. Persist it so saved lines carry a
+        // real packaging FK (removes the empty-id regression on Dozen/Piece).
+        if (field === 'variant') {
+          const next = { ...v, variant: val };
+          if (opts && Object.prototype.hasOwnProperty.call(opts, 'variant_id')) {
+            next.variant_id = opts.variant_id || '';
+          }
+          return next;
+        }
+        return { ...v, [field]: val };
+      });
 
       // RULE 1: When user types planned_qty > 0 on the FIRST empty row and no
       // variant is set yet, auto-fill variant + MRP from yesterday's default
@@ -552,7 +620,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
     setDirty(true);
   };
 
-  const updateRetailerField = (pid, lineId, field, val) => {
+  const updateRetailerField = (pid, lineId, field, val, opts = {}) => {
     setProducts(prev => prev.map(p => {
       if (p.product_id !== pid) return p;
       const newRetailers = (p.retailers || []).map(r => {
@@ -560,11 +628,15 @@ export default function DispatchPlanning({ dailyReqDate }) {
         // If staff changes the retailer's variant to something different from
         // the product default, blank out the retailer's MRP so they must fill it.
         if (field === 'variant') {
+          // Capture variant_id when the combobox commits a packaging pick.
+          const vid = (opts && Object.prototype.hasOwnProperty.call(opts, 'variant_id'))
+            ? (opts.variant_id || '')
+            : r.variant_id;
           if (val && val !== (p.default_variant || '')) {
-            return { ...r, variant: val, mrp: '' };
+            return { ...r, variant: val, variant_id: vid, mrp: '' };
           }
           // Variant matches product default (or is blank) -> auto-fill MRP from default
-          return { ...r, variant: val, mrp: p.default_mrp };
+          return { ...r, variant: val, variant_id: vid, mrp: p.default_mrp };
         }
         return { ...r, [field]: val };
       });
@@ -1087,7 +1159,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
                                                 value={r.variant}
                                                 options={p.variant_options || []}
                                                 recent={p.recent_variants || []}
-                                                onChange={(v) => updateRetailerField(p.product_id, r.line_id, 'variant', v)}
+                                                onChange={(v, opts) => updateRetailerField(p.product_id, r.line_id, 'variant', v, opts)}
                                                 testId={`retailer-variant-${p.product_id}-${r.line_id}`}
                                               />
                                               {showAddBtn && (

@@ -24100,7 +24100,7 @@ export default function RetailerOrders() {
               : categoryModalRetailers;
 
             // Group by zone
-            const zoneOrder = ['Pune East', 'Pune East 1', 'Pune East 2', 'Pune South', 'Pune West', 'Unassigned'];
+            const zoneOrder = ['Pune East', 'Pune East 1', 'Pune East 2', 'Pune South', 'Pune South 1', 'Pune West', 'Unassigned'];
             const byZone = new Map();
             filtered.forEach(r => {
               const z = r.zone || 'Unassigned';

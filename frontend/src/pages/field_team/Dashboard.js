@@ -18,6 +18,17 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
 import RetailerDashboard from '../retailer/Dashboard';
 
+// Lifecycle category metadata (keeps card + modal + list grouping in sync).
+// Order drives card order AND the collapsible groups at the bottom of the page.
+const LIFECYCLE_CATEGORIES = [
+  { key: 'live', label: 'Live', shortLabel: 'Live Retailers', bgSoft: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-800', textMuted: 'text-emerald-600', dot: 'bg-emerald-500', icon: 'Activity', help: 'Delivered in last 15 days' },
+  { key: 'onboarded_not_live', label: 'Onboarded, Not Live', shortLabel: 'Onboarded, Not Live', bgSoft: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-800', textMuted: 'text-amber-600', dot: 'bg-amber-400', icon: 'UserCheck', help: '0 deliveries ever' },
+  { key: 'new', label: 'New', shortLabel: 'New Retailers', bgSoft: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', textMuted: 'text-indigo-600', dot: 'bg-indigo-500', icon: 'UserPlus', help: 'Onboarded ≤15d + delivered' },
+  { key: 'dormant', label: 'Dormant', shortLabel: 'Dormant Retailers', bgSoft: 'bg-rose-50', border: 'border-rose-200', text: 'text-rose-800', textMuted: 'text-rose-600', dot: 'bg-rose-500', icon: 'AlertTriangle', help: 'No delivery in last 15d' },
+  { key: 'churned', label: 'Churned', shortLabel: 'Churned Retailers', bgSoft: 'bg-gray-50', border: 'border-gray-300', text: 'text-gray-700', textMuted: 'text-gray-500', dot: 'bg-gray-400', icon: 'UserX', help: 'Not transacting' },
+];
+const LIFECYCLE_ICON_MAP = { Activity, UserPlus, UserCheck, UserX, AlertTriangle };
+
 export default function FieldTeamDashboard() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -56,6 +67,16 @@ export default function FieldTeamDashboard() {
   
   // Side menu
   const [sideMenuOpen, setSideMenuOpen] = useState(false);
+  // Hamburger "My Retailers" sub-section: category expand state + search box
+  const [sideMenuCategoryOpen, setSideMenuCategoryOpen] = useState({});
+  const [sideMenuSearch, setSideMenuSearch] = useState('');
+
+  // Lifecycle-category modal (opened by clicking any of the 6 breakdown cards)
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [categoryModalKey, setCategoryModalKey] = useState(null);
+
+  // Bottom retailer list: category collapse state. All categories start collapsed.
+  const [listCategoryOpen, setListCategoryOpen] = useState({});
 
   // Pending ticket count (small nudge badge on "My Tasks" button)
   const [pendingTicketCount, setPendingTicketCount] = useState(0);
@@ -725,6 +746,35 @@ export default function FieldTeamDashboard() {
       r.retailer_name?.toLowerCase().includes(term)
     );
   }, [assignedRetailers, searchTerm]);
+
+  // Group the (search-filtered) retailer list by lifecycle bucket. Each bucket
+  // keeps its own entry so the categories render collapsed by default and the
+  // user can expand what they need.
+  const groupedRetailersByCategory = useMemo(() => {
+    const groups = new Map();
+    LIFECYCLE_CATEGORIES.forEach(cat => groups.set(cat.key, []));
+    filteredRetailers.forEach(r => {
+      const bucket = r.bucket || 'onboarded_not_live';
+      if (!groups.has(bucket)) groups.set(bucket, []);
+      groups.get(bucket).push(r);
+    });
+    return groups;
+  }, [filteredRetailers]);
+
+  // Group all assigned retailers by category for the hamburger side menu. Uses
+  // the side-menu-local search box independently from the page search.
+  const sideMenuGroupedRetailers = useMemo(() => {
+    const q = (sideMenuSearch || '').trim().toLowerCase();
+    const groups = new Map();
+    LIFECYCLE_CATEGORIES.forEach(cat => groups.set(cat.key, []));
+    assignedRetailers.forEach(r => {
+      if (q && !(r.retailer_name || '').toLowerCase().includes(q)) return;
+      const bucket = r.bucket || 'onboarded_not_live';
+      if (!groups.has(bucket)) groups.set(bucket, []);
+      groups.get(bucket).push(r);
+    });
+    return groups;
+  }, [assignedRetailers, sideMenuSearch]);
 
   // Get selected retailer info
   const selectedRetailer = useMemo(() => {
@@ -1501,26 +1551,70 @@ export default function FieldTeamDashboard() {
               <span className="font-medium">My Tasks</span>
             </button>
             
-            {/* Assigned Retailers */}
+            {/* Assigned Retailers - grouped by lifecycle category + search */}
             <div className="mt-4 pt-4 border-t">
               <p className="px-4 py-2 text-sm font-semibold text-gray-500 uppercase">My Retailers</p>
-              {assignedRetailers.map(r => (
-                <button
-                  key={r.retailer_id}
-                  onClick={() => {
-                    setViewMode(r.retailer_id);
-                    setSideMenuOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg text-left transition-colors ${
-                    viewMode === r.retailer_id 
-                      ? 'bg-[#14532D] text-white' 
-                      : 'text-gray-700 hover:bg-gray-100'
-                  }`}
-                >
-                  <ShoppingCart size={18} />
-                  <span className="font-medium text-sm truncate">{r.retailer_name}</span>
-                </button>
-              ))}
+              <div className="px-3 pb-2">
+                <div className="relative">
+                  <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    value={sideMenuSearch}
+                    onChange={(e) => setSideMenuSearch(e.target.value)}
+                    placeholder="Search retailers..."
+                    className="w-full pl-7 pr-7 py-1.5 text-xs border rounded"
+                    data-testid="side-menu-retailer-search"
+                  />
+                  {sideMenuSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSideMenuSearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {LIFECYCLE_CATEGORIES.map(cat => {
+                const list = sideMenuGroupedRetailers.get(cat.key) || [];
+                if (list.length === 0 && !sideMenuSearch) return null;
+                if (list.length === 0 && sideMenuSearch) return null;
+                const expanded = sideMenuSearch ? true : !!sideMenuCategoryOpen[cat.key];
+                return (
+                  <div key={cat.key} className="px-2">
+                    <button
+                      type="button"
+                      onClick={() => setSideMenuCategoryOpen(prev => ({ ...prev, [cat.key]: !prev[cat.key] }))}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded ${cat.bgSoft} mb-1`}
+                      data-testid={`side-menu-cat-toggle-${cat.key}`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {expanded ? <ChevronDown size={12} className={cat.textMuted} /> : <ChevronUp size={12} className={cat.textMuted} />}
+                        <span className={`text-xs font-semibold ${cat.text}`}>{cat.label}</span>
+                      </span>
+                      <span className={`text-[10px] ${cat.text} bg-white/80 px-1.5 py-0.5 rounded-full`}>{list.length}</span>
+                    </button>
+                    {expanded && list.map(r => (
+                      <button
+                        key={r.retailer_id}
+                        onClick={() => {
+                          setViewMode(r.retailer_id);
+                          setSideMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-3 px-4 py-2 rounded-lg text-left transition-colors ${
+                          viewMode === r.retailer_id
+                            ? 'bg-[#14532D] text-white'
+                            : 'text-gray-700 hover:bg-gray-100'
+                        }`}
+                      >
+                        <ShoppingCart size={16} />
+                        <span className="font-medium text-xs truncate">{r.retailer_name}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
             </div>
             
             {/* Logout Button */}
@@ -1698,77 +1792,69 @@ export default function FieldTeamDashboard() {
           </div>
 
           {/* Summary Cards Row */}
-          {/* Retailer Breakdown Cards */}
-          <div className="grid grid-cols-4 gap-2 mb-3">
+          {/* Retailer Breakdown Cards: Total + 5 lifecycle buckets.
+              Clicking any lifecycle card opens the drill-down modal. */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
             <Card className="bg-blue-50 border-blue-200" data-testid="total-retailers-card">
               <CardContent className="p-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <div className="p-1.5 bg-blue-100 rounded">
                     <UserPlus className="w-3 h-3 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[9px] text-blue-700 font-medium uppercase">Total Retailers</p>
                     <p className="text-base font-bold text-blue-800">{portfolioSummary?.total_retailers || 0}</p>
                   </div>
                 </div>
               </CardContent>
             </Card>
-            
-            <Card className="bg-green-50 border-green-200" data-testid="active-retailers-card">
-              <CardContent className="p-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 bg-green-100 rounded">
-                    <UserCheck className="w-3 h-3 text-green-600" />
-                  </div>
-                  <div>
-                    <p className="text-[9px] text-green-700 font-medium uppercase">Active Retailers</p>
-                    <p className="text-base font-bold text-green-800">{portfolioSummary?.active_retailers || 0}</p>
-                    <button 
-                      onClick={() => setShowZeroOrdersModal(true)}
-                      className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer"
-                    >
-                      {zeroOrdersCount} Retailers with 0 Indents yesterday →
-                    </button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card className="bg-emerald-50 border-emerald-200" data-testid="live-retailers-card">
-              <CardContent className="p-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 bg-emerald-100 rounded">
-                    <Activity className="w-3 h-3 text-emerald-600" />
-                  </div>
-                  <div>
-                    <p className="text-[9px] text-emerald-700 font-medium uppercase">Live Retailers</p>
-                    <p className="text-base font-bold text-emerald-800">{portfolioSummary?.live_retailers || 0}</p>
-                    {(portfolioSummary?.pending_to_go_live || 0) > 0 && (
-                      <button 
-                        onClick={() => setShowPendingToGoLiveModal(true)}
-                        className="text-[9px] text-orange-600 hover:text-orange-800 hover:underline cursor-pointer"
-                      >
-                        {portfolioSummary.pending_to_go_live} Pending to go live →
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card className="bg-gray-50 border-gray-300" data-testid="churned-retailers-card">
-              <CardContent className="p-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-1.5 bg-gray-200 rounded">
-                    <UserX className="w-3 h-3 text-gray-600" />
-                  </div>
-                  <div>
-                    <p className="text-[9px] text-gray-600 font-medium uppercase">Churned Retailers</p>
-                    <p className="text-base font-bold text-gray-700">{portfolioSummary?.churned_retailers || 0}</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+
+            {LIFECYCLE_CATEGORIES.map(cat => {
+              const Icon = LIFECYCLE_ICON_MAP[cat.icon] || UserPlus;
+              const value = portfolioSummary?.[`${cat.key}_retailers`] ?? portfolioSummary?.[cat.key] ?? 0;
+              return (
+                <Card
+                  key={cat.key}
+                  className={`${cat.bgSoft} ${cat.border} cursor-pointer hover:ring-2 hover:ring-offset-1 transition`}
+                  onClick={() => { setCategoryModalKey(cat.key); setShowCategoryModal(true); }}
+                  data-testid={`ft-retailer-card-${cat.key}`}
+                >
+                  <CardContent className="p-2">
+                    <div className="flex items-start gap-2">
+                      <div className="p-1.5 bg-white/70 rounded">
+                        <Icon className={`w-3 h-3 ${cat.textMuted}`} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className={`text-[9px] ${cat.textMuted} font-medium uppercase truncate`}>{cat.shortLabel}</p>
+                        <p className={`text-base font-bold ${cat.text} underline decoration-dotted`}>{value}</p>
+                        <p className={`text-[9px] ${cat.textMuted} truncate`}>{cat.help}</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* Contextual chips kept from the old 4-card version so the Zero
+              Indents link + Pending-to-go-live link remain discoverable. */}
+          <div className="flex items-center gap-4 flex-wrap text-[10px] -mt-2 mb-3">
+            {zeroOrdersCount > 0 && (
+              <button
+                onClick={() => setShowZeroOrdersModal(true)}
+                className="text-red-600 hover:text-red-800 hover:underline cursor-pointer"
+              >
+                {zeroOrdersCount} Retailers with 0 Indents yesterday →
+              </button>
+            )}
+            {(portfolioSummary?.pending_to_go_live || 0) > 0 && (
+              <button
+                onClick={() => setShowPendingToGoLiveModal(true)}
+                className="text-orange-600 hover:text-orange-800 hover:underline cursor-pointer"
+              >
+                {portfolioSummary.pending_to_go_live} Pending to go live →
+              </button>
+            )}
           </div>
 
           {/* Financial Summary Cards */}
@@ -2057,14 +2143,39 @@ export default function FieldTeamDashboard() {
             </div>
           </div>
 
-          {/* Retailer Mini Cards */}
+          {/* Retailer Mini Cards grouped by lifecycle category. Groups collapse
+              by default. Clicking a group header toggles that section. */}
           <div className="space-y-3">
             {filteredRetailers.length === 0 ? (
               <Card className="bg-white p-6 text-center text-gray-500">
-                No retailers assigned to you
+                {searchTerm ? 'No retailers match your search' : 'No retailers assigned to you'}
               </Card>
             ) : (
-              filteredRetailers.map(retailer => (
+              LIFECYCLE_CATEGORIES.map(cat => {
+                const list = groupedRetailersByCategory.get(cat.key) || [];
+                if (list.length === 0) return null;
+                // When the user is searching, auto-expand every group that has
+                // at least one match. Otherwise honour the manual toggle state.
+                const expanded = searchTerm ? true : !!listCategoryOpen[cat.key];
+                return (
+                  <div key={cat.key} className={`rounded-lg border ${cat.border} overflow-hidden`} data-testid={`ft-list-group-${cat.key}`}>
+                    <button
+                      type="button"
+                      onClick={() => setListCategoryOpen(prev => ({ ...prev, [cat.key]: !prev[cat.key] }))}
+                      className={`w-full flex items-center justify-between px-3 py-2 ${cat.bgSoft} hover:brightness-95 transition`}
+                      data-testid={`ft-list-group-toggle-${cat.key}`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {expanded ? <ChevronDown size={14} className={cat.textMuted} /> : <ChevronUp size={14} className={cat.textMuted} />}
+                        <span className={`w-2 h-2 rounded-full ${cat.dot}`} />
+                        <span className={`text-sm font-semibold ${cat.text}`}>{cat.label}</span>
+                        <span className={`text-[10px] ${cat.textMuted}`}>{cat.help}</span>
+                      </span>
+                      <span className={`text-xs ${cat.text} bg-white/70 px-2 py-0.5 rounded-full`}>{list.length}</span>
+                    </button>
+                    {expanded && (
+                      <div className="space-y-2 p-2 bg-white">
+                        {list.map(retailer => (
                 <Card 
                   key={retailer.retailer_id} 
                   className="bg-white overflow-hidden"
@@ -2180,7 +2291,12 @@ export default function FieldTeamDashboard() {
                     </div>
                   )}
                 </Card>
-              ))
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
@@ -3162,6 +3278,71 @@ export default function FieldTeamDashboard() {
           </div>
         )}
 
+        {/* Lifecycle-category modal (New / Dormant / Live / Onboarded-not-Live / Churned)
+            Opened from any of the 6 retailer breakdown cards. Field team sees a
+            flat list filtered to their assigned retailers. */}
+        <Dialog open={showCategoryModal} onOpenChange={setShowCategoryModal}>
+          <DialogContent className="max-w-lg max-h-[85vh] overflow-hidden flex flex-col">
+            <DialogHeader>
+              {(() => {
+                const cat = LIFECYCLE_CATEGORIES.find(c => c.key === categoryModalKey);
+                const Icon = cat ? (LIFECYCLE_ICON_MAP[cat.icon] || UserPlus) : UserPlus;
+                const list = cat ? (groupedRetailersByCategory.get(cat.key) || []).concat() : [];
+                // When open from the card we show ALL assigned retailers in this
+                // bucket, not just the search-filtered ones. Pull straight from
+                // assignedRetailers so the modal count matches the card.
+                const fullList = cat
+                  ? assignedRetailers.filter(r => (r.bucket || 'onboarded_not_live') === cat.key)
+                  : list;
+                return (
+                  <>
+                    <DialogTitle className={`flex items-center gap-2 ${cat?.text || 'text-gray-700'}`}>
+                      <Icon size={20} />
+                      {cat ? cat.shortLabel : 'Retailers'} ({fullList.length})
+                    </DialogTitle>
+                    {cat && <p className="text-xs text-gray-500 mt-1">{cat.help}</p>}
+                  </>
+                );
+              })()}
+            </DialogHeader>
+            {(() => {
+              const cat = LIFECYCLE_CATEGORIES.find(c => c.key === categoryModalKey);
+              const fullList = cat
+                ? assignedRetailers.filter(r => (r.bucket || 'onboarded_not_live') === cat.key)
+                : [];
+              if (fullList.length === 0) {
+                return <p className="text-center text-gray-400 py-10 text-sm">No retailers in this category.</p>;
+              }
+              return (
+                <div className="overflow-y-auto flex-1 divide-y">
+                  {fullList.map(r => (
+                    <button
+                      key={r.retailer_id}
+                      onClick={() => {
+                        setShowCategoryModal(false);
+                        handleViewRetailer(r.retailer_id);
+                      }}
+                      className="w-full flex items-center justify-between p-3 hover:bg-gray-50 text-left"
+                      data-testid={`ft-category-modal-row-${r.retailer_id}`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-sm text-gray-800 truncate">{r.retailer_name}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {r.upfront_percentage || 0}% Upfront · {r.commission_percentage || 0}% Comm.
+                        </p>
+                      </div>
+                      <div className="text-right ml-2">
+                        <p className="text-xs text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
+                        <p className="text-[10px] text-gray-400">Payable Now</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
+          </DialogContent>
+        </Dialog>
+
         {/* Pending to Go Live Modal */}
         <Dialog open={showPendingToGoLiveModal} onOpenChange={setShowPendingToGoLiveModal}>
           <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
@@ -3174,7 +3355,6 @@ export default function FieldTeamDashboard() {
             <p className="text-sm text-gray-500 mb-3">
               Your assigned retailers who have not received their first invoice yet.
             </p>
-            
             {loadingPendingRetailers ? (
               <div className="flex items-center justify-center py-8">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-600"></div>

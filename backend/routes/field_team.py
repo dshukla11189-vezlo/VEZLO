@@ -17,6 +17,11 @@ from dependencies import (
 )
 from models import RetailerIndentCreate, RetailerIndentItem
 from routes.retailer_portal import compute_retailer_payment_details, compute_retailer_payment_summary, attach_credit_notes_to_rejections, overlay_canonical_variant_names
+from utils.retailers import (
+    classify_retailer_lifecycle,
+    recent_invoice_cutoff_iso,
+    RETAILER_LIFECYCLE_CATEGORIES,
+)
 
 router = APIRouter(tags=["field_team"])
 
@@ -110,7 +115,7 @@ async def get_field_team_portfolio_summary(
     # Get all retailers assigned to this field team member
     retailers = await db.users.find(
         {"role": "retailer", "assigned_to": field_team_id},
-        {"_id": 0, "id": 1, "name": 1, "company_name": 1, "upfront_collection_percentage": 1, "commission_percentage": 1, "status": 1}
+        {"_id": 0, "id": 1, "name": 1, "company_name": 1, "upfront_collection_percentage": 1, "commission_percentage": 1, "status": 1, "created_at": 1, "zone": 1}
     ).to_list(500)
     
     if not retailers:
@@ -119,6 +124,11 @@ async def get_field_team_portfolio_summary(
             "total_retailers": 0,
             "active_retailers": 0,
             "churned_retailers": 0,
+            "live_retailers": 0,
+            "new_retailers": 0,
+            "dormant_retailers": 0,
+            "onboarded_not_live": 0,
+            "pending_to_go_live": 0,
             "summary": {
                 "total_outstanding": 0,
                 "immediately_payable": 0,
@@ -265,37 +275,53 @@ async def get_field_team_portfolio_summary(
             "overdue": round(retailer_overdue, 2),
             "pending_indents": indents_by_retailer.get(rid, 0),
             "today_dispatches": dispatches_by_retailer.get(rid, {}).get("count", 0),
-            "today_dispatch_value": round(dispatches_by_retailer.get(rid, {}).get("value", 0), 2)
+            "today_dispatch_value": round(dispatches_by_retailer.get(rid, {}).get("value", 0), 2),
+            "created_at": retailer.get("created_at"),
+            "zone": retailer.get("zone") or "Unassigned",
         })
     
     # Sort by outstanding (descending)
     retailer_summaries.sort(key=lambda x: x["outstanding"], reverse=True)
     
-    # Count active vs churned
-    active_count = sum(1 for r in retailers if r.get("status", "active") == "active")
+    # ---- Lifecycle classification (New / Dormant / Live / Onboarded-not-Live / Churned) ----
+    # Fetch invoice sets once and reuse. "Delivery" = retailer_invoices row.
+    today_ist = get_ist_today()
+    cutoff_iso = recent_invoice_cutoff_iso(today_ist)
+    delivered_ever = set(await db.retailer_invoices.distinct(
+        "retailer_id", {"retailer_id": {"$in": retailer_ids}}
+    ))
+    delivered_recent = set(await db.retailer_invoices.distinct(
+        "retailer_id",
+        {"retailer_id": {"$in": retailer_ids}, "invoice_date": {"$gte": cutoff_iso}},
+    ))
+
+    lifecycle_counts = {k: 0 for k in RETAILER_LIFECYCLE_CATEGORIES}
+    bucket_by_rid: dict = {}
+    for r in retailers:
+        bucket = classify_retailer_lifecycle(
+            r, today=today_ist,
+            delivered_ever=delivered_ever,
+            delivered_recent=delivered_recent,
+        )
+        lifecycle_counts[bucket] += 1
+        bucket_by_rid[r["id"]] = bucket
+
+    # Attach bucket to each retailer_summary row so the UI can group / collapse by it.
+    for row in retailer_summaries:
+        row["bucket"] = bucket_by_rid.get(row["retailer_id"], "onboarded_not_live")
+
+    active_count = sum(1 for r in retailers if (r.get("status") or "active").lower() != "churned")
     churned_count = len(retailers) - active_count
-    
-    # Count live retailers (active + has at least 1 invoice)
-    # Get all retailer_ids that have at least one invoice
-    retailers_with_invoices = await db.retailer_invoices.distinct(
-        "retailer_id", 
-        {"retailer_id": {"$in": retailer_ids}}
-    )
-    retailers_with_invoices_set = set(retailers_with_invoices)
-    
-    live_count = sum(
-        1 for r in retailers 
-        if r.get("status", "active") == "active" and r["id"] in retailers_with_invoices_set
-    )
-    
-    # Pending to go live = active but no invoice
-    pending_to_go_live = active_count - live_count
+    pending_to_go_live = lifecycle_counts["onboarded_not_live"]
     
     return {
         "field_team_id": field_team_id,
         "total_retailers": len(retailers),
         "active_retailers": active_count,
-        "live_retailers": live_count,
+        "live_retailers": lifecycle_counts["live"],
+        "new_retailers": lifecycle_counts["new"],
+        "dormant_retailers": lifecycle_counts["dormant"],
+        "onboarded_not_live": lifecycle_counts["onboarded_not_live"],
         "churned_retailers": churned_count,
         "pending_to_go_live": pending_to_go_live,
         "summary": {

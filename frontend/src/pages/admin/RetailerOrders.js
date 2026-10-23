@@ -314,6 +314,16 @@ export default function RetailerOrders() {
   const [showPendingToGoLiveModal, setShowPendingToGoLiveModal] = useState(false);
   const [pendingToGoLiveRetailers, setPendingToGoLiveRetailers] = useState([]);
   const [loadingPendingRetailers, setLoadingPendingRetailers] = useState(false);
+
+  // Lifecycle-category modal (New / Dormant / Live / Onboarded-not-Live / Churned)
+  // Opened by clicking any of the 6 retailer-breakdown cards. Lists retailers in
+  // the selected bucket grouped under their zone.
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [categoryModalKey, setCategoryModalKey] = useState(null); // 'new'|'dormant'|'live'|'onboarded_not_live'|'churned'
+  const [categoryModalRetailers, setCategoryModalRetailers] = useState([]);
+  const [categoryModalLoading, setCategoryModalLoading] = useState(false);
+  const [categoryZoneExpanded, setCategoryZoneExpanded] = useState({});
+  const [categoryModalSearch, setCategoryModalSearch] = useState('');
   
   // Zero indents yesterday modal
   const [showZeroOrdersModal, setShowZeroOrdersModal] = useState(false);
@@ -996,6 +1006,25 @@ export default function RetailerOrders() {
       setRetailerStats(response.data);
     } catch (error) {
       console.error('Failed to load retailer stats:', error);
+    }
+  }, []);
+
+  // Load retailers in a lifecycle category and open the modal (zone-grouped).
+  const openCategoryModal = useCallback(async (categoryKey) => {
+    setCategoryModalKey(categoryKey);
+    setShowCategoryModal(true);
+    setCategoryModalLoading(true);
+    setCategoryModalRetailers([]);
+    setCategoryZoneExpanded({});
+    setCategoryModalSearch('');
+    try {
+      const response = await api.get(`/api/retailers-by-category/${categoryKey}`);
+      setCategoryModalRetailers(response.data.retailers || []);
+    } catch (error) {
+      console.error('Failed to load retailers in category', categoryKey, error);
+      toast.error('Failed to load retailers');
+    } finally {
+      setCategoryModalLoading(false);
     }
   }, []);
 
@@ -11076,74 +11105,117 @@ export default function RetailerOrders() {
         
         {/* Retailer Summary Cards */}
         {retailerStats && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+            {/* Total Retailers */}
             <Card className="bg-blue-50 border-blue-200">
               <CardContent className="p-3">
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <div className="p-2 bg-blue-100 rounded-lg">
                     <UserPlus className="w-4 h-4 text-blue-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[10px] text-blue-700 font-medium uppercase">Total Retailers</p>
-                    <p className="text-xl font-bold text-blue-800">{retailerStats.total_onboarded}</p>
+                    <p className="text-xl font-bold text-blue-800">{retailerStats.total_onboarded || 0}</p>
                   </div>
                 </div>
               </CardContent>
             </Card>
-            
-            <Card className="bg-green-50 border-green-200">
+
+            {/* Live Retailers */}
+            <Card className="bg-emerald-50 border-emerald-200 cursor-pointer hover:ring-2 hover:ring-emerald-300 transition" onClick={() => openCategoryModal('live')} data-testid="retailer-card-live">
               <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-green-100 rounded-lg">
-                    <UserCheck className="w-4 h-4 text-green-600" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-green-700 font-medium uppercase">Active Retailers</p>
-                    <p className="text-xl font-bold text-green-800">{retailerStats.active_retailers}</p>
-                    <button 
-                      onClick={() => setShowZeroOrdersModal(true)}
-                      className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer"
-                    >
-                      {zeroOrdersCount} Retailers with 0 Indents yesterday →
-                    </button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card className="bg-emerald-50 border-emerald-200">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   <div className="p-2 bg-emerald-100 rounded-lg">
                     <Activity className="w-4 h-4 text-emerald-600" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[10px] text-emerald-700 font-medium uppercase">Live Retailers</p>
-                    <p className="text-xl font-bold text-emerald-800">{retailerStats.live_retailers}</p>
-                    <button 
-                      onClick={() => setShowPendingToGoLiveModal(true)}
-                      className="text-[9px] text-orange-600 hover:text-orange-800 hover:underline cursor-pointer"
-                    >
-                      {retailerStats.pending_to_go_live || 0} Pending to go live →
-                    </button>
+                    <p className="text-xl font-bold text-emerald-800 underline decoration-dotted">{retailerStats.live_retailers || 0}</p>
+                    <p className="text-[9px] text-emerald-600 mt-0.5">Delivered in last 15 days</p>
                   </div>
                 </div>
               </CardContent>
             </Card>
-            
-            <Card className="bg-gray-50 border-gray-300">
+
+            {/* Onboarded but not Live (was "Active Retailers") */}
+            <Card className="bg-amber-50 border-amber-200 cursor-pointer hover:ring-2 hover:ring-amber-300 transition" onClick={() => openCategoryModal('onboarded_not_live')} data-testid="retailer-card-onboarded-not-live">
               <CardContent className="p-3">
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
+                  <div className="p-2 bg-amber-100 rounded-lg">
+                    <UserCheck className="w-4 h-4 text-amber-600" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-amber-700 font-medium uppercase">Onboarded, Not Live</p>
+                    <p className="text-xl font-bold text-amber-800 underline decoration-dotted">{retailerStats.onboarded_not_live || 0}</p>
+                    <p className="text-[9px] text-amber-600 mt-0.5">0 deliveries ever</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* New Retailers */}
+            <Card className="bg-indigo-50 border-indigo-200 cursor-pointer hover:ring-2 hover:ring-indigo-300 transition" onClick={() => openCategoryModal('new')} data-testid="retailer-card-new">
+              <CardContent className="p-3">
+                <div className="flex items-start gap-2">
+                  <div className="p-2 bg-indigo-100 rounded-lg">
+                    <UserPlus className="w-4 h-4 text-indigo-600" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-indigo-700 font-medium uppercase">New Retailers</p>
+                    <p className="text-xl font-bold text-indigo-800 underline decoration-dotted">{retailerStats.new_retailers || 0}</p>
+                    <p className="text-[9px] text-indigo-600 mt-0.5">Onboarded ≤15d + delivered</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Dormant */}
+            <Card className="bg-rose-50 border-rose-200 cursor-pointer hover:ring-2 hover:ring-rose-300 transition" onClick={() => openCategoryModal('dormant')} data-testid="retailer-card-dormant">
+              <CardContent className="p-3">
+                <div className="flex items-start gap-2">
+                  <div className="p-2 bg-rose-100 rounded-lg">
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-rose-700 font-medium uppercase">Dormant</p>
+                    <p className="text-xl font-bold text-rose-800 underline decoration-dotted">{retailerStats.dormant_retailers || 0}</p>
+                    <p className="text-[9px] text-rose-600 mt-0.5">No delivery in last 15d</p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Churned */}
+            <Card className="bg-gray-50 border-gray-300 cursor-pointer hover:ring-2 hover:ring-gray-300 transition" onClick={() => openCategoryModal('churned')} data-testid="retailer-card-churned">
+              <CardContent className="p-3">
+                <div className="flex items-start gap-2">
                   <div className="p-2 bg-gray-200 rounded-lg">
                     <UserX className="w-4 h-4 text-gray-600" />
                   </div>
-                  <div>
-                    <p className="text-[10px] text-gray-600 font-medium uppercase">Churned Retailers</p>
-                    <p className="text-xl font-bold text-gray-700">{retailerStats.churned_retailers}</p>
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-gray-600 font-medium uppercase">Churned</p>
+                    <p className="text-xl font-bold text-gray-700 underline decoration-dotted">{retailerStats.churned_retailers || 0}</p>
+                    <p className="text-[9px] text-gray-500 mt-0.5">Not transacting</p>
                   </div>
                 </div>
               </CardContent>
             </Card>
+          </div>
+        )}
+
+        {/* Secondary row: contextual chips kept from the old 4-card view */}
+        {retailerStats && (
+          <div className="flex items-center gap-3 flex-wrap text-xs text-gray-600 -mt-2 mb-3">
+            {zeroOrdersCount > 0 && (
+              <button onClick={() => setShowZeroOrdersModal(true)} className="text-red-600 hover:text-red-800 hover:underline cursor-pointer" data-testid="zero-indents-yesterday-link">
+                {zeroOrdersCount} Retailers with 0 Indents yesterday →
+              </button>
+            )}
+            {(retailerStats.onboarded_not_live || 0) > 0 && (
+              <button onClick={() => setShowPendingToGoLiveModal(true)} className="text-orange-600 hover:text-orange-800 hover:underline cursor-pointer">
+                {retailerStats.onboarded_not_live} Pending to go live →
+              </button>
+            )}
           </div>
         )}
         
@@ -23967,6 +24039,129 @@ export default function RetailerOrders() {
               </table>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Lifecycle-category modal (New / Dormant / Live / Onboarded-not-Live / Churned)
+          Opened from any of the 6 retailer breakdown cards; retailers are grouped
+          under their zone. */}
+      <Dialog open={showCategoryModal} onOpenChange={(open) => {
+        setShowCategoryModal(open);
+        if (!open) { setCategoryZoneExpanded({}); setCategoryModalSearch(''); }
+      }}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {(() => {
+                const meta = {
+                  live: { label: 'Live Retailers', color: 'text-emerald-700', Icon: Activity },
+                  new: { label: 'New Retailers', color: 'text-indigo-700', Icon: UserPlus },
+                  dormant: { label: 'Dormant Retailers', color: 'text-rose-700', Icon: AlertTriangle },
+                  onboarded_not_live: { label: 'Onboarded, Not Live', color: 'text-amber-700', Icon: UserCheck },
+                  churned: { label: 'Churned Retailers', color: 'text-gray-700', Icon: UserX },
+                }[categoryModalKey] || { label: 'Retailers', color: 'text-gray-700', Icon: UserPlus };
+                const Icon = meta.Icon;
+                return (
+                  <span className={`flex items-center gap-2 ${meta.color}`}>
+                    <Icon size={20} />
+                    {meta.label} ({categoryModalRetailers.length})
+                  </span>
+                );
+              })()}
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="relative mb-2">
+            <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              type="text"
+              placeholder="Search by name, area or zone..."
+              value={categoryModalSearch}
+              onChange={(e) => setCategoryModalSearch(e.target.value)}
+              className="w-full pl-7 pr-2 py-1.5 text-sm border rounded"
+              data-testid="category-modal-search"
+            />
+          </div>
+
+          {categoryModalLoading ? (
+            <div className="flex items-center justify-center py-10">
+              <div className="animate-spin rounded-full h-7 w-7 border-b-2 border-gray-600"></div>
+            </div>
+          ) : categoryModalRetailers.length === 0 ? (
+            <div className="text-center py-10 text-gray-500 text-sm">No retailers in this category.</div>
+          ) : (() => {
+            const q = (categoryModalSearch || '').trim().toLowerCase();
+            const filtered = q
+              ? categoryModalRetailers.filter(r =>
+                  (r.name || '').toLowerCase().includes(q) ||
+                  (r.area || '').toLowerCase().includes(q) ||
+                  (r.zone || '').toLowerCase().includes(q)
+                )
+              : categoryModalRetailers;
+
+            // Group by zone
+            const zoneOrder = ['Pune East', 'Pune East 1', 'Pune East 2', 'Pune South', 'Pune West', 'Unassigned'];
+            const byZone = new Map();
+            filtered.forEach(r => {
+              const z = r.zone || 'Unassigned';
+              if (!byZone.has(z)) byZone.set(z, []);
+              byZone.get(z).push(r);
+            });
+            const zones = Array.from(byZone.keys()).sort((a, b) => {
+              const ia = zoneOrder.indexOf(a); const ib = zoneOrder.indexOf(b);
+              if (ia !== -1 && ib !== -1) return ia - ib;
+              if (ia !== -1) return -1;
+              if (ib !== -1) return 1;
+              return a.localeCompare(b);
+            });
+            // Auto-expand matching zones when searching
+            const searchActive = q.length > 0;
+            return (
+              <div className="overflow-y-auto flex-1 space-y-2">
+                {zones.map(z => {
+                  const list = byZone.get(z);
+                  const expanded = searchActive ? true : !!categoryZoneExpanded[z];
+                  return (
+                    <div key={z} className="border rounded" data-testid={`category-zone-${z.replace(/\s+/g,'-')}`}>
+                      <button
+                        type="button"
+                        onClick={() => setCategoryZoneExpanded(prev => ({ ...prev, [z]: !prev[z] }))}
+                        className="w-full flex items-center justify-between px-3 py-2 bg-gray-50 hover:bg-gray-100 text-left"
+                      >
+                        <span className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          {z}
+                          <span className="text-[11px] bg-white text-gray-700 border px-1.5 py-0.5 rounded-full">{list.length}</span>
+                        </span>
+                      </button>
+                      {expanded && (
+                        <table className="w-full text-xs">
+                          <thead className="bg-gray-50 text-gray-500">
+                            <tr>
+                              <th className="p-2 text-left w-10">#</th>
+                              <th className="p-2 text-left">Name</th>
+                              <th className="p-2 text-left">Area</th>
+                              <th className="p-2 text-left">Assigned To</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {list.map((r, idx) => (
+                              <tr key={r.id} className="border-t hover:bg-blue-50">
+                                <td className="p-2 text-gray-500">{idx + 1}</td>
+                                <td className="p-2 font-medium text-gray-800">{r.name}</td>
+                                <td className="p-2 text-gray-600">{r.area || '-'}</td>
+                                <td className="p-2 text-gray-600">{r.assigned_to || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

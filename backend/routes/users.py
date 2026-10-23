@@ -22,6 +22,17 @@ from models import (
     RegisterRequest,
     UserUpdate,
 )
+from utils.retailers import (
+    classify_retailer_lifecycle,
+    recent_invoice_cutoff_iso,
+    RETAILER_LIFECYCLE_CATEGORIES,
+)
+
+
+def _get_ist_today():
+    """Today in IST — kept local to avoid a cross-module dependency."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    return datetime.now(ist).date()
 
 logger = logging.getLogger(__name__)
 
@@ -449,49 +460,173 @@ async def get_assignable_users(current_user: dict = Depends(get_current_user)):
 @router.get("/retailer-stats")
 async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
     """
-    Get retailer summary statistics for admin dashboard.
-    Returns:
-    - total_onboarded: Total count of all retailers
-    - active_retailers: Retailers with status="active"
-    - live_retailers: Active retailers with at least 1 invoice
-    - churned_retailers: Retailers with status="churned"
+    Get retailer summary statistics for admin dashboard. Returns the full
+    lifecycle breakdown:
+      - total_onboarded
+      - live_retailers           (active, delivered within last 15 days, onboarded >15d ago)
+      - new_retailers            (active, delivered at least once, onboarded <=15d ago)
+      - dormant_retailers        (active, delivered before, nothing in last 15 days, onboarded >15d ago)
+      - onboarded_not_live       (active, zero deliveries ever) - also returned as active_retailers / pending_to_go_live for backwards compat
+      - churned_retailers
     """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
-    
-    # Get all retailers
+
     retailers = await db.users.find(
         {"role": "retailer"},
-        {"_id": 0, "id": 1, "status": 1}
+        {"_id": 0, "id": 1, "status": 1, "created_at": 1}
     ).to_list(10000)
-    
+
     total_onboarded = len(retailers)
     retailer_ids = [r["id"] for r in retailers]
-    
-    # Count active and churned
-    active_retailers = sum(1 for r in retailers if r.get("status", "active") == "active")
-    churned_retailers = sum(1 for r in retailers if r.get("status") == "churned")
-    
-    # Get retailers with at least 1 invoice (for live count)
-    retailers_with_invoices = await db.retailer_invoices.distinct(
+
+    today = _get_ist_today()
+    cutoff_iso = recent_invoice_cutoff_iso(today)
+
+    delivered_ever = set(await db.retailer_invoices.distinct(
+        "retailer_id", {"retailer_id": {"$in": retailer_ids}}
+    ))
+    delivered_recent = set(await db.retailer_invoices.distinct(
         "retailer_id",
-        {"retailer_id": {"$in": retailer_ids}}
-    )
-    retailers_with_invoices_set = set(retailers_with_invoices)
-    
-    # Live = active + has invoice
-    live_retailers = sum(
-        1 for r in retailers
-        if r.get("status", "active") == "active" and r["id"] in retailers_with_invoices_set
-    )
-    
+        {"retailer_id": {"$in": retailer_ids}, "invoice_date": {"$gte": cutoff_iso}}
+    ))
+
+    counts = {k: 0 for k in RETAILER_LIFECYCLE_CATEGORIES}
+    active_count = 0
+    for r in retailers:
+        bucket = classify_retailer_lifecycle(
+            r, today=today,
+            delivered_ever=delivered_ever,
+            delivered_recent=delivered_recent,
+        )
+        counts[bucket] = counts.get(bucket, 0) + 1
+        if bucket != "churned":
+            active_count += 1
+
     return {
         "total_onboarded": total_onboarded,
-        "active_retailers": active_retailers,
-        "live_retailers": live_retailers,
-        "churned_retailers": churned_retailers,
-        "pending_to_go_live": active_retailers - live_retailers
+        "live_retailers": counts["live"],
+        "new_retailers": counts["new"],
+        "dormant_retailers": counts["dormant"],
+        "onboarded_not_live": counts["onboarded_not_live"],
+        "churned_retailers": counts["churned"],
+        # Backwards-compat aliases kept so older UI consumers still render.
+        "active_retailers": active_count,
+        "pending_to_go_live": counts["onboarded_not_live"],
     }
+
+
+@router.get("/retailers-by-category/{category}")
+async def get_retailers_by_category(
+    category: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    List retailers belonging to a lifecycle category. Admin/staff see all
+    retailers; field team members see only those assigned to them. Each row
+    carries the fields needed for the admin zone-grouped modal and the field
+    team flat list.
+    """
+    if current_user["role"] not in ["admin", "staff", "field_team"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    if category not in RETAILER_LIFECYCLE_CATEGORIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid category. Must be one of {list(RETAILER_LIFECYCLE_CATEGORIES)}",
+        )
+
+    query: dict = {"role": "retailer"}
+    if current_user["role"] == "field_team":
+        query["assigned_to"] = current_user.get("user_id") or current_user.get("id")
+
+    retailers = await db.users.find(
+        query,
+        {
+            "_id": 0,
+            "id": 1,
+            "name": 1,
+            "company_name": 1,
+            "email": 1,
+            "contact": 1,
+            "city": 1,
+            "area": 1,
+            "zone": 1,
+            "status": 1,
+            "created_at": 1,
+            "assigned_to": 1,
+            "upfront_collection_percentage": 1,
+            "commission_percentage": 1,
+        },
+    ).to_list(10000)
+
+    retailer_ids = [r["id"] for r in retailers]
+    today = _get_ist_today()
+    cutoff_iso = recent_invoice_cutoff_iso(today)
+
+    delivered_ever = set(await db.retailer_invoices.distinct(
+        "retailer_id", {"retailer_id": {"$in": retailer_ids}}
+    ))
+    delivered_recent = set(await db.retailer_invoices.distinct(
+        "retailer_id",
+        {"retailer_id": {"$in": retailer_ids}, "invoice_date": {"$gte": cutoff_iso}}
+    ))
+
+    # For admin/staff responses, resolve assigned_to -> field team member name
+    field_team_name_map: dict = {}
+    if current_user["role"] in ["admin", "staff"]:
+        fts = await db.users.find(
+            {"role": "field_team"},
+            {"_id": 0, "id": 1, "email": 1, "name": 1},
+        ).to_list(1000)
+        for ft in fts:
+            display = ft.get("name") or ft.get("email", "")
+            if ft.get("id"):
+                field_team_name_map[ft["id"]] = display
+            if ft.get("email"):
+                field_team_name_map[ft["email"]] = display
+
+    out = []
+    for r in retailers:
+        bucket = classify_retailer_lifecycle(
+            r, today=today,
+            delivered_ever=delivered_ever,
+            delivered_recent=delivered_recent,
+        )
+        if bucket != category:
+            continue
+
+        assigned_raw = r.get("assigned_to") or ""
+        if current_user["role"] in ["admin", "staff"]:
+            if isinstance(assigned_raw, list):
+                assigned_display = ", ".join(
+                    [field_team_name_map.get(a, a) for a in assigned_raw if a]
+                ) or "-"
+            elif assigned_raw:
+                assigned_display = field_team_name_map.get(assigned_raw, assigned_raw)
+            else:
+                assigned_display = "-"
+        else:
+            assigned_display = ""
+
+        display_name = r.get("company_name") or r.get("name") or r.get("email") or r["id"]
+        out.append({
+            "id": r["id"],
+            "name": display_name,
+            "email": r.get("email", ""),
+            "contact": r.get("contact", ""),
+            "city": r.get("city", ""),
+            "area": r.get("area", ""),
+            "zone": r.get("zone") or "Unassigned",
+            "status": (r.get("status") or "active"),
+            "created_at": r.get("created_at"),
+            "upfront_percentage": r.get("upfront_collection_percentage", 50),
+            "commission_percentage": r.get("commission_percentage", 0),
+            "assigned_to": assigned_display,
+        })
+
+    out.sort(key=lambda x: (x["zone"], (x["name"] or "").lower()))
+    return {"category": category, "count": len(out), "retailers": out}
 
 
 @router.get("/retailers-pending-to-go-live")

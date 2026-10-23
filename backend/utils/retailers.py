@@ -1,7 +1,86 @@
 """
 Retailer utility functions for filtering and validation.
 """
-from typing import List, Dict, Any
+from datetime import date, datetime, timedelta
+from typing import Dict, Iterable, List, Any, Set
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle classification (used by admin retailer-stats + field team portfolio)
+# ---------------------------------------------------------------------------
+# Mutually-exclusive buckets so every retailer falls into exactly one of these:
+#   churned             - status == 'churned'
+#   onboarded_not_live  - status active, zero deliveries ever
+#   new                 - status active, onboarded <= 15 days ago AND >= 1 delivery
+#   dormant             - status active, onboarded > 15 days ago, delivered before but
+#                         zero deliveries in the last 15 days
+#   live                - status active, onboarded > 15 days ago, >= 1 delivery in the
+#                         last 15 days
+# "Delivery" is defined as an issued retailer_invoice (per PO call).
+RETAILER_LIFECYCLE_CATEGORIES = (
+    "live",
+    "new",
+    "onboarded_not_live",
+    "dormant",
+    "churned",
+)
+
+# Window used for the "new" and "dormant" definitions (in days)
+LIFECYCLE_WINDOW_DAYS = 15
+
+
+def _as_date(value) -> date | None:
+    """Coerce a Mongo-stored date-ish value (datetime | ISO string) into a date."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return datetime.fromisoformat(str(value)[:10]).date()
+    except Exception:
+        return None
+
+
+def classify_retailer_lifecycle(
+    retailer: Dict[str, Any],
+    *,
+    today: date,
+    delivered_ever: Set[str],
+    delivered_recent: Set[str],
+    window_days: int = LIFECYCLE_WINDOW_DAYS,
+) -> str:
+    """
+    Return the lifecycle bucket for a single retailer.
+
+    delivered_ever   -> set of retailer ids that have at least one invoice all-time
+    delivered_recent -> set of retailer ids with an invoice in the last `window_days`
+    """
+    status = (retailer.get("status") or "active").lower()
+    if status == "churned":
+        return "churned"
+
+    rid = retailer.get("id")
+    has_delivered = rid in delivered_ever
+    has_recent = rid in delivered_recent
+
+    if not has_delivered:
+        return "onboarded_not_live"
+
+    created = _as_date(retailer.get("created_at")) or today
+    is_new_window = (today - created).days <= window_days
+
+    if is_new_window:
+        return "new"
+    if has_recent:
+        return "live"
+    return "dormant"
+
+
+def recent_invoice_cutoff_iso(today: date, window_days: int = LIFECYCLE_WINDOW_DAYS) -> str:
+    """ISO date string that marks the start of the recent-delivery window."""
+    return (today - timedelta(days=window_days)).isoformat()
 
 
 def get_active_retailers_on_date(all_retailers: List[Dict[str, Any]], expense_date_str: str) -> List[str]:

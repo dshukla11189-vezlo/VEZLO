@@ -1,0 +1,30 @@
+{
+  "summary": "Verified Dispatch Planning variant-catalog fix (backend + UI) on date 2026-10-18. Backend: all 36 products return 68 variant_options with {id,name}, incl. Elaichi Banana (Dozen) & Tender Coconut (Piece); no dup ids; recent pinned on top; save->GET round-trips variant + variant_id. UI: Elaichi dropdown is non-empty; invalid 'xyznonsense' + blur shows sonner toast 'Please select a pack size from the list' and reverts (product + retailer combobox); dropdown click commits '1 Dozen'; exact-match lowercase 'half dozen' + Tab commits 'Half Dozen'; '1 PCS' + Enter commits '1 Pcs'; blanking retailer variant persists ''/''. Save Changes -> reload shows same values; API confirms correct packaging variant_ids. Retailer variant != default blanks MRP as designed. Two UX issues found (see action items). DB for 2026-10-18 dispatch_plans was empty before testing and restored to empty after.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "VariantCombobox (retailer row)", "issue": "Simply focusing the retailer variant input and tabbing out WITHOUT changing anything blanks the retailer MRP (60 -> '') and marks plan dirty, whenever retailer variant differs from product default_variant (e.g. Elaichi retailer '500+ gm' vs default '500 gm'). Root cause: onBlur always calls handleCommit -> onChange(sameName) -> updateRetailerField sets mrp:'' when val !== default_variant. Fix: in handleCommit skip onChange when match.name === value (and variant_id unchanged), or in updateRetailerField only blank MRP if val !== r.variant.", "selector": "retailer-variant-{pid}-{line_id} / retailer-mrp-{pid}-{line_id}", "priority": "HIGH"},
+      {"component": "VariantCombobox (product pool + Rule 1 autofill)", "issue": "8 products have default_variant / pre-filled product variant NOT in the packaging catalog (Stickers&MRP-style names): Tender Coconut 'Pieces of 1000+ gm', Bottle Gourd/Cabbage/Cauliflower 'Pieces of 500+ gm', Baby Corn 'Packets of 100+ gm', Button Mushroom/Sweet Corn/Matki Sprouts 'Packets of 200 gm Packet'. These are saved with variant_id '' (defeats goal 'every saved line carries a real variant_id') and focusing+blurring such a field fires the 'Please select a pack size' toast and reverts to the same invalid value. Fix: map default_variant to the catalog pack (strip 'Pieces of'/'Packets of' prefix or match via variant_id from daily_mrp) on backend before returning, and/or resolve variant_id in Rule 1 autofill.", "selector": "variant-name-{pid}-0", "priority": "MEDIUM"},
+      {"component": "VariantCombobox", "issue": "After invalid blur, handleCommit calls setOpen(true) so the suggestion dropdown stays open even though focus has left the field (visible floating list under retailer variant). Only open when not fromBlur.", "selector": "variant-name-*/retailer-variant-*", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_dispatch_plan_variant_catalog.py", "/app/test_reports/pytest/pytest_dp_variant_catalog.xml"],
+  "action_items": [
+    "HIGH: Prevent no-op blur on retailer variant from blanking MRP (skip onChange when committed value equals current value, or compare against r.variant in updateRetailerField).",
+    "MEDIUM: Normalize default_variant / legacy product variants ('Pieces of X', 'Packets of X') to catalog pack names + variant_id so Rule 1 autofill and saved lines carry a real variant_id and blur doesn't toast.",
+    "LOW: Don't re-open dropdown on invalid blur."
+  ],
+  "critical_code_review_comments": [
+    "DispatchPlanning.jsx is 1221 lines and RetailerOrders.js ~14k lines - should be split.",
+    "VariantCombobox: outside-mousedown handler and onBlur both call handleCommit, causing double commit per blur; harmless now but fragile and triggers redundant onChange/dirty.",
+    "Blank blur on an already-blank retailer variant still calls onChange -> resets mrp to default_mrp and sets dirty."
+  ],
+  "updated_files": ["/app/backend/tests/test_dispatch_plan_variant_catalog.py"],
+  "success_rate": {"backend": "100% (6/6)", "frontend": "~85% (all requested flows pass; MRP-blank-on-tab regression found)"},
+  "seed_data_creation": "Saved plans for 2026-10-18 during test, then deleted (collection had 0 docs for that date before testing).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Navigate: /admin/retailer-orders -> button 'Daily Requirement' -> fill input[type=date].w-40 with 2026-10-18 -> dpr-dispatch-planning-tab. Elaichi pid 4a8fc1ac-b040-4084-9bb1-439980d2cd66, Tender Coconut pid b4964245-3ecf-4b91-bde4-8597e4b23ade, retailer line_id 823d9722-94b6-4c87-a8f0-c2ad32cbf8de-0. Expand via dispatch-planning-row-{pid}. Login token in localStorage 'token'/'user'. No saved dispatch_plans exist for 2026-10-18 - restore by deleting after save tests."
+}

@@ -123,25 +123,38 @@ function VariantCombobox({ value, options = [], recent = [], onChange, testId })
   const handleCommit = (candidate, { fromBlur = false } = {}) => {
     const trimmed = (candidate || '').trim();
     if (trimmed === '') {
-      // Blank is allowed (clears variant + variant_id).
+      // Blank is allowed (clears variant + variant_id). Only fire onChange if
+      // the current committed value isn't already empty, so a no-op blur on an
+      // already-empty field doesn't dirty the plan.
       setText('');
-      onChange('', { committed: true, variant_id: '' });
+      if ((value || '').trim() !== '') {
+        onChange('', { committed: true, variant_id: '' });
+      }
       setOpen(false);
       return;
     }
     const match = (options || []).find(o => (o.name || '').toLowerCase() === trimmed.toLowerCase());
     if (!match) {
-      // Not a known pack: show error, revert, keep dropdown open so the user
-      // can click a valid option.
+      // Not a known pack: show error, revert, keep the dropdown open ONLY on
+      // explicit Enter / click events so a stray blur doesn't trap focus.
       if (fromBlur) {
         toast.error('Please select a pack size from the list');
+        setText(value || '');
+        setOpen(false);
+      } else {
+        setText(value || '');
+        setOpen(true);
       }
-      setText(value || '');
-      setOpen(true);
       return;
     }
     setText(match.name);
-    onChange(match.name, { committed: true, variant_id: match.id });
+    // Skip the onChange when the match is already the committed value AND the
+    // caller didn't change the text (prevents a blur on an unchanged retailer
+    // variant from blanking the retailer MRP via updateRetailerField).
+    const sameAsValue = (value || '').toLowerCase() === match.name.toLowerCase();
+    if (!sameAsValue) {
+      onChange(match.name, { committed: true, variant_id: match.id });
+    }
     setOpen(false);
   };
 
@@ -408,7 +421,7 @@ export default function DispatchPlanning({ dailyReqDate }) {
         const isEmptyRow = !(row.variant || '').trim() && (row.mrp === '' || row.mrp == null || Number(row.mrp) === 0);
         if (isEmptyRow && (p.default_variant || '').trim()) {
           newVariants = newVariants.map((v, i) => i === 0
-            ? { ...v, variant: p.default_variant, mrp: p.default_mrp || v.mrp }
+            ? { ...v, variant: p.default_variant, variant_id: p.default_variant_id || '', mrp: p.default_mrp || v.mrp }
             : v
           );
         }

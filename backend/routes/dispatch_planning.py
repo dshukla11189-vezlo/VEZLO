@@ -194,6 +194,54 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
     # Keep stable alphabetical order so the dropdown reads predictably when
     # a product has no recently-used variants to pin at the top.
     all_pkg_options.sort(key=lambda o: (o.get("name") or "").lower())
+    # Build a case-insensitive name -> id map so we can resolve pre-filled
+    # legacy variant names (Rule 1 defaults, Stickers & MRP-style "Pieces of X"
+    # / "Packets of X" strings) back to a real packaging FK.
+    pkg_name_to_id = {}
+    for opt in all_pkg_options:
+        nm = (opt.get("name") or "").strip().lower()
+        if nm and nm not in pkg_name_to_id:
+            pkg_name_to_id[nm] = opt.get("id") or ""
+
+    def _resolve_variant_id(variant_name: str) -> str:
+        """
+        Return the qc_packaging id for `variant_name`. Falls back by stripping
+        legacy "Pieces of "/"Packets of " prefixes so default variants coming
+        from the Stickers & MRP tab also resolve. Returns "" if nothing matches.
+        """
+        if not variant_name:
+            return ""
+        key = variant_name.strip().lower()
+        if key in pkg_name_to_id:
+            return pkg_name_to_id[key]
+        for prefix in ("pieces of ", "packets of "):
+            if key.startswith(prefix):
+                tail = key[len(prefix):].strip()
+                if tail in pkg_name_to_id:
+                    return pkg_name_to_id[tail]
+        return ""
+
+    def _resolve_variant_name(variant_name: str) -> str:
+        """
+        Return the catalog pack name (correct casing) for `variant_name`. If
+        the name already matches, return it unchanged (with original casing).
+        If it has a legacy "Pieces of"/"Packets of" prefix and the tail
+        matches, return the catalog name of the tail. Otherwise returns the
+        input unchanged.
+        """
+        if not variant_name:
+            return ""
+        key = variant_name.strip().lower()
+        for opt in all_pkg_options:
+            if (opt.get("name") or "").strip().lower() == key:
+                return opt.get("name") or variant_name
+        for prefix in ("pieces of ", "packets of "):
+            if key.startswith(prefix):
+                tail = key[len(prefix):].strip()
+                for opt in all_pkg_options:
+                    if (opt.get("name") or "").strip().lower() == tail:
+                        return opt.get("name") or variant_name
+        return variant_name
 
     # Yesterday's dispatch variants (recent) per (product, retailer) so UI can
     # push the last-used variant to the top of the suggestions. Also compute the
@@ -499,7 +547,8 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             # No saved plan yet: seed a single empty variant row. Planned qty
             # starts at 0 so the Planned Qty column is blank until staff enters
             # values (they'll drive Auto-Allocate from there).
-            legacy_variant = saved.get("default_variant") or default_variant_by_p.get(pid, "")
+            legacy_variant_raw = saved.get("default_variant") or default_variant_by_p.get(pid, "")
+            legacy_variant = _resolve_variant_name(legacy_variant_raw)
             legacy_mrp = saved.get("default_mrp")
             if legacy_mrp is None:
                 legacy_mrp = default_mrp_by_p.get(pid, 0)
@@ -508,7 +557,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
                 legacy_qty = 0  # do NOT default to indent_total - keep blank
             variants_out = [{
                 "variant": legacy_variant or "",
-                "variant_id": "",
+                "variant_id": _resolve_variant_id(legacy_variant_raw),
                 "mrp": round(float(legacy_mrp or 0), 2),
                 "planned_qty": round(float(legacy_qty or 0), 3),
             }]
@@ -521,7 +570,9 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
         # sticker for that product. This is only used for Rule 1 auto-fill on
         # an empty first row; user-entered variants live in `variants[]` and
         # are unaffected.
-        default_variant = default_variant_by_p.get(pid, "") or (saved.get("default_variant") or "")
+        default_variant_raw = default_variant_by_p.get(pid, "") or (saved.get("default_variant") or "")
+        default_variant = _resolve_variant_name(default_variant_raw)
+        default_variant_id = _resolve_variant_id(default_variant_raw)
         default_mrp = default_mrp_by_p.get(pid, 0)
         if not default_mrp:
             default_mrp = float(saved.get("default_mrp") or 0)
@@ -588,6 +639,7 @@ async def get_dispatch_plan(date: str, current_user: dict = Depends(get_current_
             "indent_total_qty": round(indent_total, 3),
             "planned_total_qty": round(float(planned_total_qty), 3),
             "default_variant": default_variant or "",
+            "default_variant_id": default_variant_id or "",
             "default_mrp": round(float(default_mrp or 0), 2),
             "not_available": bool(saved.get("not_available", False)),  # persisted flag - hides product from dispatch modal
             "variants": variants_out,                     # NEW: product-level variant pool

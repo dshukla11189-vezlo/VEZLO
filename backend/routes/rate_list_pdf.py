@@ -24,6 +24,7 @@ import base64
 import html
 import io
 import os
+import re
 
 from dependencies import get_current_user, HINDI_PRODUCT_NAMES, MARATHI_PRODUCT_NAMES
 
@@ -176,14 +177,52 @@ def _norm(s: str) -> str:
     return (s or "").strip().lower()
 
 
+# ---- Variant / size normalisation ----
+# Match sizes across daily_mrp, retailer_dispatches, and product.order_variants
+# despite legacy prefixes ("Pieces of", "Packets of"), '+' markers, and the
+# "500 gm Packet" vs plain "500 gm" variants. "1 Kg" is converted to "1000 gm"
+# so Kg-vs-gm expressions never leak a wrong price.
+_SIZE_LEADING_PREFIXES = ("pieces of ", "packets of ", "packet of ")
+
+
+def _norm_size(s: str) -> str:
+    if not s:
+        return ""
+    v = s.strip().lower()
+    for pre in _SIZE_LEADING_PREFIXES:
+        if v.startswith(pre):
+            v = v[len(pre):].strip()
+            break
+    # Trailing "packet"/"packets" are decorative; "pcs/piece/bunch/dozen" are
+    # NOT stripped because they distinguish an item sold by piece from grams.
+    v = re.sub(r"\s+packets?\s*$", "", v).strip()
+    v = v.replace("+", "").strip()
+    kg_match = re.match(r"^(\d+(?:\.\d+)?)\s*kg\b", v)
+    if kg_match:
+        val = float(kg_match.group(1)) * 1000.0
+        rest = v[kg_match.end():].strip()
+        v = f"{int(val) if val == int(val) else val} gm"
+        if rest:
+            v = (v + " " + rest).strip()
+    v = re.sub(r"\s+", " ", v)
+    return v
+
+
 async def _most_used_variants_on_date(db, target_date: str) -> dict:
     """Return a {product_key: {variant_name, variant_name_hi, variant_name_mr,
     mrp}} dict picking the single most-dispatched variant on target_date,
     where product_key is the normalized product name.
     """
     stats: dict = {}
+    # ``retailer_dispatches.dispatch_date`` is stored as a full ISO datetime
+    # string (``2026-10-20T00:00:00+00:00``). An exact match against the
+    # ``YYYY-MM-DD`` form never fires, so we match by date prefix instead.
+    date_prefix = re.escape(target_date)
     cursor = db.retailer_dispatches.find(
-        {"dispatch_date": target_date, "retailer_name": {"$ne": "Wholesale"}},
+        {
+            "dispatch_date": {"$regex": f"^{date_prefix}"},
+            "retailer_name": {"$ne": "Wholesale"},
+        },
         {"_id": 0, "items": 1, "dispatch_date": 1},
     )
     rows = await cursor.to_list(10000)
@@ -195,7 +234,9 @@ async def _most_used_variants_on_date(db, target_date: str) -> dict:
                 continue
             pkey = _norm(pname)
             vkey = _norm(vname)
-            qty = float(it.get("qty") or it.get("quantity") or 0)
+            # Dispatch quantity is persisted under ``supplied_qty`` (``qty`` /
+            # ``quantity`` are legacy fallbacks).
+            qty = float(it.get("supplied_qty") or it.get("qty") or it.get("quantity") or 0)
             mrp = float(it.get("mrp") or 0)
             slot = stats.setdefault(pkey, {}).setdefault(vkey, {
                 "variant_name": vname,
@@ -213,43 +254,71 @@ async def _most_used_variants_on_date(db, target_date: str) -> dict:
     for pkey, variants in stats.items():
         if not variants:
             continue
-        chosen = max(variants.values(), key=lambda s: (s["count"], s["qty"]))
+        chosen = max(variants.values(), key=lambda s: (s["qty"], s["count"]))
         best[pkey] = chosen
     return best
 
 
 async def _effective_mrp_on_or_before(db, product_id: str, product_name: str, variant_name: str, target_date: str) -> float:
-    """Lookup MRP effective on/<= target_date. Prefers daily_mrp overrides
-    for the exact variant; falls back to the most recent prior retailer_dispatch
-    line for the same product+variant. 0.0 if nothing found."""
-    # daily_mrp overrides keyed by product_id + variant_name (admin-entered).
-    q1 = {"date": {"$lte": target_date}, "mrp": {"$gt": 0}}
+    """Lookup the MRP effective on-or-before ``target_date`` for the SAME
+    size the rate-list row shows. The lookup normalises both the stored
+    ``daily_mrp.variant_name`` and the requested ``variant_name`` so legacy
+    labels like ``"Pieces of 500+ gm"`` match a modern ``"500 gm"`` entry.
+    If a size was requested and no matching record exists, returns 0 instead
+    of silently falling back to a different size (which previously produced
+    the Garlic / 120 bug).
+    """
+    target_size = _norm_size(variant_name) if variant_name else ""
+
+    # 1) daily_mrp overrides (admin-entered Stickers & MRP values).
+    q: dict = {"date": {"$lte": target_date}, "mrp": {"$gt": 0}}
     if product_id:
-        q1["product_id"] = product_id
+        q["product_id"] = product_id
     else:
-        q1["product_name"] = product_name
-    if variant_name:
-        q1["variant_name"] = variant_name
-    row = await db.daily_mrp.find_one(q1, sort=[("date", -1), ("updated_at", -1)])
-    if row and float(row.get("mrp") or 0) > 0:
-        return float(row["mrp"])
-    # Fallback: scan retailer_dispatches rows for the same product + variant.
+        q["product_name"] = product_name
+    rows = await db.daily_mrp.find(
+        q,
+        {"_id": 0, "variant_name": 1, "mrp": 1, "date": 1, "updated_at": 1},
+    ).sort([("date", -1), ("updated_at", -1)]).to_list(500)
+
+    if target_size:
+        for r in rows:
+            if _norm_size(r.get("variant_name") or "") == target_size:
+                m = float(r.get("mrp") or 0)
+                if m > 0:
+                    return m
+    else:
+        # No specific size requested; return the newest MRP for the product.
+        for r in rows:
+            m = float(r.get("mrp") or 0)
+            if m > 0:
+                return m
+
+    # 2) Fallback: scan recent retailer_dispatches for the SAME product + size.
+    # dispatch_date is a full ISO datetime, so <= compare still works for
+    # lexical ``YYYY-MM-DDT...`` strings up to the end of the target day.
     cursor = db.retailer_dispatches.find(
-        {"dispatch_date": {"$lte": target_date}, "retailer_name": {"$ne": "Wholesale"}},
+        {
+            "dispatch_date": {"$lte": target_date + "T99"},
+            "retailer_name": {"$ne": "Wholesale"},
+        },
         {"_id": 0, "dispatch_date": 1, "items": 1},
     ).sort("dispatch_date", -1)
-    rows = await cursor.to_list(5000)
+    disp_rows = await cursor.to_list(5000)
     pkey = _norm(product_name)
-    vkey = _norm(variant_name) if variant_name else ""
-    for d in rows:
+    for d in disp_rows:
         for it in d.get("items") or []:
             if _norm(it.get("product_name")) != pkey:
                 continue
-            if vkey and _norm(it.get("variant_name") or it.get("packaging_name") or "") != vkey:
+            it_size = _norm_size(it.get("variant_name") or it.get("packaging_name") or "")
+            if target_size and it_size != target_size:
                 continue
             mrp = float(it.get("mrp") or 0)
             if mrp > 0:
                 return mrp
+
+    # Target size was requested but nothing matched -> return 0 so the UI
+    # renders a blank cell rather than a stale, different-size price.
     return 0.0
 
 

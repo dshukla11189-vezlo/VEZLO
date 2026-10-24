@@ -7427,22 +7427,32 @@ export default function RetailerOrders() {
                   <thead>
                     <tr>
                       <th style="width:5%">${labels.serial}</th>
-                      <th style="width:35%">${labels.productName}</th>
-                      <th style="width:22%" class="text-center">${labels.purchaseReq}</th>
-                      <th style="width:12%" class="text-center">${labels.purchasePrice}</th>
-                      <th style="width:26%">${labels.remarks}</th>
+                      <th style="width:30%">${labels.productName}</th>
+                      <th style="width:19%" class="text-center">${labels.purchaseReq}</th>
+                      <th style="width:11%" class="text-center">${labels.purchasePrice}</th>
+                      <th style="width:11%" class="text-center">${labels.mrp}</th>
+                      <th style="width:24%">${labels.remarks}</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${items.map((item) => {
                       globalIdx++;
                       const ppDisplay = item.purchasePrice ? '₹' + parseFloat(item.purchasePrice).toFixed(2) : '-';
+                      // MRP cell - identical source + formatting as the Excel export
+                      // (getMrpPerKgDisplay) so staff see the same number in both.
+                      let mrpDisplay = '-';
+                      if (purchasePriceCogsData) {
+                        const _k = (item.productName || '').toLowerCase().trim();
+                        const _b = purchasePriceCogsData[_k];
+                        if (_b && _b > 0) mrpDisplay = '₹' + parseFloat(_b).toFixed(2);
+                      }
                       return `
                         <tr>
                           <td class="text-center">${globalIdx}</td>
                           <td>${getDisplayName(item)}</td>
                           <td class="text-center purchase-req">${getFinalPurchaseReqDisplay(item)}</td>
                           <td class="text-center" style="color: #15803d; font-weight: 600;">${ppDisplay}</td>
+                          <td class="text-center" style="color: #1d4ed8; font-weight: 600;">${mrpDisplay}</td>
                           <td>${item.remarks || '-'}</td>
                         </tr>
                       `;
@@ -7450,6 +7460,7 @@ export default function RetailerOrders() {
                     <tr style="font-weight:bold; background-color:#f0f9f0;">
                       <td colspan="2">${category} ${labels.total}</td>
                       <td class="text-center">${categoryTotalDisplay}</td>
+                      <td></td>
                       <td></td>
                       <td></td>
                     </tr>

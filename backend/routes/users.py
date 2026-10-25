@@ -586,6 +586,67 @@ async def get_retailers_by_category(
             if ft.get("email"):
                 field_team_name_map[ft["email"]] = display
 
+    # "New" retailers get two extra columns in the UI: the date of the next
+    # upcoming indent and who created it. Compute them in bulk so the modal
+    # never blocks on per-retailer lookups.
+    next_order_by_rid: dict = {}
+    if category == "new" and retailer_ids:
+        today_iso = today.isoformat()
+        indents = await db.retailer_indents.find(
+            {
+                "retailer_id": {"$in": retailer_ids},
+                "indent_date": {"$gte": today_iso},
+                "status": {"$ne": "cancelled"},
+            },
+            {
+                "_id": 0,
+                "retailer_id": 1,
+                "indent_date": 1,
+                "created_by": 1,
+                "created_by_role": 1,
+                "created_by_retailer": 1,
+                "created_at": 1,
+            },
+        ).to_list(10000)
+
+        # Pre-resolve every creator id to a display name in one query.
+        creator_ids = {
+            i.get("created_by") for i in indents if i.get("created_by")
+        }
+        creator_name_map: dict = {}
+        if creator_ids:
+            creator_docs = await db.users.find(
+                {"id": {"$in": list(creator_ids)}},
+                {"_id": 0, "id": 1, "name": 1, "company_name": 1, "email": 1, "role": 1},
+            ).to_list(len(creator_ids))
+            for u in creator_docs:
+                display = u.get("name") or u.get("company_name") or u.get("email") or u["id"]
+                creator_name_map[u["id"]] = display
+
+        for i in indents:
+            rid = i.get("retailer_id")
+            if not rid:
+                continue
+            idate = i.get("indent_date")
+            if not idate:
+                continue
+            prev = next_order_by_rid.get(rid)
+            key = (idate, i.get("created_at") or "")
+            if prev is None or key < (prev["indent_date"], prev.get("created_at") or ""):
+                cb = i.get("created_by")
+                creator_display = creator_name_map.get(cb) or (
+                    "Retailer" if i.get("created_by_retailer") else "-"
+                )
+                # Explicit retailer-created orders should read "Retailer" even
+                # if the creator user still exists in the users collection.
+                if i.get("created_by_role") == "retailer":
+                    creator_display = creator_name_map.get(cb) or "Retailer"
+                next_order_by_rid[rid] = {
+                    "indent_date": idate,
+                    "created_at": i.get("created_at") or "",
+                    "created_by_name": creator_display,
+                }
+
     out = []
     for r in retailers:
         bucket = classify_retailer_lifecycle(
@@ -610,7 +671,7 @@ async def get_retailers_by_category(
             assigned_display = ""
 
         display_name = r.get("company_name") or r.get("name") or r.get("email") or r["id"]
-        out.append({
+        row = {
             "id": r["id"],
             "name": display_name,
             "email": r.get("email", ""),
@@ -623,7 +684,13 @@ async def get_retailers_by_category(
             "upfront_percentage": r.get("upfront_collection_percentage", 50),
             "commission_percentage": r.get("commission_percentage", 0),
             "assigned_to": assigned_display,
-        })
+        }
+        # Attach next-order metadata for the New Retailers modal columns.
+        if category == "new":
+            info = next_order_by_rid.get(r["id"])
+            row["next_order_date"] = info["indent_date"] if info else None
+            row["next_order_created_by"] = info["created_by_name"] if info else None
+        out.append(row)
 
     out.sort(key=lambda x: (x["zone"], (x["name"] or "").lower()))
     return {"category": category, "count": len(out), "retailers": out}

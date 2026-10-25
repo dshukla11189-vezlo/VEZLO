@@ -24175,6 +24175,12 @@ export default function RetailerOrders() {
                               <th className="p-2 text-left">Name</th>
                               <th className="p-2 text-left">Area</th>
                               <th className="p-2 text-left">Assigned To</th>
+                              {categoryModalKey === 'new' && (
+                                <>
+                                  <th className="p-2 text-left">Next Order Date</th>
+                                  <th className="p-2 text-left">Order Created By</th>
+                                </>
+                              )}
                             </tr>
                           </thead>
                           <tbody>
@@ -24184,6 +24190,18 @@ export default function RetailerOrders() {
                                 <td className="p-2 font-medium text-gray-800">{r.name}</td>
                                 <td className="p-2 text-gray-600">{r.area || '-'}</td>
                                 <td className="p-2 text-gray-600">{r.assigned_to || '-'}</td>
+                                {categoryModalKey === 'new' && (
+                                  <>
+                                    <td className="p-2">
+                                      {r.next_order_date ? (
+                                        <span className="text-gray-700">{formatDate(r.next_order_date)}</span>
+                                      ) : (
+                                        <span className="font-semibold text-red-600">Order Not Placed</span>
+                                      )}
+                                    </td>
+                                    <td className="p-2 text-gray-600">{r.next_order_created_by || '-'}</td>
+                                  </>
+                                )}
                               </tr>
                             ))}
                           </tbody>

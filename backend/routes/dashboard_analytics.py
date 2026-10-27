@@ -6400,16 +6400,105 @@ async def get_wastage_dashboard(
     )
     closed_dates = sorted(closed_dates)
     
-    # Pre-load all products once for efficiency
-    all_products = await db.products.find({}, {"_id": 0}).to_list(500)
+    # Pre-load all products once for efficiency (exclude image_url to reduce transfer)
+    all_products = await db.products.find({}, {"_id": 0, "image_url": 0}).to_list(500)
+    
+    # ========== Batch-prefetch wastage inputs once for the whole range ==========
+    # Standalone mode re-reads every procurement and up to 10k historical stock rows
+    # PER DAY, which times out on long ranges. Load each source once, then run the
+    # helper in-memory per date. Grouping mirrors standalone mode exactly.
+    packaging_variants = await db.qc_packaging.find({}, {"_id": 0}).to_list(100)
+    packaging_map = {}
+    for pv in packaging_variants:
+        name = pv.get('name', '')
+        name_lower = name.lower().strip()
+        weight = pv.get('weight_gm') or extract_weight_from_packaging_name(name)
+        if weight and weight > 0:
+            packaging_map[name_lower] = weight
+            if 'packet' in name_lower:
+                packaging_map[name_lower.replace('packet', '').strip()] = weight
+            number_match = re.search(r'^(\d+)\s*(gm|g)?', name_lower)
+            if number_match:
+                packaging_map[number_match.group(1)] = weight
+    
+    # "~" sorts after any ISO time suffix, so this covers "YYYY-MM-DD..." for end_date
+    range_end = end_date + "~"
+    
+    procurements_by_date = {}
+    for proc in await db.procurements.find(
+        {"date": {"$gte": start_date, "$lte": range_end}}, {"_id": 0}
+    ).to_list(None):
+        proc_date = proc.get("date", "")
+        proc_date_str = proc_date.strftime('%Y-%m-%d') if isinstance(proc_date, datetime) else str(proc_date)[:10]
+        procurements_by_date.setdefault(proc_date_str, []).extend(proc.get("products", []))
+    
+    qc_dispatches_by_date = {}
+    for dispatch in await db.qc_dispatches.find(
+        {"dispatch_date": {"$gte": start_date, "$lte": range_end}}, {"_id": 0}
+    ).to_list(None):
+        qc_dispatches_by_date.setdefault((dispatch.get("dispatch_date") or "")[:10], []).append(dispatch)
+    
+    retailer_dispatches_by_date = {}
+    for dispatch in await db.retailer_dispatches.find(
+        {"dispatch_date": {"$gte": start_date, "$lte": range_end}}, {"_id": 0}
+    ).to_list(None):
+        retailer_dispatches_by_date.setdefault((dispatch.get("dispatch_date") or "")[:10], []).append(dispatch)
+    
+    # All statuses (standalone mode reads every record for the date)
+    stock_status_by_date = {}
+    for rec in await db.daily_stock_status.find(
+        {"date": {"$in": closed_dates}}, {"_id": 0}
+    ).to_list(None):
+        stock_status_by_date.setdefault(rec.get("date"), []).append(rec)
+    
+    daily_cogs_by_date = {}
+    for cogs in await db.daily_cogs.find(
+        {"date": {"$in": closed_dates}},
+        {"_id": 0, "product_name": 1, "daily_cogs": 1, "date": 1}
+    ).to_list(None):
+        pname = cogs.get("product_name", "")
+        price = cogs.get("daily_cogs", 0) or 0
+        if pname and price > 0:
+            daily_cogs_by_date.setdefault(cogs.get("date"), {})[pname] = price
+    
+    # Historical fallback price is "latest purchase on or before this date" -
+    # sweep once in date order and snapshot per closed date.
+    historical_records = await db.daily_stock_status.find(
+        {"date": {"$lte": end_date}, "purchase_qty": {"$gt": 0}},
+        {"_id": 0, "product_id": 1, "purchase_qty": 1, "purchase_value": 1, "date": 1}
+    ).sort("date", 1).to_list(None)
+    historical_prices_by_date = {}
+    running_prices = {}
+    rec_idx = 0
+    for date in closed_dates:
+        while rec_idx < len(historical_records) and historical_records[rec_idx].get("date", "") <= date:
+            rec = historical_records[rec_idx]
+            rec_idx += 1
+            pid = rec.get("product_id")
+            pqty = rec.get("purchase_qty", 0) or 0
+            if pid and pqty > 0:
+                running_prices[pid] = (rec.get("purchase_value", 0) or 0) / pqty
+        historical_prices_by_date[date] = dict(running_prices)
+    
+    prefetched_base = {
+        "procurements_by_date": procurements_by_date,
+        "qc_dispatches_by_date": qc_dispatches_by_date,
+        "retailer_dispatches_by_date": retailer_dispatches_by_date,
+        "stock_status_by_date": stock_status_by_date,
+        "daily_cogs_by_date": daily_cogs_by_date,
+        "packaging_map": packaging_map
+    }
     
     # Aggregate by date and product using the shared helper
     daily_totals = {}
     product_totals = {}
     
     for date in closed_dates:
-        # Call shared helper for fresh wastage derivation
-        fresh_data = await derive_fresh_wastage_for_date(date, db, all_products)
+        # Call shared helper in batch mode (in-memory, no per-day DB reads)
+        fresh_data = await derive_fresh_wastage_for_date(
+            date, db, all_products,
+            {**prefetched_base, "historical_prices": historical_prices_by_date[date]}
+        )
         
         # Extract daily totals from helper
         dt = fresh_data["daily_totals"]

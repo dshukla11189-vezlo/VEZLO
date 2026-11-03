@@ -11,7 +11,7 @@ Handles daily attendance tracking for fixed employees:
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from typing import Optional, List
 import uuid
 
@@ -400,47 +400,60 @@ async def calculate_payroll(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db)
 ):
-    """Calculate payroll for a date range based on attendance and CTC"""
+    """Calculate payroll for a date range based on attendance and CTC.
+
+    Rules:
+    - date_from and date_to must be in the same calendar month.
+    - Only count days inside [max(doj, date_from), min(lwd or ∞, date_to)].
+    - For "missing days" (days with no attendance record), additionally cap the
+      upper bound at yesterday — today and future dates are never counted missing.
+    - A day with status='absent' AND paid_leave=true is paid and not deducted.
+    - Missing days (no record) are treated as unpaid absent and deducted at the
+      daily rate.
+    - Saved attendance records are never modified.
+    """
     try:
+        import calendar
+
+        # Parse dates
+        try:
+            d1 = datetime.strptime(date_from, "%Y-%m-%d").date()
+            d2 = datetime.strptime(date_to, "%Y-%m-%d").date()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+
+        if d1 > d2:
+            raise HTTPException(status_code=400, detail="date_from must be on or before date_to")
+
+        # Validate: both dates must fall in the same calendar month
+        if d1.year != d2.year or d1.month != d2.month:
+            raise HTTPException(status_code=400, detail="Payroll range must be within one calendar month")
+
+        today = datetime.now(timezone.utc).date()
+        yesterday = today - timedelta(days=1)
+
         # Get all active fixed employees
         employees = await db.fixed_employees.find(
             {"status": {"$ne": "deleted"}},
             {"_id": 0}
         ).to_list(500)
-        
-        emp_map = {emp.get("id"): emp for emp in employees}
-        
-        # Aggregate attendance by employee for the date range
-        pipeline = [
-            {
-                "$match": {
-                    "date": {"$gte": date_from, "$lte": date_to}
-                }
-            },
-            {
-                "$group": {
-                    "_id": "$employee_id",
-                    "days_present": {"$sum": {"$cond": [{"$eq": ["$status", "present"]}, 1, 0]}},
-                    "days_absent": {"$sum": {"$cond": [{"$eq": ["$status", "absent"]}, 1, 0]}},
-                    "half_days": {"$sum": {"$cond": [{"$eq": ["$status", "half_day"]}, 1, 0]}},
-                    "paid_leave_days": {"$sum": {"$cond": ["$paid_leave", 1, 0]}},
-                    "total_working_hours": {"$sum": "$working_hours"},
-                    "total_retail_hours": {"$sum": "$retail_hours"},
-                    "total_qc_hours": {"$sum": "$qc_hours"},
-                    "total_ot": {"$sum": "$ot_total"}
-                }
-            }
-        ]
-        
-        attendance_results = await db.attendance.aggregate(pipeline).to_list(500)
-        attendance_map = {r["_id"]: r for r in attendance_results}
-        
-        # Get payments for employees in date range
+
+        # Fetch all raw attendance records for the range in one query — we filter
+        # per-employee by DOJ/LWD in Python so that records outside an employee's
+        # employment window are ignored.
+        raw_records = await db.attendance.find(
+            {"date": {"$gte": date_from, "$lte": date_to}},
+            {"_id": 0}
+        ).to_list(100000)
+
+        records_by_emp = {}
+        for rec in raw_records:
+            records_by_emp.setdefault(rec.get("employee_id"), []).append(rec)
+
+        # Get payments for employees in date range (period-based)
         payments_pipeline = [
             {
                 "$match": {
-                    # Filter by the PERIOD the payment was for, not the payment date
-                    # This ensures July payments don't show in August payroll
                     "period_from": date_from,
                     "period_to": date_to,
                     "payment_type": "salary"
@@ -455,44 +468,28 @@ async def calculate_payroll(
         ]
         payment_results = await db.employee_payments.aggregate(payments_pipeline).to_list(500)
         payment_map = {r["_id"]: r.get("total_paid", 0) for r in payment_results}
-        
-        # Calculate number of days in the period for daily rate calculation
-        from datetime import datetime
-        import calendar
-        d1 = datetime.strptime(date_from, "%Y-%m-%d")
-        d2 = datetime.strptime(date_to, "%Y-%m-%d")
-        days_in_period = (d2 - d1).days + 1
-        
-        # Calculate days in the month for salary calculation
-        # Use the month from date_from for monthly salary calculation
+
+        # Calculate days in the month for salary / daily rate calculation
         days_in_month = calendar.monthrange(d1.year, d1.month)[1]
-        
+
         # Get incentives summary for the date range
         incentives_pipeline = [
-            {
-                "$match": {
-                    "date": {"$gte": date_from, "$lte": date_to}
-                }
-            },
+            {"$match": {"date": {"$gte": date_from, "$lte": date_to}}},
             {
                 "$group": {
                     "_id": "$employee_id",
                     "total_incentives": {
-                        "$sum": {
-                            "$cond": [{"$eq": ["$type", "incentive"]}, "$amount", 0]
-                        }
+                        "$sum": {"$cond": [{"$eq": ["$type", "incentive"]}, "$amount", 0]}
                     },
                     "total_allowances": {
-                        "$sum": {
-                            "$cond": [{"$eq": ["$type", "allowance"]}, "$amount", 0]
-                        }
+                        "$sum": {"$cond": [{"$eq": ["$type", "allowance"]}, "$amount", 0]}
                     }
                 }
             }
         ]
         incentives_result = await db.employee_incentives.aggregate(incentives_pipeline).to_list(500)
         incentives_map = {item["_id"]: item for item in incentives_result}
-        
+
         # Build payroll breakdown
         payroll_breakdown = []
         summary = {
@@ -501,87 +498,130 @@ async def calculate_payroll(
             "net_payable": 0,
             "employee_count": 0,
             "total_paid_leaves": 0,
+            "total_days_missing": 0,
             "total_man_days": 0,
             "total_ot_hours": 0,
             "total_incentives": 0,
-            "total_allowances": 0
+            "total_allowances": 0,
         }
-        
+
+        def _parse_date(s):
+            if not s:
+                return None
+            try:
+                return datetime.strptime(s, "%Y-%m-%d").date()
+            except Exception:
+                return None
+
         for emp in employees:
             emp_id = emp.get("id")
             emp_name = emp.get("name", "Unknown")
             ctc = emp.get("ctc", 0) or 0
-            
-            # Calculate monthly and daily salary from annual CTC
-            # Monthly Salary = CTC / 12
-            # Daily Salary = Monthly Salary / Days in Month
+
+            # Monthly / daily salary
             monthly_salary = ctc / 12 if ctc > 0 else 0
             daily_rate = monthly_salary / days_in_month if days_in_month > 0 else 0
-            
-            # Get attendance data
-            att = attendance_map.get(emp_id, {})
-            days_present = att.get("days_present", 0)
-            days_absent = att.get("days_absent", 0)
-            half_days = att.get("half_days", 0)
-            paid_leave_days = att.get("paid_leave_days", 0)
-            total_ot = att.get("total_ot", 0)
-            
-            # Get incentives/allowances for this employee
-            emp_incentives = incentives_map.get(emp_id, {})
-            incentive_amount = emp_incentives.get("total_incentives", 0)
-            allowance_amount = emp_incentives.get("total_allowances", 0)
-            
-            # NEW SALARY CALCULATION LOGIC:
-            # 1. Start with monthly salary (CTC/12)
-            # 2. Deduct for unpaid absences: daily_rate × unpaid_absent_days
-            # 3. Unpaid absences = total absences - paid leaves (if tracked separately in absent days)
-            # Note: half_days count as 0.5 days absent
-            
-            # Calculate unpaid absent days (absences that are NOT paid leave)
-            # days_absent already excludes paid_leave_days based on attendance recording
-            unpaid_absent_days = days_absent + (half_days * 0.5)
-            
-            # Deduction for unpaid absences
+
+            # Employment window
+            emp_doj = _parse_date(emp.get("doj"))
+            emp_lwd = _parse_date(emp.get("lwd"))
+
+            # Effective record window for aggregation: [max(d1, doj), min(d2, lwd)]
+            agg_start = d1 if emp_doj is None else max(d1, emp_doj)
+            agg_end = d2 if emp_lwd is None else min(d2, emp_lwd)
+
+            # Effective window for counting missing days: additionally cap at yesterday
+            miss_end = min(agg_end, yesterday)
+            miss_start = agg_start
+
+            # Filter records to employment window — ignore anything outside
+            emp_records = []
+            for r in records_by_emp.get(emp_id, []):
+                rec_date = _parse_date(r.get("date"))
+                if rec_date is None:
+                    continue
+                if rec_date < agg_start or rec_date > agg_end:
+                    continue
+                emp_records.append((rec_date, r))
+
+            # Aggregate attendance from filtered records
+            days_present = 0
+            half_days = 0
+            days_absent_total = 0  # all status='absent'
+            days_absent_unpaid = 0  # status='absent' AND NOT paid_leave
+            paid_leave_days = 0  # status='absent' AND paid_leave=true
+            total_ot = 0.0
+            recorded_dates_in_miss_window = set()
+
+            for rec_date, r in emp_records:
+                status = r.get("status", "absent")
+                paid_leave = bool(r.get("paid_leave", False))
+
+                if status == "present":
+                    days_present += 1
+                elif status == "half_day":
+                    half_days += 1
+                elif status == "absent":
+                    days_absent_total += 1
+                    if paid_leave:
+                        paid_leave_days += 1
+                    else:
+                        days_absent_unpaid += 1
+
+                total_ot += float(r.get("ot_total", 0) or 0)
+
+                if miss_start <= rec_date <= miss_end:
+                    recorded_dates_in_miss_window.add(rec_date)
+
+            # Days missing = days in [miss_start, miss_end] with no stored record
+            days_missing = 0
+            if miss_start <= miss_end:
+                total_days_in_miss_window = (miss_end - miss_start).days + 1
+                days_missing = max(0, total_days_in_miss_window - len(recorded_dates_in_miss_window))
+
+            # Deduction: unpaid absent + missing + half_days*0.5
+            unpaid_absent_days = days_absent_unpaid + days_missing + (half_days * 0.5)
             absence_deduction = daily_rate * unpaid_absent_days
-            
+
             # Base salary after deductions
-            regular_salary = monthly_salary - absence_deduction
-            
-            # Ensure salary doesn't go negative
-            regular_salary = max(0, regular_salary)
-            
-            # Calculate OT amount
+            regular_salary = max(0, monthly_salary - absence_deduction)
+
+            # OT
             ot_rate = daily_rate / 8  # Hourly OT rate
             ot_amount = total_ot * ot_rate
-            
-            # Total amount includes salary + OT + incentives + allowances
+
+            # Incentives / allowances
+            emp_incentives = incentives_map.get(emp_id, {})
+            incentive_amount = emp_incentives.get("total_incentives", 0) or 0
+            allowance_amount = emp_incentives.get("total_allowances", 0) or 0
+
             total_amount = regular_salary + ot_amount + incentive_amount + allowance_amount
-            
-            # Calculate payable days for reporting (present + paid leaves + half days as 0.5)
+
             payable_days = days_present + paid_leave_days + (half_days * 0.5)
-            
-            # Get payments
+
             total_paid = payment_map.get(emp_id, 0)
             net_payable = total_amount - total_paid
-            
+
             payroll_breakdown.append({
                 "employee_id": emp_id,
                 "employee_name": emp_name,
                 "department": emp.get("department"),
                 "vertical": emp.get("vertical"),
-                # Bank details - DO NOT fall back to aadhar_number
                 "bank_account": emp.get("bank_account_number", ""),
                 "bank_name": emp.get("bank_name", ""),
                 "ifsc": emp.get("ifsc_code", ""),
-                "aadhar_number": emp.get("aadhar_number", ""),  # Separate field for Aadhar
+                "aadhar_number": emp.get("aadhar_number", ""),
+                "doj": emp.get("doj", ""),
+                "lwd": emp.get("lwd", ""),
                 "ctc": ctc,
                 "monthly_salary": round(monthly_salary, 2),
                 "daily_rate": round(daily_rate, 2),
                 "days_in_month": days_in_month,
                 "days_present": days_present,
-                "days_absent": days_absent,
+                "days_absent": days_absent_total,
                 "half_days": half_days,
                 "paid_leave_days": paid_leave_days,
+                "days_missing": days_missing,
                 "unpaid_absent_days": round(unpaid_absent_days, 1),
                 "absence_deduction": round(absence_deduction, 2),
                 "payable_days": payable_days,
@@ -592,32 +632,33 @@ async def calculate_payroll(
                 "allowance_amount": round(allowance_amount, 2),
                 "total_amount": round(total_amount, 2),
                 "total_paid": round(total_paid, 2),
-                "net_payable": round(net_payable, 2)
+                "net_payable": round(net_payable, 2),
             })
-            
-            # Update summary
+
             summary["total_payroll"] += total_amount
             summary["total_paid"] += total_paid
             summary["total_paid_leaves"] += paid_leave_days
+            summary["total_days_missing"] += days_missing
             summary["total_man_days"] += payable_days
             summary["total_ot_hours"] += total_ot
             summary["total_incentives"] += incentive_amount
             summary["total_allowances"] += allowance_amount
             summary["employee_count"] += 1
-        
+
         summary["net_payable"] = summary["total_payroll"] - summary["total_paid"]
-        
-        # Round summary values
+
         for key in ["total_payroll", "total_paid", "net_payable", "total_incentives", "total_allowances"]:
             summary[key] = round(summary[key], 2)
-        
+
         return {
             "date_from": date_from,
             "date_to": date_to,
             "summary": summary,
             "breakdown": payroll_breakdown
         }
-        
+
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
         traceback.print_exc()

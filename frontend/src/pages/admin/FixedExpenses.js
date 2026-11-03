@@ -741,7 +741,10 @@ export default function FixedExpenses() {
       setPayrollData(response.data);
     } catch (error) {
       console.error('Failed to load payroll:', error);
-      toast.error('Failed to load payroll data');
+      const detail = error?.response?.data?.detail;
+      const msg = typeof detail === 'string' ? detail : 'Failed to load payroll data';
+      toast.error(msg);
+      setPayrollData(null);
     } finally {
       setPayrollLoading(false);
     }
@@ -1999,6 +2002,9 @@ export default function FixedExpenses() {
                 <Button variant="outline" size="sm" onClick={loadPayrollData}>
                   <RefreshCw size={14} className="mr-1" /> Calculate
                 </Button>
+                <span className="text-[11px] text-gray-500 italic ml-1">
+                  From &amp; To must be within one calendar month
+                </span>
               </div>
               <div className="flex gap-2">
                 <Button 
@@ -2100,6 +2106,8 @@ export default function FixedExpenses() {
                           <th className="p-2 text-left font-medium text-gray-500">NAME</th>
                           <th className="p-2 text-left font-medium text-gray-500">BANK A/C</th>
                           <th className="p-2 text-center font-medium text-green-600">PRESENT</th>
+                          <th className="p-2 text-center font-medium text-red-600" title="Days with no attendance record within employment window (treated as unpaid absent)">MISSING</th>
+                          <th className="p-2 text-center font-medium text-purple-600" title="Days marked Absent with Paid Leave ticked (not deducted)">PAID LEAVE</th>
                           <th className="p-2 text-center font-medium text-green-700 bg-green-50">PAYABLE DAYS</th>
                           <th className="p-2 text-center font-medium text-orange-600">OT HRS</th>
                           <th className="p-2 text-right font-medium text-gray-500">SALARY</th>
@@ -2124,7 +2132,9 @@ export default function FixedExpenses() {
                               <td className="p-2 text-gray-600 font-mono text-[10px]">
                                 {emp.bank_account || <span className="text-gray-400">-</span>}
                               </td>
-                              <td className="p-2 text-center text-green-600">{emp.days_present}</td>
+                              <td className="p-2 text-center text-green-600" data-testid={`payroll-present-${emp.employee_id}`}>{emp.days_present}</td>
+                              <td className="p-2 text-center text-red-600" data-testid={`payroll-missing-${emp.employee_id}`}>{emp.days_missing || 0}</td>
+                              <td className="p-2 text-center text-purple-600" data-testid={`payroll-paid-leave-${emp.employee_id}`}>{emp.paid_leave_days || 0}</td>
                               <td className="p-2 text-center font-semibold text-green-700 bg-green-50">{emp.payable_days}</td>
                               <td className="p-2 text-center text-orange-600">{(emp.ot_hours || 0).toFixed(1)}</td>
                               <td className="p-2 text-right text-gray-700">
@@ -2190,6 +2200,12 @@ export default function FixedExpenses() {
                           <td className="p-2" colSpan={3}>TOTAL</td>
                           <td className="p-2 text-center text-green-600">
                             {payrollData.breakdown.reduce((sum, e) => sum + (e.days_present || 0), 0)}
+                          </td>
+                          <td className="p-2 text-center text-red-600">
+                            {payrollData.breakdown.reduce((sum, e) => sum + (e.days_missing || 0), 0)}
+                          </td>
+                          <td className="p-2 text-center text-purple-600">
+                            {payrollData.breakdown.reduce((sum, e) => sum + (e.paid_leave_days || 0), 0)}
                           </td>
                           <td className="p-2 text-center font-bold text-green-700 bg-green-50">
                             {payrollData.breakdown.reduce((sum, e) => sum + (e.payable_days || 0), 0)}
@@ -3485,15 +3501,23 @@ export default function FixedExpenses() {
                   </div>
                   <div className="bg-green-50 p-3 rounded">
                     <p className="text-xs text-gray-500">Days Present</p>
-                    <p className="font-semibold text-green-600">{selectedEmployeeDetail.days_present}</p>
+                    <p className="font-semibold text-green-600" data-testid="detail-days-present">{selectedEmployeeDetail.days_present}</p>
                   </div>
                   <div className="bg-red-50 p-3 rounded">
                     <p className="text-xs text-gray-500">Days Absent</p>
                     <p className="font-semibold text-red-600">{selectedEmployeeDetail.days_absent}</p>
                   </div>
+                  <div className="bg-red-100 p-3 rounded">
+                    <p className="text-xs text-gray-500">Days Missing <span className="text-[10px]">(no record)</span></p>
+                    <p className="font-semibold text-red-700" data-testid="detail-days-missing">{selectedEmployeeDetail.days_missing || 0}</p>
+                  </div>
                   <div className="bg-purple-50 p-3 rounded">
                     <p className="text-xs text-gray-500">Paid Leaves</p>
-                    <p className="font-semibold text-purple-600">{selectedEmployeeDetail.paid_leave_days}</p>
+                    <p className="font-semibold text-purple-600" data-testid="detail-paid-leave-days">{selectedEmployeeDetail.paid_leave_days}</p>
+                  </div>
+                  <div className="bg-orange-50 p-3 rounded">
+                    <p className="text-xs text-gray-500">Deducted Days <span className="text-[10px]">(unpaid abs + missing)</span></p>
+                    <p className="font-semibold text-orange-700">{selectedEmployeeDetail.unpaid_absent_days || 0}</p>
                   </div>
                   <div className="bg-green-100 p-3 rounded col-span-2">
                     <p className="text-xs text-gray-500">Payable Days</p>
@@ -3502,6 +3526,14 @@ export default function FixedExpenses() {
                 </div>
                 
                 <div className="border-t mt-4 pt-4 space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-gray-500">Monthly Salary</span>
+                    <span className="font-medium">₹{(selectedEmployeeDetail.monthly_salary || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                  </div>
+                  <div className="flex justify-between text-sm text-red-600">
+                    <span>Absence Deduction ({selectedEmployeeDetail.unpaid_absent_days || 0} days × ₹{(selectedEmployeeDetail.daily_rate || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })})</span>
+                    <span>- ₹{(selectedEmployeeDetail.absence_deduction || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                  </div>
                   <div className="flex justify-between text-sm">
                     <span className="text-gray-500">Regular Salary ({selectedEmployeeDetail.payable_days} days)</span>
                     <span className="font-medium">₹{(selectedEmployeeDetail.regular_salary || 0).toLocaleString('en-IN')}</span>

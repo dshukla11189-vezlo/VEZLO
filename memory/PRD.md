@@ -399,6 +399,36 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - P2: WhatsApp notifications configuration panel.
 - P3: Route optimization within a zone by area.
 
+## Changelog — Feb 2026
+### Fixed Expenses Payroll — missing-day deduction + single-month validation
+`backend/routes/attendance.py` → `calculate_payroll`:
+- Added validation: `date_from` and `date_to` must be in the same calendar month, else returns `400 "Payroll range must be within one calendar month"`.
+- Payroll now considers only days in `[max(doj, date_from), min(lwd or ∞, date_to)]`; records outside employment window are ignored.
+- Any day with **no attendance record** inside the window (additionally capped at `yesterday`, so today & future are never missing) is treated as **absent** and deducted at `daily_rate`.
+- "Absent + Paid Leave ticked" is now explicitly **not deducted** (previously an overlapping aggregation could silently double-count).
+- New per-employee fields in payload: `days_missing`, `unpaid_absent_days`, `absence_deduction`, `doj`, `lwd`.
+- New summary field: `total_days_missing`.
+- Saved attendance records are never modified by this flow.
+
+`frontend/src/pages/admin/FixedExpenses.js`:
+- Payroll table: new `MISSING` + `PAID LEAVE` columns (plus TOTAL footer).
+- Payroll Detail modal: new "Days Missing (no record)", "Deducted Days (unpaid abs + missing)" tiles and an "Absence Deduction (n days × daily rate)" breakdown line.
+- Error toast surfaces backend `detail` text (so "Payroll range must be within one calendar month" is shown verbatim).
+- Hint "From & To must be within one calendar month" next to the Calculate button.
+- Paid Leave checkbox already persists through `/api/attendance/save` (verified end-to-end).
+
+Verified behaviours (preview DB):
+- Different-month range → error toast ✓
+- November 2026 (today = 2026-11-03) → `days_missing = 2` (Nov 1 & Nov 2) for all employees, Nov 3-30 excluded ✓
+- July 2026 (before Gaurav's DOJ) → `days_missing = 0` for Gaurav & Dev; other employees → 31 ✓
+- Transient September 2026 test (20 present + 1 absent+PL + 3 unpaid absent + 6 no-record) → `paid_leave=1`, `days_missing=6`, `unpaid_absent_days=9`, `absence_deduction=₹4500` (NOT ₹5000; the paid_leave day excluded) ✓
+- Paid Leave checkbox saves and reloads as `true` ✓
+
+Production acceptance (user to confirm):
+- October 2026 → 0 missing days for everyone, 6 deducted days for Gaurav Kangiri.
+- August 2026 → 1 missing day (31 Aug) for everyone.
+- Any Absent day marked Paid Leave → not deducted.
+
 ## Tech stack (unchanged)
 React 19 + FastAPI + MongoDB. Emergent LLM key for OpenAI GPT-4o. Emergent Cloud Object Storage.
 

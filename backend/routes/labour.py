@@ -18,6 +18,38 @@ from dependencies import get_current_user, get_db
 router = APIRouter(prefix="/api", tags=["Labour Management"])
 
 
+# A full workday is defined as 9 hours. Regular pay for every PRESENT
+# labourer is prorated by their actual working hours:
+#     regular_pay = (date_daily_rate / STANDARD_DAY_HOURS) * working_hours
+# Paid leave still pays the full daily rate (as if the labourer worked a
+# full 9-hour day). Overtime stays overtime_hours * date_overtime_rate.
+STANDARD_DAY_HOURS = 9
+
+
+def _resolve_working_hours(record: dict) -> float:
+    """Return ``working_hours`` for an attendance record.
+
+    Per the payroll rule we default ``working_hours`` to the standard day
+    ONLY when the field is missing. Explicit values are preserved
+    verbatim; a stored ``0`` means the labourer worked 0 hours (and would
+    therefore earn 0 regular pay even if marked present).
+    """
+    wh = record.get("working_hours", None)
+    if wh is None:
+        return float(STANDARD_DAY_HOURS)
+    try:
+        return float(wh)
+    except (TypeError, ValueError):
+        return float(STANDARD_DAY_HOURS)
+
+
+def _regular_pay_for_hours(date_daily_rate: float, working_hours: float) -> float:
+    """Pro-rated regular pay for a present labourer."""
+    if date_daily_rate <= 0:
+        return 0.0
+    return (float(date_daily_rate) / STANDARD_DAY_HOURS) * float(working_hours or 0)
+
+
 # --- Helper Functions ---
 
 def get_rate_for_date(labourer: dict, target_date: str) -> dict:
@@ -493,28 +525,50 @@ async def save_labour_attendance(
     labour_id = attendance_data.get("labour_id")
     labour_name = attendance_data.get("labour_name")
     present = attendance_data.get("present", False)
+    paid_leave = attendance_data.get("paid_leave", False)
     overtime_hours = float(attendance_data.get("overtime_hours", 0))
     daily_rate = float(attendance_data.get("daily_rate", 0))
     overtime_rate = float(attendance_data.get("overtime_rate", 0))
     remarks = attendance_data.get("remarks")
     
-    # Vertical allocation - hours spent on each vertical
-    working_hours = float(attendance_data.get("working_hours", 9))
+    # Vertical allocation - hours spent on each vertical. working_hours
+    # defaults to STANDARD_DAY_HOURS ONLY when the field is missing (keeps
+    # explicit values, incl. 0, intact).
+    working_hours = _resolve_working_hours(attendance_data)
     retail_hours = float(attendance_data.get("retail_hours", 0))
     qc_hours = float(attendance_data.get("qc_hours", 0))
     retail_ot_hours = float(attendance_data.get("retail_ot_hours", 0))
     qc_ot_hours = float(attendance_data.get("qc_ot_hours", 0))
     
     # If no vertical split provided, default all hours to retail
-    if retail_hours == 0 and qc_hours == 0 and present:
+    if retail_hours == 0 and qc_hours == 0 and (present or paid_leave):
         retail_hours = working_hours
     if retail_ot_hours == 0 and qc_ot_hours == 0 and overtime_hours > 0:
         retail_ot_hours = overtime_hours
     
-    # Calculate total payment
-    total_payment = 0
+    # Payment: regular pay prorates by actual working hours; paid leave
+    # pays the full daily rate. OT is unchanged. Matches the bulk-save
+    # formula so the two endpoints never diverge.
+    hourly_rate = daily_rate / STANDARD_DAY_HOURS if daily_rate > 0 else 0
+    regular_payment = 0.0
     if present:
-        total_payment = daily_rate + (overtime_hours * overtime_rate)
+        regular_payment = _regular_pay_for_hours(daily_rate, working_hours)
+    elif paid_leave:
+        regular_payment = daily_rate
+    ot_payment = overtime_hours * overtime_rate if present else 0.0
+    total_payment = regular_payment + ot_payment
+    
+    # Vertical-wise payment allocation (same split formula as the bulk save)
+    total_regular_hours = retail_hours + qc_hours
+    if total_regular_hours > 0:
+        retail_regular_payment = (retail_hours / total_regular_hours) * regular_payment
+        qc_regular_payment = (qc_hours / total_regular_hours) * regular_payment
+    else:
+        retail_regular_payment = regular_payment
+        qc_regular_payment = 0.0
+    total_ot = retail_ot_hours + qc_ot_hours
+    retail_ot_payment = (retail_ot_hours * overtime_rate) if total_ot > 0 else 0.0
+    qc_ot_payment = (qc_ot_hours * overtime_rate) if total_ot > 0 else 0.0
     
     # Check if record exists for this date + labour combo
     existing = await db.labour_attendance.find_one({"date": date, "labour_id": labour_id})
@@ -525,15 +579,19 @@ async def save_labour_attendance(
             {"_id": existing["_id"]},
             {"$set": {
                 "present": present,
+                "paid_leave": paid_leave,
                 "working_hours": working_hours,
                 "overtime_hours": overtime_hours,
                 "retail_hours": retail_hours,
                 "qc_hours": qc_hours,
                 "retail_ot_hours": retail_ot_hours,
                 "qc_ot_hours": qc_ot_hours,
+                "retail_payment": round(retail_regular_payment + retail_ot_payment, 2),
+                "qc_payment": round(qc_regular_payment + qc_ot_payment, 2),
                 "daily_rate": daily_rate,
+                "hourly_rate": round(hourly_rate, 2),
                 "overtime_rate": overtime_rate,
-                "total_payment": total_payment,
+                "total_payment": round(total_payment, 2),
                 "remarks": remarks,
                 "recorded_by": current_user.get("user_id"),
                 "updated_at": datetime.now(timezone.utc).isoformat()
@@ -549,15 +607,19 @@ async def save_labour_attendance(
             "labour_id": labour_id,
             "labour_name": labour_name,
             "present": present,
+            "paid_leave": paid_leave,
             "working_hours": working_hours,
             "overtime_hours": overtime_hours,
             "retail_hours": retail_hours,
             "qc_hours": qc_hours,
             "retail_ot_hours": retail_ot_hours,
             "qc_ot_hours": qc_ot_hours,
+            "retail_payment": round(retail_regular_payment + retail_ot_payment, 2),
+            "qc_payment": round(qc_regular_payment + qc_ot_payment, 2),
             "daily_rate": daily_rate,
+            "hourly_rate": round(hourly_rate, 2),
             "overtime_rate": overtime_rate,
-            "total_payment": total_payment,
+            "total_payment": round(total_payment, 2),
             "remarks": remarks,
             "recorded_by": current_user.get("user_id"),
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -583,7 +645,7 @@ async def save_bulk_labour_attendance(
         labour_id = record.get("labour_id")
         labour_name = record.get("labour_name")
         present = record.get("present", False)
-        working_hours = float(record.get("working_hours", 9))  # Default 9 hours
+        working_hours = _resolve_working_hours(record)  # 9 only when field is missing
         overtime_hours = float(record.get("overtime_hours", 0))
         daily_rate = float(record.get("daily_rate", 0))
         overtime_rate = float(record.get("overtime_rate", 0))
@@ -602,22 +664,22 @@ async def save_bulk_labour_attendance(
         if retail_ot_hours == 0 and qc_ot_hours == 0 and overtime_hours > 0:
             retail_ot_hours = overtime_hours
         
-        # Calculate hourly rate (daily rate / 9 hours standard)
-        hourly_rate = daily_rate / 9 if daily_rate > 0 else 0
+        # Calculate hourly rate (daily rate / STANDARD_DAY_HOURS)
+        hourly_rate = daily_rate / STANDARD_DAY_HOURS if daily_rate > 0 else 0
         
-        # Calculate total payment based on working hours
-        total_payment = 0
+        # Payment: regular pay prorates by actual working hours; paid leave
+        # pays the full daily rate (as if worked a full 9-hour day).
+        regular_payment = 0.0
         if present:
-            # Payment = (hourly rate * working hours) + (overtime rate * overtime hours)
-            total_payment = (hourly_rate * working_hours) + (overtime_hours * overtime_rate)
+            regular_payment = _regular_pay_for_hours(daily_rate, working_hours)
         elif paid_leave:
-            # Paid leave = full daily rate (as if worked 9 hours)
-            total_payment = daily_rate
+            regular_payment = daily_rate
+        total_payment = regular_payment + (overtime_hours * overtime_rate if present else 0.0)
         
         # Calculate vertical-wise payment allocation
         total_regular_hours = retail_hours + qc_hours
-        retail_regular_payment = (retail_hours / total_regular_hours * (hourly_rate * working_hours)) if total_regular_hours > 0 else 0
-        qc_regular_payment = (qc_hours / total_regular_hours * (hourly_rate * working_hours)) if total_regular_hours > 0 else 0
+        retail_regular_payment = (retail_hours / total_regular_hours * regular_payment) if total_regular_hours > 0 else 0
+        qc_regular_payment = (qc_hours / total_regular_hours * regular_payment) if total_regular_hours > 0 else 0
         
         total_ot = retail_ot_hours + qc_ot_hours
         retail_ot_payment = (retail_ot_hours * overtime_rate) if total_ot > 0 else 0
@@ -710,14 +772,16 @@ async def get_labour_costs_summary(
         # Get recorded values
         overtime_hours = record.get("overtime_hours", 0) or 0
         
-        # Calculate regular payment using date-specific rate
-        regular_payment = date_daily_rate
+        # Regular pay prorates by actual working hours against the standard
+        # 9-hour day (daily_rate / 9) * working_hours. Paid leave gets the
+        # full day rate. working_hours defaults to STANDARD_DAY_HOURS only
+        # when the field is absent.
+        day_working_hours = _resolve_working_hours(record)
+        regular_payment_present = _regular_pay_for_hours(date_daily_rate, day_working_hours)
+        regular_payment_leave = date_daily_rate
         
         # Calculate OT payment using date-specific rate
         ot_payment = overtime_hours * date_ot_rate
-        
-        # Total payment = regular + OT
-        effective_payment = regular_payment + ot_payment
         
         # Daily totals
         if date not in daily_totals:
@@ -736,17 +800,18 @@ async def get_labour_costs_summary(
         is_paid_leave = record.get("paid_leave", False)
         
         if is_present:
+            effective_payment = regular_payment_present + ot_payment
             daily_totals[date]["total_present"] += 1
             daily_totals[date]["total_overtime_hours"] += overtime_hours
             daily_totals[date]["total_payment"] += effective_payment
-            daily_totals[date]["total_regular_payment"] += regular_payment
+            daily_totals[date]["total_regular_payment"] += regular_payment_present
             daily_totals[date]["total_ot_payment"] += ot_payment
             daily_totals[date]["records"].append(record)
         elif is_paid_leave:
             # Paid leave - count as paid but not present
             daily_totals[date]["total_paid_leave"] += 1
-            daily_totals[date]["total_payment"] += regular_payment  # Full day rate for paid leave
-            daily_totals[date]["total_regular_payment"] += regular_payment
+            daily_totals[date]["total_payment"] += regular_payment_leave  # Full day rate for paid leave
+            daily_totals[date]["total_regular_payment"] += regular_payment_leave
             daily_totals[date]["records"].append(record)
         
         # Labour totals
@@ -772,8 +837,8 @@ async def get_labour_costs_summary(
         if is_present:
             labour_totals[labour_id]["days_present"] += 1
             labour_totals[labour_id]["total_overtime_hours"] += overtime_hours
-            labour_totals[labour_id]["total_payment"] += effective_payment
-            labour_totals[labour_id]["total_regular_payment"] += regular_payment
+            labour_totals[labour_id]["total_payment"] += regular_payment_present + ot_payment
+            labour_totals[labour_id]["total_regular_payment"] += regular_payment_present
             labour_totals[labour_id]["total_ot_payment"] += ot_payment
             
             # Add vertical hours and payment
@@ -783,9 +848,8 @@ async def get_labour_costs_summary(
             rec_qc_ot = record.get("qc_ot_hours", 0) or 0
             
             # If no vertical split in record, default to retail
-            working_hours = record.get("working_hours", 9) or 9
             if rec_retail_hours == 0 and rec_qc_hours == 0:
-                rec_retail_hours = working_hours
+                rec_retail_hours = day_working_hours
             if rec_retail_ot == 0 and rec_qc_ot == 0 and overtime_hours > 0:
                 rec_retail_ot = overtime_hours
             
@@ -797,10 +861,10 @@ async def get_labour_costs_summary(
             # Calculate vertical-wise payment using date-specific rates
             total_hrs = rec_retail_hours + rec_qc_hours
             if total_hrs > 0:
-                labour_totals[labour_id]["retail_payment"] += (rec_retail_hours / total_hrs) * regular_payment
-                labour_totals[labour_id]["qc_payment"] += (rec_qc_hours / total_hrs) * regular_payment
+                labour_totals[labour_id]["retail_payment"] += (rec_retail_hours / total_hrs) * regular_payment_present
+                labour_totals[labour_id]["qc_payment"] += (rec_qc_hours / total_hrs) * regular_payment_present
             else:
-                labour_totals[labour_id]["retail_payment"] += regular_payment
+                labour_totals[labour_id]["retail_payment"] += regular_payment_present
             
             total_ot = rec_retail_ot + rec_qc_ot
             if total_ot > 0:
@@ -809,10 +873,10 @@ async def get_labour_costs_summary(
         elif is_paid_leave:
             # Paid leave - add to payment but track separately
             labour_totals[labour_id]["paid_leave_days"] += 1
-            labour_totals[labour_id]["total_payment"] += regular_payment
-            labour_totals[labour_id]["total_regular_payment"] += regular_payment
+            labour_totals[labour_id]["total_payment"] += regular_payment_leave
+            labour_totals[labour_id]["total_regular_payment"] += regular_payment_leave
             # Paid leave defaults to retail vertical
-            labour_totals[labour_id]["retail_payment"] += regular_payment
+            labour_totals[labour_id]["retail_payment"] += regular_payment_leave
     
     # Get all labour payments for this date range.
     # A payment is considered "for" this payroll period when its explicit
@@ -1007,11 +1071,11 @@ async def get_labour_payroll_detail(
         
         if is_present:
             days_present += 1
-            working_hours = record.get("working_hours", 9) or 9
+            working_hours = _resolve_working_hours(record)
             overtime_hours = record.get("overtime_hours", 0) or 0
             
-            # Calculate regular payment (daily rate)
-            regular_payment = date_daily_rate
+            # Regular pay prorates by actual working hours.
+            regular_payment = _regular_pay_for_hours(date_daily_rate, working_hours)
             
             # Calculate OT payment
             ot_payment = overtime_hours * date_ot_rate
@@ -1028,18 +1092,18 @@ async def get_labour_payroll_detail(
                 "date": date,
                 "working_hours": working_hours,
                 "overtime_hours": overtime_hours,
-                "daily_rate": regular_payment,
+                "daily_rate": date_daily_rate,
                 "overtime_rate": date_ot_rate,
                 "regular_payment": regular_payment,
                 "overtime_payment": ot_payment,
                 "total_payment": day_total,
                 "is_paid_leave": False,
-                "is_under_9_hours": working_hours < 9
+                "is_under_9_hours": working_hours < STANDARD_DAY_HOURS
             }
             daily_records.append(day_record)
             
             # Track anomalies
-            if working_hours < 9:
+            if working_hours < STANDARD_DAY_HOURS:
                 days_under_9_hours.append(date)
             if overtime_hours > 0:
                 days_with_overtime.append({"date": date, "hours": overtime_hours, "payment": ot_payment})

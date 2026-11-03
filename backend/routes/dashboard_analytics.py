@@ -2376,7 +2376,13 @@ async def get_pnl_report(
         daily_rate = float(record.get("daily_rate", 0) or 0)
         overtime_hours = float(record.get("overtime_hours", 0) or 0)
         overtime_rate = float(record.get("overtime_rate", 0) or 0)
-        working_hours = float(record.get("working_hours", 9) or 9)
+        # working_hours defaults to the standard 9-hour day ONLY when the
+        # field is absent. Explicit values (including 0) are honoured.
+        _wh_raw = record.get("working_hours", None)
+        try:
+            working_hours = float(_wh_raw) if _wh_raw is not None else 9.0
+        except (TypeError, ValueError):
+            working_hours = 9.0
         
         # Get vertical allocation hours
         retail_hours = float(record.get("retail_hours", 0) or 0)
@@ -2384,43 +2390,51 @@ async def get_pnl_report(
         retail_ot_hours = float(record.get("retail_ot_hours", 0) or 0)
         qc_ot_hours = float(record.get("qc_ot_hours", 0) or 0)
         
-        # Calculate total cost for this day
-        day_cost = daily_rate + (overtime_hours * overtime_rate)
+        # Regular pay prorates by actual hours against the 9-hour standard
+        # day so a half-day worker's cost reflects what we actually paid.
+        STANDARD_DAY_HOURS = 9
+        regular_pay = (daily_rate / STANDARD_DAY_HOURS) * working_hours if daily_rate > 0 else 0.0
+        ot_pay = overtime_hours * overtime_rate
+        day_cost = regular_pay + ot_pay
         total_labour_cost += day_cost
         
         # Calculate vertical split for regular hours
         total_allocated_hours = retail_hours + qc_hours
-        if total_allocated_hours > 0 and working_hours > 0:
+        if total_allocated_hours > 0:
             # Use actual allocated hours for split
-            retail_ratio = retail_hours / working_hours
-            qc_ratio = qc_hours / working_hours
-        elif working_hours > 0:
+            retail_ratio = retail_hours / total_allocated_hours
+            qc_ratio = qc_hours / total_allocated_hours
+        else:
             # No vertical allocation specified, default all to retail
             retail_ratio = 1.0
             qc_ratio = 0.0
-        else:
-            retail_ratio = 1.0
-            qc_ratio = 0.0
         
-        # Split daily rate based on hours ratio
-        labour_cost_retail += daily_rate * retail_ratio
-        labour_cost_qc += daily_rate * qc_ratio
+        # Split hour-prorated regular pay by vertical ratio
+        regular_retail = regular_pay * retail_ratio
+        regular_qc = regular_pay * qc_ratio
+        labour_cost_retail += regular_retail
+        labour_cost_qc += regular_qc
         
         # Split overtime based on vertical OT hours
         total_ot = retail_ot_hours + qc_ot_hours
         if total_ot > 0:
-            labour_cost_retail += retail_ot_hours * overtime_rate
-            labour_cost_qc += qc_ot_hours * overtime_rate
+            ot_retail = retail_ot_hours * overtime_rate
+            ot_qc = qc_ot_hours * overtime_rate
         elif overtime_hours > 0:
             # No OT split specified, use same ratio as regular hours
-            labour_cost_retail += overtime_hours * overtime_rate * retail_ratio
-            labour_cost_qc += overtime_hours * overtime_rate * qc_ratio
+            ot_retail = overtime_hours * overtime_rate * retail_ratio
+            ot_qc = overtime_hours * overtime_rate * qc_ratio
+        else:
+            ot_retail = 0.0
+            ot_qc = 0.0
+        labour_cost_retail += ot_retail
+        labour_cost_qc += ot_qc
         
         if att_date not in labour_cost_by_date:
             labour_cost_by_date[att_date] = {"total": 0, "retail": 0, "qc": 0}
         labour_cost_by_date[att_date]["total"] += day_cost
-        labour_cost_by_date[att_date]["retail"] += daily_rate * retail_ratio + (retail_ot_hours * overtime_rate if total_ot > 0 else overtime_hours * overtime_rate * retail_ratio)
-        labour_cost_by_date[att_date]["qc"] += daily_rate * qc_ratio + (qc_ot_hours * overtime_rate if total_ot > 0 else overtime_hours * overtime_rate * qc_ratio)
+        labour_cost_by_date[att_date]["retail"] += regular_retail + ot_retail
+        labour_cost_by_date[att_date]["qc"] += regular_qc + ot_qc
         
         # Add to daily breakdown
         if att_date in sales_by_date:

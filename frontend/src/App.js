@@ -18,6 +18,7 @@ import Cashflow from './pages/admin/Cashflow';
 import LaborCosts from './pages/admin/LaborCosts';
 import UserManagement from './pages/admin/UserManagement';
 import Backup from './pages/admin/Backup';
+import DuplicateInvoiceReport from './pages/admin/DuplicateInvoiceReport';
 import RetailerDashboard from './pages/retailer/Dashboard';
 import StaffDashboard from './pages/staff/Dashboard';
 import StaffAttendance from './pages/staff/Attendance';
@@ -142,6 +143,14 @@ function App() {
             element={
               <ProtectedRoute allowedRoles={['admin', 'staff']}>
                 <RetailerOrders />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/duplicate-invoice-report"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <DuplicateInvoiceReport />
               </ProtectedRoute>
             }
           />

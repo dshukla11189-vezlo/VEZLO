@@ -26,7 +26,9 @@ class AttendanceRecord(BaseModel):
     employee_id: str
     date: str  # YYYY-MM-DD
     status: str = "absent"  # present, absent, half_day, paid_leave
-    working_hours: float = 0
+    # working_hours: None means "not supplied" and defaults to 9 when status is
+    # present. An explicit 0 for a Present employee is invalid - saving is blocked.
+    working_hours: Optional[float] = None
     retail_hours: float = 0
     qc_hours: float = 0
     ot_total: float = 0
@@ -129,17 +131,48 @@ async def save_attendance(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db)
 ):
-    """Save attendance records for a date (bulk upsert)"""
+    """Save attendance records for a date (bulk upsert)
+
+    Validation: a record marked ``status=='present'`` must have working_hours > 0.
+    - blank / null -> defaults to 9
+    - explicit 0  -> HTTP 400 so the user has to correct the row or change status
+    """
     try:
+        # Pre-validate the whole batch before writing anything so a single bad
+        # row doesn't leave the batch half saved.
+        invalid = []
+        for record in data.records:
+            if record.status == "present":
+                if record.working_hours is None:
+                    continue  # will be coerced to 9 below
+                if float(record.working_hours) <= 0:
+                    invalid.append(record.employee_id)
+        if invalid:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Present employees must have working hours > 0. "
+                    "Set hours to a value greater than 0 (blank defaults to 9) or change status. "
+                    f"Invalid employees: {', '.join(invalid)}"
+                ),
+            )
+
         now = datetime.now(timezone.utc).isoformat()
         saved_count = 0
-        
+
         for record in data.records:
+            # Default blank working_hours to 9 only for Present rows; keep 0
+            # for Absent/paid-leave rows.
+            if record.status == "present":
+                working_hours = 9.0 if record.working_hours is None else float(record.working_hours)
+            else:
+                working_hours = float(record.working_hours or 0)
+
             attendance_data = {
                 "employee_id": record.employee_id,
                 "date": data.date,
                 "status": record.status,
-                "working_hours": record.working_hours,
+                "working_hours": working_hours,
                 "retail_hours": record.retail_hours,
                 "qc_hours": record.qc_hours,
                 "ot_total": record.ot_total,
@@ -170,6 +203,8 @@ async def save_attendance(
             "saved_count": saved_count
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

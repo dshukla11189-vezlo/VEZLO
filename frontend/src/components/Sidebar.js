@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { logout, getUser, canEditProducts } from '../utils/auth';
 import api from '../utils/api';
-import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes, Ticket } from 'lucide-react';
+import { Home, Package, ShoppingCart, TruckIcon, FileText, DollarSign, BarChart3, Trash2, LogOut, User, X, ClipboardList, Receipt, Calculator, Users, Database, Leaf, UserCheck, Wallet, Boxes, Ticket, AlertTriangle } from 'lucide-react';
 
 export default function Sidebar({ isOpen, onClose, isMobile }) {
   const { t } = useTranslation();
@@ -68,6 +68,7 @@ export default function Sidebar({ isOpen, onClose, isMobile }) {
     { path: '/admin/labor-costs', icon: UserCheck, labelKey: 'app.laborCosts' },
     { path: '/tickets', icon: Ticket, label: 'Tickets' },
     { path: '/admin/users', icon: Users, labelKey: 'app.userManagement' },
+    { path: '/admin/duplicate-invoice-report', icon: AlertTriangle, label: 'Duplicate Invoice Report' },
     { path: '/admin/backup', icon: Database, labelKey: 'app.backup' },
   ];
 

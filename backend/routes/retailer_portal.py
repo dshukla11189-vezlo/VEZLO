@@ -180,6 +180,110 @@ async def get_next_invoice_number(db_instance, prefix: str, date_token: str) -> 
     return f"{prefix}-INV-{date_token}-{str(seq).zfill(3)}"
 
 
+# ============================================================================
+# DUPLICATE INVOICE REPORT (read-only; makes NO writes)
+# ============================================================================
+@router.get("/admin/duplicate-invoices-report")
+async def duplicate_invoices_report(current_user: dict = Depends(get_current_user)):
+    """Return every ``invoice_number`` in ``retailer_invoices`` that appears
+    more than once, together with its ids, dates, dispatches, payments and
+    credit notes.
+
+    READ-ONLY. This endpoint only queries the database and does not
+    insert / update / delete anything.
+    """
+    if not _can_edit_backdated_invoice(current_user):
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    pipeline = [
+        {"$match": {"invoice_number": {"$ne": None}}},
+        {"$group": {
+            "_id": "$invoice_number",
+            "count": {"$sum": 1},
+            "ids": {"$push": "$id"},
+        }},
+        {"$match": {"count": {"$gt": 1}}},
+        {"$sort": {"_id": 1}},
+    ]
+    dup_rows = await db.retailer_invoices.aggregate(pipeline).to_list(None)
+
+    groups = []
+    total_extra_rows = 0  # sum of (count - 1) across all duplicate groups
+    for dup in dup_rows:
+        inv_num = dup["_id"]
+        inv_ids = dup.get("ids", []) or []
+        total_extra_rows += max(0, dup.get("count", 0) - 1)
+
+        copies = []
+        for inv_id in inv_ids:
+            inv = await db.retailer_invoices.find_one({"id": inv_id}, {"_id": 0})
+            if not inv:
+                continue
+
+            dispatch_ids = inv.get("dispatch_ids") or []
+            dispatches = await db.retailer_dispatches.find(
+                {"id": {"$in": dispatch_ids}},
+                {"_id": 0, "id": 1, "invoice_number": 1, "invoice_id": 1, "dispatch_date": 1},
+            ).to_list(None) if dispatch_ids else []
+
+            payments = await db.retailer_payments.find(
+                {"$or": [
+                    {"invoice_id": inv_id},
+                    {"invoice_number": inv_num},
+                ]},
+                {"_id": 0, "id": 1, "amount": 1, "payment_date": 1,
+                 "invoice_id": 1, "invoice_number": 1, "needs_relinking": 1},
+            ).to_list(None)
+
+            cns_created_from = await db.retailer_credit_notes.find(
+                {"$or": [
+                    {"original_invoice_id": inv_id},
+                    {"original_invoice_number": inv_num},
+                ]},
+                {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1,
+                 "status": 1, "source": 1, "revision_number": 1,
+                 "adjusted_amount": 1, "pending_amount": 1, "created_at": 1},
+            ).to_list(None)
+
+            cns_adjusted_in = await db.retailer_credit_notes.find(
+                {"adjusted_in_invoices.invoice_id": inv_id},
+                {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1,
+                 "status": 1, "adjusted_in_invoices": 1},
+            ).to_list(None)
+
+            copies.append({
+                "id": inv_id,
+                "retailer_id": inv.get("retailer_id"),
+                "retailer_name": inv.get("retailer_name"),
+                "invoice_date": (inv.get("invoice_date") or "")[:10],
+                "created_at": inv.get("created_at"),
+                "net_payable": inv.get("net_payable", 0) or 0,
+                "final_payable": inv.get("final_payable", 0) or 0,
+                "paid_amount": inv.get("paid_amount", 0) or 0,
+                "status": inv.get("status"),
+                "is_revised": bool(inv.get("is_revised", False)),
+                "revision_number": inv.get("revision_number", 0) or 0,
+                "dispatch_ids": dispatch_ids,
+                "dispatches": dispatches,
+                "payments": payments,
+                "credit_notes_created_from": cns_created_from,
+                "credit_notes_adjusted_in": cns_adjusted_in,
+            })
+
+        groups.append({
+            "invoice_number": inv_num,
+            "count": dup.get("count", 0),
+            "copies": copies,
+        })
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "total_duplicate_numbers": len(groups),
+        "total_extra_rows": total_extra_rows,
+        "groups": groups,
+    }
+
+
 def normalize_dispatch_ids(dispatch_ids) -> list:
     """
     Normalize dispatch_ids to always be a proper list.

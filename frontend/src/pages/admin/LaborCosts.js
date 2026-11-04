@@ -624,22 +624,49 @@ export default function LaborCosts() {
 
   // Save attendance
   const saveAttendance = async () => {
+    // Validate: Present labourers cannot have 0 hours. Blank defaults to 9.
+    const invalidNames = [];
+    for (const a of attendance) {
+      if (!a.present) continue;
+      const rawWh = a.working_hours;
+      const isBlank = rawWh === undefined || rawWh === null || rawWh === '';
+      if (isBlank) continue; // will default to 9
+      const num = parseFloat(rawWh);
+      if (Number.isNaN(num) || num <= 0) {
+        invalidNames.push(a.labour_name || a.labour_id);
+      }
+    }
+    if (invalidNames.length > 0) {
+      toast.error(
+        `Present labourers must have hours > 0 (blank defaults to 9). Fix: ${invalidNames.join(', ')}`
+      );
+      return;
+    }
+
     setSavingAttendance(true);
     try {
-      const records = attendance.map(a => ({
-        labour_id: a.labour_id,
-        labour_name: a.labour_name,
-        present: a.present,
-        working_hours: a.present ? (a.working_hours || 9) : 0,
-        overtime_hours: a.overtime_hours || 0,
-        retail_hours: a.retail_hours || 0,
-        qc_hours: a.qc_hours || 0,
-        retail_ot_hours: a.retail_ot_hours || 0,
-        qc_ot_hours: a.qc_ot_hours || 0,
-        paid_leave: !a.present && a.paid_leave,
-        daily_rate: a.daily_rate,
-        overtime_rate: a.overtime_rate
-      }));
+      const records = attendance.map(a => {
+        const rawWh = a.working_hours;
+        const isBlank = rawWh === undefined || rawWh === null || rawWh === '';
+        // Present + blank -> send null so backend defaults to 9.
+        const workingHoursToSend = a.present
+          ? (isBlank ? null : parseFloat(rawWh))
+          : 0;
+        return {
+          labour_id: a.labour_id,
+          labour_name: a.labour_name,
+          present: a.present,
+          working_hours: workingHoursToSend,
+          overtime_hours: a.overtime_hours || 0,
+          retail_hours: a.retail_hours || 0,
+          qc_hours: a.qc_hours || 0,
+          retail_ot_hours: a.retail_ot_hours || 0,
+          qc_ot_hours: a.qc_ot_hours || 0,
+          paid_leave: !a.present && a.paid_leave,
+          daily_rate: a.daily_rate,
+          overtime_rate: a.overtime_rate
+        };
+      });
 
       await api.post('/api/labour-attendance/bulk', {
         date: attendanceDate,
@@ -650,7 +677,8 @@ export default function LaborCosts() {
       setHasAttendanceChanges(false);
       loadAttendance();
     } catch (error) {
-      toast.error('Failed to save attendance');
+      const detail = error?.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Failed to save attendance');
     } finally {
       setSavingAttendance(false);
     }
@@ -921,6 +949,15 @@ export default function LaborCosts() {
 
   // Save individual labour attendance edit
   const saveLabourAttendanceEdit = async (labourId, date, workingHours, overtimeHours) => {
+    // Validate: Present labourer cannot be saved with 0 hours (blank -> 9)
+    const isBlank = workingHours === undefined || workingHours === null || workingHours === '';
+    if (!isBlank) {
+      const num = parseFloat(workingHours);
+      if (Number.isNaN(num) || num <= 0) {
+        toast.error('Working hours must be greater than 0 (blank defaults to 9).');
+        return;
+      }
+    }
     setSavingLabourEdit(true);
     try {
       // First fetch the existing attendance for this date
@@ -932,7 +969,7 @@ export default function LaborCosts() {
         if (record.labour_id === labourId) {
           return {
             ...record,
-            working_hours: parseFloat(workingHours) || 9,
+            working_hours: isBlank ? 9 : parseFloat(workingHours),
             overtime_hours: parseFloat(overtimeHours) || 0
           };
         }

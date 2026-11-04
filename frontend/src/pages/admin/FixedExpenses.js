@@ -628,28 +628,57 @@ export default function FixedExpenses() {
 
   const handleSaveAttendance = async () => {
     try {
+      // Validate: Present rows cannot have 0 hours. Blank defaults to 9.
+      const invalidNames = [];
+      for (const r of attendanceRecords) {
+        if (r.status !== 'present') continue;
+        const rawWh = r.working_hours;
+        const isBlank = rawWh === undefined || rawWh === null || rawWh === '';
+        if (isBlank) continue; // backend will coerce to 9
+        const num = parseFloat(rawWh);
+        if (Number.isNaN(num) || num <= 0) {
+          invalidNames.push(r.employee_name || r.name || r.employee_id);
+        }
+      }
+      if (invalidNames.length > 0) {
+        toast.error(
+          `Present employees must have hours > 0 (blank defaults to 9). Fix: ${invalidNames.join(', ')}`
+        );
+        return;
+      }
+
       const payload = {
         date: attendanceDate,
-        records: attendanceRecords.map(r => ({
-          employee_id: r.employee_id,
-          date: attendanceDate,
-          status: r.status || 'absent',
-          working_hours: parseFloat(r.working_hours) || 0,
-          retail_hours: parseFloat(r.retail_hours) || 0,
-          qc_hours: parseFloat(r.qc_hours) || 0,
-          ot_total: parseFloat(r.ot_total) || 0,
-          retail_ot: parseFloat(r.retail_ot) || 0,
-          qc_ot: parseFloat(r.qc_ot) || 0,
-          paid_leave: r.paid_leave || false
-        }))
+        records: attendanceRecords.map(r => {
+          const rawWh = r.working_hours;
+          const isBlank = rawWh === undefined || rawWh === null || rawWh === '';
+          // For Present + blank -> send null so backend defaults to 9.
+          // For any other case -> parse number (default 0).
+          const workingHoursToSend = (r.status === 'present' && isBlank)
+            ? null
+            : (parseFloat(rawWh) || 0);
+          return {
+            employee_id: r.employee_id,
+            date: attendanceDate,
+            status: r.status || 'absent',
+            working_hours: workingHoursToSend,
+            retail_hours: parseFloat(r.retail_hours) || 0,
+            qc_hours: parseFloat(r.qc_hours) || 0,
+            ot_total: parseFloat(r.ot_total) || 0,
+            retail_ot: parseFloat(r.retail_ot) || 0,
+            qc_ot: parseFloat(r.qc_ot) || 0,
+            paid_leave: r.paid_leave || false
+          };
+        })
       };
-      
+
       await api.post('/api/attendance/save', payload);
       toast.success('Attendance saved successfully');
       loadAttendance(attendanceDate);
     } catch (error) {
       console.error('Save attendance error:', error);
-      toast.error('Failed to save attendance');
+      const detail = error?.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Failed to save attendance');
     }
   };
 

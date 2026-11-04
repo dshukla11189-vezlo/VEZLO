@@ -520,12 +520,33 @@ async def save_labour_attendance(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db)
 ):
-    """Save or update attendance for a labourer on a specific date"""
+    """Save or update attendance for a labourer on a specific date
+
+    Validation: a labourer marked ``present=True`` must have working_hours > 0.
+    - blank / null -> defaults to 9
+    - explicit 0  -> HTTP 400 so the row has to be corrected or Present unticked
+    """
     date = attendance_data.get("date")
     labour_id = attendance_data.get("labour_id")
     labour_name = attendance_data.get("labour_name")
     present = attendance_data.get("present", False)
     paid_leave = attendance_data.get("paid_leave", False)
+
+    # Reject Present + explicit 0 hours (blank is fine - resolves to 9 below).
+    raw_wh = attendance_data.get("working_hours", None)
+    if present and raw_wh is not None:
+        try:
+            if float(raw_wh) <= 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Labourer {labour_name or labour_id} marked Present must have working hours > 0. "
+                        "Blank defaults to 9; set a value greater than 0 or uncheck Present."
+                    ),
+                )
+        except (TypeError, ValueError):
+            pass
+
     overtime_hours = float(attendance_data.get("overtime_hours", 0))
     daily_rate = float(attendance_data.get("daily_rate", 0))
     overtime_rate = float(attendance_data.get("overtime_rate", 0))
@@ -636,10 +657,36 @@ async def save_bulk_labour_attendance(
     current_user: dict = Depends(get_current_user),
     db=Depends(get_db)
 ):
-    """Save multiple attendance records at once"""
+    """Save multiple attendance records at once
+
+    Validation: every record with ``present=True`` must have working_hours > 0.
+    - blank / null -> defaults to 9
+    - explicit 0  -> HTTP 400 for the whole batch so partial writes don't happen
+    """
     date = data.get("date")
     records = data.get("records", [])
-    
+
+    # Pre-validate the batch before any write.
+    invalid = []
+    for record in records:
+        if record.get("present", False):
+            raw_wh = record.get("working_hours", None)
+            if raw_wh is not None:
+                try:
+                    if float(raw_wh) <= 0:
+                        invalid.append(record.get("labour_name") or record.get("labour_id") or "?")
+                except (TypeError, ValueError):
+                    pass
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Present labourers must have working hours > 0. "
+                "Blank defaults to 9; set a value greater than 0 or uncheck Present. "
+                f"Invalid rows: {', '.join(invalid)}"
+            ),
+        )
+
     saved_count = 0
     for record in records:
         labour_id = record.get("labour_id")

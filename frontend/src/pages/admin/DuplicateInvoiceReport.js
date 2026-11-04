@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
-import Sidebar from '../../components/Sidebar';
+import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
 import { AlertTriangle, RefreshCw, FileText, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
@@ -46,17 +46,12 @@ export default function DuplicateInvoiceReport() {
   const toggle = (num) => setExpanded((prev) => ({ ...prev, [num]: !prev[num] }));
 
   return (
-    <div className="flex h-screen bg-gray-50">
-      <Sidebar />
-      <div className="flex-1 overflow-y-auto">
-        <div className="p-6 space-y-4" data-testid="duplicate-invoice-report-page">
+    <Layout title="Duplicate Invoice Report">
+      <div className="space-y-4" data-testid="duplicate-invoice-report-page">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl font-semibold text-[#14532D] flex items-center gap-2">
-                <AlertTriangle className="text-amber-600" size={22} />
-                Duplicate Invoice Report
-              </h1>
-              <p className="text-sm text-gray-500 mt-1">
+              <p className="text-sm text-gray-500 flex items-center gap-2">
+                <AlertTriangle className="text-amber-600 shrink-0" size={16} />
                 Read-only audit of <code className="text-xs bg-gray-100 px-1 rounded">retailer_invoices.invoice_number</code> values
                 appearing more than once. This page never modifies any data.
               </p>
@@ -285,8 +280,7 @@ export default function DuplicateInvoiceReport() {
               </Card>
             </>
           )}
-        </div>
       </div>
-    </div>
+    </Layout>
   );
 }

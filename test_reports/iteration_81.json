@@ -1,0 +1,61 @@
+{
+  "summary": "Tested the atomic Regenerate flow, Idempotency-Key replay, payroll month check, attendance and labour Present+0 checks, and the Duplicate Invoice Report (API + UI), plus the Save & Regenerate / regenerate button testids. 7/8 backend tests pass. The CRITICAL 5-parallel test FAILS intermittently: in 8 runs, 4 produced more than one revision (2-4 HTTP 200s, revision_number 2-4, 2-4 overpayment CNs of Rs 300 each). Every frontend check passed.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/retailer-invoices/{id}/regenerate",
+        "issue": "5 parallel POSTs with different Idempotency-Keys do NOT reliably give 1x200 + 4x409. Observed code sets across 8 runs: [200,409,200,200,200] rev=4 CNs=4; [409,200,200,409,409] rev=2 CNs=2; [200,409,409,200,409] rev=2 CNs=2; [200,200,409,409,200] rev=3 CNs=3; the other 4 runs were correct. Failure rate is about 50%. Backend logs show the revisions running one after another about 10ms apart (rev1->2 at .480, rev2->3 at .490, rev3->4 at .500). The lock is released as soon as a revision completes, so any request that reaches the backend after that point claims it again and succeeds.",
+        "priority": "CRITICAL"
+      },
+      {
+        "endpoint": "POST /api/retailer-invoices/{id}/regenerate (STEP 8 overpayment CN)",
+        "issue": "The overpayment CN is deduped per (invoice_id, revision_number), so every new revision issues another full excess CN. On an invoice with paid 800 and payable 500, each regenerate creates another Rs 300 CN, even when called one after another, so the retailer is over-credited by 300 x N. The calculation of new_paid_amount (the sum of payments) does not subtract overpayment CNs already issued for this invoice.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "get_next_credit_note_number",
+        "issue": "Side effect of test seeding: the sandbox retailer 'TEST_ZZZ Regen Shop' advanced the CN counter for prefix 'TES' (CN-TES-0001..00xx were used up and then the CNs were deleted). This only matters if a real retailer's name starts with 'Tes'."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Regenerate row button and Edit modal Save & Regenerate",
+        "issue": "Each click creates a fresh Idempotency-Key (Date.now()+random, RetailerOrders.js lines 8660 and 8896), so a retry or double submit never replays a cached response. Protection relies only on the React state guard plus the backend lock, and the backend lock is the part shown above to be leaky.",
+        "affected_selectors": ["edit-invoice-save-regenerate-btn", "regenerate-invoice-btn-*"]
+      }
+    ],
+    "design_issues": [
+      {"screen": "Edit & Regenerate Invoice modal", "issues": ["Invoice Date uses the browser's native date input instead of the shadcn Calendar/Popover"]},
+      {"screen": "Retailer Orders tabs", "issues": ["The 'Invoices' tab badge shows 0 while 26 invoices are listed"]},
+      {"screen": "Duplicate Invoice Report / admin pages at 1920px", "issues": ["The sidebar shows as an overlay with an X close button and covers the left part of the page (the invoice-number column is hidden until the sidebar is closed)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_regen_concurrency_and_validations.py", "/app/test_reports/pytest/pytest_iter81.xml"],
+  "action_items": [
+    "CRITICAL: Make 'N rapid clicks = 1 revision' hold even after the lock is released. Options: (a) have the client send the expected revision_number (optimistic concurrency) and claim with filter {id, revision_in_progress != true, revision_number: expected}, returning 409 on mismatch; or (b) have the frontend generate ONE Idempotency-Key per modal open / per invoice action (not per click) and dedupe on it; or (c) add a short cooldown, e.g. reject with 409 if last_revised_on is under N seconds old. Option (a) is the most robust.",
+    "HIGH: Dedupe the overpayment CN on invoice_id regardless of revision, or compute excess = paid - final_payable - sum(existing overpayment_on_regeneration CN amounts for this invoice) and only create a CN for a positive remainder. Today every sequential regenerate adds another full excess CN.",
+    "After fixing, re-run: pytest /app/backend/tests/test_regen_concurrency_and_validations.py -k parallel in a loop (at least 10 times), since the failure is intermittent.",
+    "Minor: use the shadcn Calendar for Invoice Date in the Edit modal; fix the Invoices tab count badge"
+  ],
+  "critical_code_review_comments": [
+    "retailer_portal.py regenerate: the docstring says 'CN deduped per (invoice_id, revision_number) so it can only be created once' - true per revision, but extra revisions are not blocked, so this does not prevent duplicate CNs in a burst or across sequential calls.",
+    "retailer_portal.py regenerate STEP 3/6: CN reset and re-apply plus the overpayment insert are multiple non-transactional writes. A crash between them leaves CNs partly reset while the lock is released by the except handler.",
+    "The idempotency 'in_progress' marker is set after the claim. A same-key retry arriving before the marker is written gets a 409 from the lock instead of the cached response (acceptable, but note it).",
+    "regenerate_idempotency has no TTL index; it grows forever.",
+    "retailer_portal.py is about 12.5k lines and RetailerOrders.js about 24.5k lines; both are far over the size guideline.",
+    "Edit Invoice button (title='Edit Invoice') has no data-testid."
+  ],
+  "updated_files": ["/app/backend/tests/test_regen_concurrency_and_validations.py"],
+  "success_rate": {"backend": "87.5% (7/8); critical concurrency test flaky at ~50% failure rate", "frontend": "100%"},
+  "flaky_tests": [{"test": "TestRegenerateConcurrency::test_five_parallel_regenerate", "failure_rate": "4/8 runs (~50%)"}],
+  "seed_data_creation": "Sandbox data with markers 'CONCURRENT_REGEN_TEST' and 'IDEMPOTENCY_REGEN_TEST' (retailer user, dispatch, invoice ZZZ-INV-01JAN2000-001/002, payment of 800) was inserted directly via pymongo and fully removed after each run, along with its overpayment CNs and TEST_ idempotency keys (verified 0 remaining). Attendance test row for date 2000-01-01 was removed.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run /app/backend/tests/test_regen_concurrency_and_validations.py with -p no:xdist. Run the parallel test in a loop of 10 or more, because the bug is timing-dependent. The duplicate report currently shows 24 duplicate numbers and 30 extra rows (real preview data, do not touch). Staff account vanitachopade99@gmail.com/staff123 is used for the 403 check. On the UI, /admin/retailer-orders -> Invoices tab shows 26 regenerate-invoice-btn-* buttons; the Edit button is button[title='Edit Invoice'].",
+  "rca of the issue": "Reproduce: seed an invoice with paid 800 and payable 500, then fire 5 concurrent POST /regenerate requests with distinct Idempotency-Keys through the external URL. Root cause: the revision_in_progress lock only covers the roughly 10ms the revision takes. Concurrent requests that reach the backend after the first one releases the lock (ingress jitter is more than 10ms) claim it again and each runs a full revision. Each revision has a new revision_number, so the per-revision CN dedupe never matches and another Rs 300 CN is issued. Fix: use a revision_number compare-and-set (optimistic concurrency) or a cooldown window for the claim, and make overpayment CN creation cumulative per invoice instead of per revision."
+}

@@ -6966,9 +6966,29 @@ async def regenerate_retailer_invoice(
                 return cached["response"]
 
     # -- STEP 1: Atomic claim -------------------------------------------
+    # We do an optimistic-concurrency claim on (id, revision_number): a
+    # concurrent request that arrives AFTER the first one has already bumped
+    # revision_number will fail to match and get a 409. This closes the
+    # race window that used to exist between "lock released" and "second
+    # request starts": with the rev check, the second request is rejected
+    # because the row's revision_number is no longer the value it expects.
+    #
+    # Expected revision number is taken from the request body when supplied.
+    # When it is omitted the endpoint falls back to the row's current value,
+    # which only protects against two requests arriving within the same
+    # ~10ms execution window (legacy behaviour).
+    expected_rev_raw = input.get("expected_revision_number", None)
+    try:
+        expected_rev = int(expected_rev_raw) if expected_rev_raw is not None else None
+    except (TypeError, ValueError):
+        expected_rev = None
+
     now_iso = datetime.now(timezone.utc).isoformat()
+    claim_filter = {"id": invoice_id, "revision_in_progress": {"$ne": True}}
+    if expected_rev is not None:
+        claim_filter["revision_number"] = expected_rev
     claim = await db.retailer_invoices.find_one_and_update(
-        {"id": invoice_id, "revision_in_progress": {"$ne": True}},
+        claim_filter,
         {"$set": {
             "revision_in_progress": True,
             "revision_lock_at": now_iso,
@@ -6977,10 +6997,23 @@ async def regenerate_retailer_invoice(
         return_document=ReturnDocument.BEFORE,
     )
     if claim is None:
-        # Either the invoice does not exist, or someone else is already revising it.
-        exists = await db.retailer_invoices.find_one({"id": invoice_id}, {"_id": 0, "id": 1})
+        # Either the invoice does not exist, another request holds the lock,
+        # or (most commonly for the burst case) another request has already
+        # bumped revision_number past our expected value.
+        exists = await db.retailer_invoices.find_one(
+            {"id": invoice_id}, {"_id": 0, "id": 1, "revision_number": 1, "revision_in_progress": 1}
+        )
         if not exists:
             raise HTTPException(status_code=404, detail="Invoice not found")
+        if expected_rev is not None and (exists.get("revision_number", 0) or 0) != expected_rev:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Invoice has already been revised (current revision="
+                    f"{exists.get('revision_number', 0)}, you sent "
+                    f"expected={expected_rev}). Refresh and try again."
+                ),
+            )
         raise HTTPException(status_code=409, detail="Invoice is already being revised, please wait and retry")
 
     # From here on, any error path MUST release the lock.
@@ -7291,23 +7324,37 @@ async def regenerate_retailer_invoice(
         total_relinked_payments = sum((p.get("amount", 0) or 0) for p in combined_payments)
         new_paid_amount = total_relinked_payments
 
-        # -- STEP 8: Overpayment CN (idempotent per (invoice_id, revision_number))
+        # -- STEP 8: Overpayment CN - cumulative across all revisions of this
+        # invoice. We never issue more than the true excess, so firing
+        # Regenerate repeatedly on an already-overpaid invoice does NOT keep
+        # minting additional ₹N credit notes.
         overpayment_cn = None
         if new_paid_amount > final_payable + 0.01:
-            existing_cn = await db.retailer_credit_notes.find_one({
-                "source": "overpayment_on_regeneration",
-                "original_invoice_id": invoice_id,
-                "revision_number": new_revision_number,
-            }, {"_id": 0})
+            # Sum of overpayment CNs already attached to this invoice id
+            prior_cns = await db.retailer_credit_notes.find(
+                {"source": "overpayment_on_regeneration", "original_invoice_id": invoice_id},
+                {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1, "revision_number": 1},
+            ).to_list(1000)
+            prior_overpay_sum = sum(float(c.get("amount", 0) or 0) for c in prior_cns)
 
-            if existing_cn:
+            # Only create a CN for the remainder.
+            true_excess = new_paid_amount - final_payable
+            remaining_excess = round(true_excess - prior_overpay_sum, 2)
+
+            # Also keep the per-revision dedupe so a caller cannot mint a
+            # second CN for the same revision via a retry.
+            existing_cn_this_rev = next(
+                (c for c in prior_cns if int(c.get("revision_number", -1) or -1) == new_revision_number),
+                None,
+            )
+
+            if existing_cn_this_rev is not None:
                 logger.info(
                     f"Overpayment CN already exists for invoice {invoice_number} rev {new_revision_number}: "
-                    f"{existing_cn.get('credit_note_number')} - skipping create"
+                    f"{existing_cn_this_rev.get('credit_note_number')} - skipping create"
                 )
-                overpayment_cn = existing_cn
-            else:
-                excess_amount = new_paid_amount - final_payable
+                overpayment_cn = existing_cn_this_rev
+            elif remaining_excess > 0.01:
                 shop_name = retailer.get("company_name") or retailer.get("name") or "RET"
                 retailer_prefix = ''.join(c for c in shop_name[:3] if c.isalnum()).upper()
                 if len(retailer_prefix) < 3:
@@ -7320,9 +7367,9 @@ async def regenerate_retailer_invoice(
                     "credit_note_number": overpayment_cn_number,
                     "retailer_id": retailer_id,
                     "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
-                    "amount": round(excess_amount, 2),
+                    "amount": round(remaining_excess, 2),
                     "adjusted_amount": 0,
-                    "pending_amount": round(excess_amount, 2),
+                    "pending_amount": round(remaining_excess, 2),
                     "status": "pending",
                     "source": "overpayment_on_regeneration",
                     "original_invoice_id": invoice_id,
@@ -7330,7 +7377,9 @@ async def regenerate_retailer_invoice(
                     "revision_number": new_revision_number,
                     "notes": (
                         f"Auto-generated due to overpayment after invoice regeneration. "
-                        f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}"
+                        f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}, "
+                        f"Prior overpayment CNs: ₹{round(prior_overpay_sum, 2)}, "
+                        f"Remainder credited: ₹{round(remaining_excess, 2)}"
                     ),
                     "adjusted_in_invoices": [],
                     "adjusted_against_invoices": [],
@@ -7339,8 +7388,14 @@ async def regenerate_retailer_invoice(
                 }
                 await db.retailer_credit_notes.insert_one(overpayment_cn)
                 logger.info(
-                    f"Created overpayment CN {overpayment_cn_number} for ₹{excess_amount} "
-                    f"on invoice {invoice_number} rev {new_revision_number}"
+                    f"Created overpayment CN {overpayment_cn_number} for ₹{remaining_excess} "
+                    f"on invoice {invoice_number} rev {new_revision_number} "
+                    f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum})"
+                )
+            else:
+                logger.info(
+                    f"Overpayment already fully credited for invoice {invoice_number} "
+                    f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum}) - no new CN"
                 )
 
         if new_paid_amount >= final_payable - 0.01:
@@ -7380,7 +7435,11 @@ async def regenerate_retailer_invoice(
             update_set["status"] = "paid"
 
         update_result = await db.retailer_invoices.update_one(
-            {"id": invoice_id},
+            # Compare-and-set on revision_number: if another request has
+            # already bumped it (should be impossible given the lock, but
+            # belt-and-braces for ingress jitter), this match fails and we
+            # fall through to the raised 409 below.
+            {"id": invoice_id, "revision_number": current_revision_number},
             {
                 "$set": update_set,
                 "$push": {"revision_history": revision_stamp},
@@ -7389,8 +7448,13 @@ async def regenerate_retailer_invoice(
             },
         )
         if update_result.matched_count != 1:
-            # Should never happen since we hold the lock, but surface loudly.
-            raise HTTPException(status_code=500, detail="Failed to update invoice in place")
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Invoice revision race detected (expected revision "
+                    f"{current_revision_number} was no longer current). Refresh and retry."
+                ),
+            )
 
         # Dispatches already point at invoice_id / invoice_number (unchanged),
         # so we only need to re-sync their item lines below. No re-link needed.

@@ -8653,11 +8653,13 @@ export default function RetailerOrders() {
     if (editSubmitting) return; // prevent double-click duplicates
 
     setEditSubmitting(true);
-    // Generate a client-side idempotency key so a retried request (axios retry
-    // on 5xx, user re-click after a network blip, etc.) is coalesced on the
-    // backend and never produces a second revision or a duplicate overpayment
-    // credit note.
-    const idemKey = `regen-${editingInvoice.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    // STABLE idempotency key: one per (invoice_id, current revision_number).
+    // Multiple clicks of Save & Regenerate on the same modal share this key,
+    // so the backend coalesces them. After a successful save the modal
+    // closes; re-opening will read the fresh revision_number and generate a
+    // new key for the next deliberate revision.
+    const currentRev = Number.isFinite(editingInvoice.revision_number) ? editingInvoice.revision_number : 0;
+    const idemKey = `regen-${editingInvoice.id}-rev${currentRev}`;
 
     try {
       // Build selected_items array in the shape the regenerate endpoint expects.
@@ -8695,6 +8697,9 @@ export default function RetailerOrders() {
           selected_items: selectedItems,
           invoice_date: editInvoiceForm.invoice_date,
           remarks: editInvoiceForm.remarks,
+          // Optimistic concurrency: the backend only bumps revision_number
+          // if the row still matches this value.
+          expected_revision_number: currentRev,
         },
         { headers: { 'Idempotency-Key': idemKey } }
       );
@@ -8893,13 +8898,21 @@ export default function RetailerOrders() {
     if (!window.confirm(confirmMsg)) return;
     
     setRegenerateSubmitting(true);
-    const idemKey = `regen-${invoice.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    // STABLE idempotency key: one key per (invoice_id, current revision_number).
+    // Repeated clicks on the SAME row (before the row refreshes) all share this
+    // key, so the backend coalesces them into a single revision + CN. A
+    // deliberate second regenerate on the same row after refresh will send a
+    // new key because revision_number has advanced.
+    const currentRev = Number.isFinite(invoice.revision_number) ? invoice.revision_number : 0;
+    const idemKey = `regen-${invoice.id}-rev${currentRev}`;
     try {
       const response = await api.post(
         `/api/retailer-invoices/${invoice.id}/regenerate`,
         {
-          // Pass current items if we want to refresh calculations
-          // Otherwise the endpoint will use original items
+          // expected_revision_number powers the backend's optimistic-concurrency
+          // check: a second regenerate that reaches the backend after this
+          // one has already bumped revision_number will fail with 409.
+          expected_revision_number: currentRev,
         },
         { headers: { 'Idempotency-Key': idemKey } }
       );

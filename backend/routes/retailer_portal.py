@@ -5,7 +5,7 @@ Extracted from server.py for modular organization.
 Handles retailer management, retailer indents, dispatches, GRN, 
 rejections, payments, invoices, catalogue, and related operations.
 """
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Response, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query, Response, BackgroundTasks, Header
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from datetime import datetime, timezone, timedelta
@@ -129,6 +129,55 @@ async def get_next_credit_note_number(db_instance, retailer_prefix: str) -> str:
         return_document=ReturnDocument.AFTER,
     )
     return f"CN-{retailer_prefix}-{str(result['seq']).zfill(4)}"
+
+
+# ============================================================================
+# ATOMIC INVOICE NUMBER GENERATOR
+# ============================================================================
+async def get_next_invoice_number(db_instance, prefix: str, date_token: str) -> str:
+    """
+    Generate the next invoice number atomically using a counter collection.
+
+    Format: {PREFIX}-INV-{DDMMMYYYY}-{NNN}.
+
+    A single counter key is used per (prefix, date_token). On first use, the
+    counter is seeded from the highest existing sequence in retailer_invoices
+    for that (prefix, date) pair via a $max update, so legacy data is never
+    overwritten.
+
+    This replaces the max-seq-scan + while-loop pattern, which was prone to
+    duplicate numbers under concurrent regenerate/create requests.
+    """
+    counter_id = f"invoice_seq:{prefix}:{date_token}"
+    date_pattern = f"^{re.escape(prefix)}-INV-{re.escape(date_token)}-"
+
+    # Seed if the counter does not yet exist. $max is idempotent so it is safe
+    # for two concurrent seeders to both run it.
+    existing = await db_instance.counters.find_one({"_id": counter_id}, {"seq": 1})
+    if existing is None:
+        max_seq = 0
+        async for row in db_instance.retailer_invoices.find(
+            {"invoice_number": {"$regex": date_pattern}},
+            {"_id": 0, "invoice_number": 1},
+        ):
+            try:
+                max_seq = max(max_seq, int(str(row.get("invoice_number", "")).rsplit("-", 1)[-1]))
+            except (ValueError, TypeError):
+                continue
+        await db_instance.counters.update_one(
+            {"_id": counter_id},
+            {"$max": {"seq": max_seq}},
+            upsert=True,
+        )
+
+    result = await db_instance.counters.find_one_and_update(
+        {"_id": counter_id},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    seq = int(result["seq"])
+    return f"{prefix}-INV-{date_token}-{str(seq).zfill(3)}"
 
 
 def normalize_dispatch_ids(dispatch_ids) -> list:
@@ -6391,25 +6440,11 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
         prefix = (prefix + "XXX")[:3]  # Pad if needed
     
     today = input.invoice_date.strftime("%d%b%Y").upper()
-    
-    # Next sequence for this prefix + date. Use the highest existing sequence
-    # (not a count) so deleted invoices never cause a number to be reused, and
-    # keep going until the number is free, so shops sharing the same first 3
-    # letters (e.g. Welcom.../Welcome...) can never get the same number.
-    date_pattern = f"^{prefix}-INV-{today}-"
-    max_seq = 0
-    async for _row in db.retailer_invoices.find(
-        {"invoice_number": {"$regex": date_pattern}}, {"_id": 0, "invoice_number": 1}
-    ):
-        try:
-            max_seq = max(max_seq, int(str(_row.get("invoice_number", "")).rsplit("-", 1)[-1]))
-        except ValueError:
-            continue
-    seq = max_seq + 1
-    invoice_number = f"{prefix}-INV-{today}-{str(seq).zfill(3)}"
-    while await db.retailer_invoices.find_one({"invoice_number": invoice_number}, {"_id": 1}):
-        seq += 1
-        invoice_number = f"{prefix}-INV-{today}-{str(seq).zfill(3)}"
+
+    # Atomic invoice-number counter (seeds from max existing on first use).
+    # Replaces the scan + while-retry pattern that could race under concurrent
+    # create/regenerate requests.
+    invoice_number = await get_next_invoice_number(db, prefix, today)
     
     invoice = RetailerInvoice(
         invoice_number=invoice_number,
@@ -6771,622 +6806,648 @@ async def delete_retailer_invoice(invoice_id: str, current_user: dict = Depends(
 
 
 @router.post("/retailer-invoices/{invoice_id}/regenerate")
-async def regenerate_retailer_invoice(invoice_id: str, input: dict, current_user: dict = Depends(get_current_user)):
+async def regenerate_retailer_invoice(
+    invoice_id: str,
+    input: dict,
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
     """
-    Regenerate a backdated invoice with proper handling of payments and credit notes.
-    
-    This is an ADMIN-ONLY operation for backdated invoices.
-    
-    RULES IMPLEMENTED:
-    - Rule #1: Restore ONLY the original invoice's credit notes and payment links on regeneration
-    - Rule #2: Never leave a payment pointing at a deleted invoice; carry it over and update paid_amount
-    - Rule #3: If overpaid upon regeneration, auto-generate a credit note; if underpaid, show pending balance
-    - Rule #4: Default the regenerated invoice's date and number to the original invoice's values
-    - Rule #5: Stamp invoice with 'Invoice Revised on [date]' and record the admin/staff member
-    - Rule #6: Restrict deletion/regeneration of backdated invoices to admin users ONLY
-    - Rule #7: When credit note is released during delete phase, reset it fully
-    
-    Input:
-    {
-        "selected_items": [...],  # Optional: new items, defaults to original if not provided
-        "invoice_date": "...",    # Optional: defaults to original invoice date
-        "remarks": "..."          # Optional: additional remarks
-    }
+    Regenerate a backdated invoice IN PLACE.
+
+    Same invoice id + same invoice_number are kept across revisions; each run
+    bumps `revision_number` and appends a snapshot to `revision_history`.
+    No delete + insert happens, so duplicate invoice numbers can never be
+    produced by this endpoint.
+
+    Concurrency / idempotency:
+      1. An atomic claim (find_one_and_update with `revision_in_progress`)
+         ensures only one request can revise a given invoice at a time. Every
+         other concurrent request gets 409 CONFLICT.
+      2. If an `Idempotency-Key` header is supplied, the full response is
+         cached per key so client-side retries return the exact same payload
+         (preventing duplicate overpayment credit notes).
+      3. The overpayment credit note is additionally deduped on
+         (invoice_id, revision_number) so even without the header it can only
+         be created once per revision.
+
+    RULES:
+    - #1 Restore ONLY the original invoice's credit notes and payment links
+    - #2 Never leave a payment orphaned (payments already point at the same
+          invoice id, so this is a no-op in the common path - orphaned
+          payments from legacy deletes are still healed)
+    - #3 Overpayment -> auto credit note (deduped per revision); underpayment
+          -> pending balance
+    - #4 Same invoice number and (optionally edited) date
+    - #5 Revision stamp with admin name + diff snapshot
+    - #6 Admin-only
+    - #7 Credit notes are reset and re-applied so the diff stays consistent
     """
     # Only admin (or allow-listed staff) can regenerate backdated invoices
     if not _can_edit_backdated_invoice(current_user):
         raise HTTPException(status_code=403, detail="Only admin can regenerate backdated invoices")
-    
-    # Get the original invoice
-    original_invoice = await db.retailer_invoices.find_one({"id": invoice_id})
-    if not original_invoice:
-        raise HTTPException(status_code=404, detail="Invoice not found")
-    
-    retailer_id = original_invoice.get("retailer_id")
-    original_invoice_number = original_invoice.get("invoice_number", "")
-    original_invoice_date = original_invoice.get("invoice_date", "")[:10]
-    original_dispatch_ids = original_invoice.get("dispatch_ids", [])
-    
-    # Get retailer info
-    retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0})
-    if not retailer:
-        raise HTTPException(status_code=404, detail="Retailer not found")
-    
-    commission = retailer.get("commission_percentage", 0)
-    is_100_percent_upfront = (retailer.get("upfront_collection_percentage", 0) or 0) == 100
-    
-    # STEP 1: Capture original invoice's data BEFORE deletion
-    # Get payments linked to this invoice (direct link)
-    original_payments = await db.retailer_payments.find(
-        {"invoice_id": invoice_id},
-        {"_id": 0}
-    ).to_list(100)
-    
-    # ALSO find orphaned payments that need relinking (from a previous delete)
-    # Match: needs_relinking=true AND original_invoice_number matches AND retailer_id matches
-    orphaned_payments = await db.retailer_payments.find({
-        "needs_relinking": True,
-        "original_invoice_number": original_invoice_number,
-        "retailer_id": retailer_id
-    }, {"_id": 0}).to_list(100)
-    
-    # Combine and dedupe payments (some might match both queries)
-    all_payment_ids = set()
-    combined_payments = []
-    for p in original_payments + orphaned_payments:
-        if p.get("id") not in all_payment_ids:
-            all_payment_ids.add(p.get("id"))
-            combined_payments.append(p)
-    
-    logger.info(f"Found {len(original_payments)} direct payments + {len(orphaned_payments)} orphaned payments = {len(combined_payments)} total for regeneration")
-    
-    # Check for a deletion audit record - this survives the delete and holds original CN adjustments
-    audit_record = await db.deleted_invoices_audit.find_one({
-        "deleted_invoice_number": original_invoice_number,
-        "retailer_id": retailer_id
-    }, {"_id": 0}, sort=[("deleted_at", -1)])  # Most recent audit record
-    
-    # Get credit notes that were adjusted against this invoice
-    # Priority: audit record (survives delete) > original invoice (current state)
-    if audit_record and audit_record.get("credit_note_adjustments"):
-        original_credit_note_adjustments = audit_record.get("credit_note_adjustments", [])
-        logger.info(f"Using CN adjustments from audit record: {len(original_credit_note_adjustments)} CNs")
-    else:
-        original_credit_note_adjustments = original_invoice.get("credit_note_adjustments", [])
-        logger.info(f"Using CN adjustments from original invoice: {len(original_credit_note_adjustments)} CNs")
-    
-    original_cn_ids = [cn.get("credit_note_id") for cn in original_credit_note_adjustments if cn.get("credit_note_id")]
-    
-    # Calculate original paid amount
-    original_paid_amount = original_invoice.get("paid_amount", 0) or 0
-    original_total_credit_adjusted = original_invoice.get("total_credit_adjusted", 0) or 0
-    
-    logger.info(f"Regenerating invoice {original_invoice_number}: original paid={original_paid_amount}, credit_adjusted={original_total_credit_adjusted}, payments={len(combined_payments)}, CNs={len(original_cn_ids)}")
-    
-    # STEP 2: Delete the old invoice (internally, not via endpoint)
-    # Unlink dispatches
-    await db.retailer_dispatches.update_many(
-        {"id": {"$in": original_dispatch_ids}},
-        {"$set": {"invoice_number": None, "invoice_id": None}}
-    )
-    
-    # RULE #7: Reset credit notes that were adjusted against this invoice
-    for cn_adj in original_credit_note_adjustments:
-        cn_id = cn_adj.get("credit_note_id")
-        adj_amount = cn_adj.get("adjusted_amount", 0) or cn_adj.get("amount", 0) or 0
-        
-        if cn_id and adj_amount > 0:
-            credit_note = await db.retailer_credit_notes.find_one({"id": cn_id}, {"_id": 0})
-            if credit_note:
-                total_amount = credit_note.get("amount", 0) or 0
-                
-                # Remove ONLY this invoice's adjustment from the arrays
-                adjusted_in_invoices = credit_note.get("adjusted_in_invoices", [])
-                adjusted_against_invoices = credit_note.get("adjusted_against_invoices", [])
-                
-                adjusted_in_invoices = [
-                    inv for inv in adjusted_in_invoices 
-                    if inv.get("invoice_number") != original_invoice_number and inv.get("invoice_id") != invoice_id
-                ]
-                adjusted_against_invoices = [
-                    inv for inv in adjusted_against_invoices 
-                    if inv.get("invoice_number") != original_invoice_number and inv.get("invoice_id") != invoice_id
-                ]
-                
-                # Recalculate adjusted_amount from remaining adjustments
-                remaining_adjusted = sum(
-                    inv.get("adjusted_amount", 0) or inv.get("amount", 0) or 0 
-                    for inv in adjusted_in_invoices
-                )
-                new_pending = total_amount - remaining_adjusted
-                
-                if remaining_adjusted <= 0:
-                    new_status = "pending"
-                elif remaining_adjusted >= total_amount:
-                    new_status = "adjusted"
-                else:
-                    new_status = "partial"
-                
-                await db.retailer_credit_notes.update_one(
-                    {"id": cn_id},
-                    {"$set": {
-                        "adjusted_amount": round(remaining_adjusted, 2),
-                        "pending_amount": round(new_pending, 2),
-                        "status": new_status,
-                        "adjusted_in_invoices": adjusted_in_invoices,
-                        "adjusted_against_invoices": adjusted_against_invoices,
-                        "updated_at": datetime.now(timezone.utc).isoformat()
-                    }}
-                )
-    
-    # Delete the original invoice
-    await db.retailer_invoices.delete_one({"id": invoice_id})
-    
-    # STEP 3: Create the new invoice
-    # RULE #4: Default to original invoice date and use same number format
-    new_invoice_date_str = input.get("invoice_date") or original_invoice_date
-    try:
-        new_invoice_date = datetime.fromisoformat(new_invoice_date_str[:10])
-    except Exception:
-        new_invoice_date = datetime.fromisoformat(original_invoice_date)
-    
-    # Get dispatches for the invoice
-    dispatches = await db.retailer_dispatches.find(
-        {"id": {"$in": original_dispatch_ids}},
-        {"_id": 0}
-    ).to_list(100)
-    
-    # Calculate items - use input.selected_items if provided, otherwise use original
-    all_items = []
-    gross_value = 0
-    rejection_amount = 0
-    
-    if input.get("selected_items") and len(input.get("selected_items", [])) > 0:
-        # Use new selected items. Combine items with same product_id +
-        # variant_name + mrp - two dispatch items of the same product/pack
-        # size but at a different unit price must remain separate invoice
-        # lines. Rounding to 2dp normalises float precision.
-        combined_items = {}
-        for item in input.get("selected_items", []):
-            mrp_key = round(float(item.get('mrp', 0) or 0), 2)
-            combine_key = f"{item.get('product_id', '')}|{item.get('variant_name', '')}|{mrp_key}"
-            
-            if combine_key in combined_items:
-                existing = combined_items[combine_key]
-                existing['net_qty'] += item.get('net_qty', 0)
-                existing['supplied_qty'] += item.get('supplied_qty', 0)
-                existing['rejected_qty'] += item.get('rejected_qty', 0) or 0
-                existing['total_value'] += item.get('total_value', 0)
-            else:
-                combined_items[combine_key] = {
-                    'dispatch_id': item.get('dispatch_id', ''),
-                    'product_id': item.get('product_id', ''),
-                    'product_name': item.get('product_name', ''),
-                    'variant_name': item.get('variant_name', ''),
-                    'net_qty': item.get('net_qty', 0),
-                    'supplied_qty': item.get('supplied_qty', 0),
-                    'rejected_qty': item.get('rejected_qty', 0) or 0,
-                    'mrp': item.get('mrp', 0),
-                    'total_value': item.get('total_value', 0)
-                }
-        
-        for item_data in combined_items.values():
-            all_items.append({
-                "dispatch_id": item_data['dispatch_id'],
-                "product_id": item_data['product_id'],
-                "product_name": item_data['product_name'],
-                "variant_name": item_data['variant_name'],
-                "quantity": item_data['net_qty'],
-                "supplied_qty": item_data['supplied_qty'],
-                "rejected_qty": item_data['rejected_qty'],
-                "mrp": item_data['mrp'],
-                "total_value": item_data['total_value']
-            })
-            item_gross = item_data['supplied_qty'] * item_data['mrp']
-            gross_value += item_gross
-            rejection_amount += (item_data.get('rejected_qty') or 0) * item_data['mrp']
-    else:
-        # Use original invoice items
-        for item in original_invoice.get("items", []):
-            all_items.append(item)
-            gross_value += item.get("supplied_qty", item.get("quantity", 0)) * item.get("mrp", 0)
-            rejection_amount += (item.get("rejected_qty", 0) or 0) * item.get("mrp", 0)
-    
-    # Calculate totals based on retailer model
-    if is_100_percent_upfront:
-        total_mrp_value = gross_value
-        commission_amount = gross_value * commission / 100
-        net_payable = gross_value - commission_amount
-    else:
-        total_mrp_value = gross_value - rejection_amount
-        commission_amount = total_mrp_value * commission / 100
-        net_payable = total_mrp_value - commission_amount
-    
-    # RULE #4: Keep the same invoice number
-    new_invoice_number = original_invoice_number
-    
-    # RULE #5: Add revision stamp (with before/after snapshot so the admin
-    # can inline-expand any revised invoice and see exactly what changed).
-    # Look up the user's real name from the database (login token doesn't include name)
-    reviser_user = await db.users.find_one({"id": current_user.get("user_id")}, {"_id": 0, "name": 1, "email": 1})
-    reviser_name = reviser_user.get("name") if reviser_user else None
-    if not reviser_name:
-        reviser_name = reviser_user.get("email") if reviser_user else "Admin"
 
-    # Snapshot of the invoice BEFORE this revision - kept lean (only the fields
-    # needed by the diff UI on the frontend).
-    def _snapshot_item(it):
-        return {
-            "product_id": it.get("product_id", ""),
-            "product_name": it.get("product_name", ""),
-            "variant_name": it.get("variant_name", ""),
-            "quantity": it.get("quantity", it.get("net_qty", 0)) or 0,
-            "supplied_qty": it.get("supplied_qty", 0) or 0,
-            "rejected_qty": it.get("rejected_qty", 0) or 0,
-            "mrp": it.get("mrp", 0) or 0,
-            "total_value": it.get("total_value", 0) or 0,
-        }
-
-    previous_items_snapshot = [_snapshot_item(it) for it in (original_invoice.get("items") or [])]
-    previous_totals_snapshot = {
-        "gross_value": original_invoice.get("gross_value", 0) or 0,
-        "rejection_amount": original_invoice.get("rejection_amount", 0) or 0,
-        "total_mrp_value": original_invoice.get("total_mrp_value", 0) or 0,
-        "commission_amount": original_invoice.get("commission_amount", 0) or 0,
-        "net_payable": original_invoice.get("net_payable", 0) or 0,
-        "final_payable": original_invoice.get("final_payable", 0) or 0,
-    }
-
-    revision_stamp = {
-        "revised_on": datetime.now(timezone.utc).isoformat(),
-        "revised_by": current_user.get("user_id"),
-        "revised_by_name": reviser_name,
-        "original_invoice_id": invoice_id,
-        "previous_items": previous_items_snapshot,
-        "previous_totals": previous_totals_snapshot,
-        "previous_invoice_date": original_invoice.get("invoice_date", ""),
-        "previous_remarks": original_invoice.get("remarks", ""),
-    }
-    
-    new_invoice_id = str(uuid.uuid4())
-    
-    # STEP 4: RULE #1 - Restore ONLY the original invoice's credit notes
-    # Re-apply the original credit note adjustments to this new invoice
-    credit_note_adjustments = []
-    total_credit_adjusted = 0
-    
-    for cn_id in original_cn_ids:
-        credit_note = await db.retailer_credit_notes.find_one({"id": cn_id}, {"_id": 0})
-        if not credit_note:
-            continue
-        
-        # Find the original adjustment amount for this CN
-        original_adj = next(
-            (adj for adj in original_credit_note_adjustments if adj.get("credit_note_id") == cn_id),
-            None
+    # -- STEP 0: Idempotency replay --------------------------------------
+    # If the client sends an Idempotency-Key header, check if a response was
+    # already produced for this key and return it verbatim.
+    if idempotency_key:
+        cached = await db.regenerate_idempotency.find_one(
+            {"key": idempotency_key, "invoice_id": invoice_id},
+            {"_id": 0, "response": 1, "status": 1},
         )
-        if not original_adj:
-            continue
-        
-        original_adj_amount = original_adj.get("adjusted_amount", 0) or original_adj.get("amount", 0) or 0
-        
-        # Get current pending amount of the CN (after reset)
-        cn_pending = credit_note.get("pending_amount", credit_note.get("amount", 0)) or 0
-        
-        # Adjust up to the original amount or what's still pending
-        adjust_amount = min(original_adj_amount, cn_pending, max(0, net_payable - total_credit_adjusted))
-        
-        if adjust_amount > 0:
-            # Record the adjustment
-            adjustment = {
-                "credit_note_id": cn_id,
-                "credit_note_number": credit_note.get("credit_note_number"),
-                "credit_note_date": credit_note.get("created_at", ""),
-                "original_invoice_id": credit_note.get("original_invoice_id", ""),
-                "original_invoice_number": credit_note.get("original_invoice_number", ""),
-                "original_amount": credit_note.get("amount", 0),
-                "adjusted_amount": adjust_amount,
-                "rejection_id": credit_note.get("rejection_id"),
-                "source": credit_note.get("source", "rejection")
-            }
-            credit_note_adjustments.append(adjustment)
-            total_credit_adjusted += adjust_amount
-            
-            # Update the credit note
-            cn_total_amount = credit_note.get("amount", 0) or 0
-            cn_current_adjusted = credit_note.get("adjusted_amount", 0) or 0
-            new_cn_adjusted = cn_current_adjusted + adjust_amount
-            new_cn_pending = cn_total_amount - new_cn_adjusted
-            new_cn_status = "adjusted" if new_cn_pending <= 0 else "partial"
-            
-            adjusted_in_invoices = credit_note.get("adjusted_in_invoices", [])
-            adjusted_in_invoices.append({
-                "invoice_id": new_invoice_id,
-                "invoice_number": new_invoice_number,
-                "adjusted_amount": adjust_amount,
-                "adjusted_at": datetime.now(timezone.utc).isoformat()
-            })
-            
+        if cached:
+            if cached.get("status") == "in_progress":
+                raise HTTPException(status_code=409, detail="Revision is already in progress for this invoice")
+            if cached.get("response"):
+                return cached["response"]
+
+    # -- STEP 1: Atomic claim -------------------------------------------
+    now_iso = datetime.now(timezone.utc).isoformat()
+    claim = await db.retailer_invoices.find_one_and_update(
+        {"id": invoice_id, "revision_in_progress": {"$ne": True}},
+        {"$set": {
+            "revision_in_progress": True,
+            "revision_lock_at": now_iso,
+            "revision_lock_by": current_user.get("user_id"),
+        }},
+        return_document=ReturnDocument.BEFORE,
+    )
+    if claim is None:
+        # Either the invoice does not exist, or someone else is already revising it.
+        exists = await db.retailer_invoices.find_one({"id": invoice_id}, {"_id": 0, "id": 1})
+        if not exists:
+            raise HTTPException(status_code=404, detail="Invoice not found")
+        raise HTTPException(status_code=409, detail="Invoice is already being revised, please wait and retry")
+
+    # From here on, any error path MUST release the lock.
+    original_invoice = claim  # pre-lock snapshot (what we need for rollback + diff)
+
+    # Reserve the idempotency slot (mark in_progress) as soon as we hold the lock.
+    if idempotency_key:
+        await db.regenerate_idempotency.update_one(
+            {"key": idempotency_key, "invoice_id": invoice_id},
+            {"$set": {
+                "status": "in_progress",
+                "created_at": now_iso,
+                "user_id": current_user.get("user_id"),
+            }},
+            upsert=True,
+        )
+
+    async def _release_lock():
+        await db.retailer_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {"revision_in_progress": False},
+             "$unset": {"revision_lock_at": "", "revision_lock_by": ""}},
+        )
+
+    try:
+        retailer_id = original_invoice.get("retailer_id")
+        invoice_number = original_invoice.get("invoice_number", "")
+        original_invoice_date = original_invoice.get("invoice_date", "")[:10]
+        original_dispatch_ids = normalize_dispatch_ids(original_invoice.get("dispatch_ids", []))
+        current_revision_number = int(original_invoice.get("revision_number", 0) or 0)
+        new_revision_number = current_revision_number + 1
+
+        # Get retailer info
+        retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0})
+        if not retailer:
+            raise HTTPException(status_code=404, detail="Retailer not found")
+
+        commission = retailer.get("commission_percentage", 0)
+        is_100_percent_upfront = (retailer.get("upfront_collection_percentage", 0) or 0) == 100
+
+        # -- STEP 2: Load payments + CNs ---------------------------------
+        # Direct payments pointing at this invoice.
+        direct_payments = await db.retailer_payments.find(
+            {"invoice_id": invoice_id}, {"_id": 0}
+        ).to_list(1000)
+
+        # Legacy-orphan healing: payments orphaned by a previous delete-based
+        # regeneration can still be matched by original_invoice_number.
+        orphan_payments = await db.retailer_payments.find({
+            "needs_relinking": True,
+            "original_invoice_number": invoice_number,
+            "retailer_id": retailer_id,
+        }, {"_id": 0}).to_list(1000)
+
+        seen_payment_ids = set()
+        combined_payments = []
+        for p in direct_payments + orphan_payments:
+            pid = p.get("id")
+            if pid and pid not in seen_payment_ids:
+                seen_payment_ids.add(pid)
+                combined_payments.append(p)
+
+        # Current CN adjustments on the invoice (we never delete, so this is
+        # the canonical source).
+        original_credit_note_adjustments = original_invoice.get("credit_note_adjustments", []) or []
+        original_cn_ids = [cn.get("credit_note_id") for cn in original_credit_note_adjustments if cn.get("credit_note_id")]
+
+        logger.info(
+            f"Regenerating invoice {invoice_number} (rev {current_revision_number}->{new_revision_number}): "
+            f"direct_payments={len(direct_payments)}, orphan_payments={len(orphan_payments)}, "
+            f"existing_cns={len(original_cn_ids)}"
+        )
+
+        # -- STEP 3: Reset the credit notes that were applied to this invoice
+        # (so we can re-apply them cleanly against the possibly-changed totals).
+        for cn_adj in original_credit_note_adjustments:
+            cn_id = cn_adj.get("credit_note_id")
+            if not cn_id:
+                continue
+            credit_note = await db.retailer_credit_notes.find_one({"id": cn_id}, {"_id": 0})
+            if not credit_note:
+                continue
+            total_amount = credit_note.get("amount", 0) or 0
+            adjusted_in_invoices = credit_note.get("adjusted_in_invoices", []) or []
+            adjusted_against_invoices = credit_note.get("adjusted_against_invoices", []) or []
+
+            adjusted_in_invoices = [
+                inv for inv in adjusted_in_invoices
+                if inv.get("invoice_number") != invoice_number and inv.get("invoice_id") != invoice_id
+            ]
+            adjusted_against_invoices = [
+                inv for inv in adjusted_against_invoices
+                if inv.get("invoice_number") != invoice_number and inv.get("invoice_id") != invoice_id
+            ]
+
+            remaining_adjusted = sum(
+                inv.get("adjusted_amount", 0) or inv.get("amount", 0) or 0
+                for inv in adjusted_in_invoices
+            )
+            new_pending = total_amount - remaining_adjusted
+            if remaining_adjusted <= 0:
+                new_status = "pending"
+            elif remaining_adjusted >= total_amount:
+                new_status = "adjusted"
+            else:
+                new_status = "partial"
+
             await db.retailer_credit_notes.update_one(
                 {"id": cn_id},
                 {"$set": {
-                    "adjusted_amount": round(new_cn_adjusted, 2),
-                    "pending_amount": round(new_cn_pending, 2),
-                    "status": new_cn_status,
+                    "adjusted_amount": round(remaining_adjusted, 2),
+                    "pending_amount": round(new_pending, 2),
+                    "status": new_status,
                     "adjusted_in_invoices": adjusted_in_invoices,
-                    "updated_at": datetime.now(timezone.utc).isoformat()
-                }}
+                    "adjusted_against_invoices": adjusted_against_invoices,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }},
             )
-            logger.info(f"Re-applied CN {credit_note.get('credit_note_number')} to regenerated invoice: ₹{adjust_amount}")
-    
-    final_payable = net_payable - total_credit_adjusted
-    
-    # STEP 5: RULE #2 - Re-link ALL payments (direct + orphaned) to the new invoice
-    # This includes payments that were orphaned by a previous delete operation
-    total_relinked_payments = 0
-    payments_relinked_count = 0
-    
-    for payment in combined_payments:
-        payment_amount = payment.get("amount", 0) or 0
-        total_relinked_payments += payment_amount
-        payments_relinked_count += 1
-        
-        # Re-link payment to new invoice and clear orphan flags
-        await db.retailer_payments.update_one(
-            {"id": payment.get("id")},
-            {"$set": {
-                "invoice_id": new_invoice_id,
-                "invoice_number": new_invoice_number,
-                "relinked_at": datetime.now(timezone.utc).isoformat(),
-                "relinked_from_invoice": payment.get("original_invoice_id") or invoice_id
-            },
-            "$unset": {
-                "original_invoice_id": "",
-                "original_invoice_number": "",
-                "unlinked_at": "",
-                "unlinked_reason": "",
-                "needs_relinking": ""
-            }}
-        )
-        logger.info(f"Re-linked payment {payment.get('id')} (₹{payment_amount}) to regenerated invoice {new_invoice_number}")
-    
-    # RULE #2: Update paid_amount with the total re-linked payments
-    new_paid_amount = total_relinked_payments
-    
-    # RULE #3: Handle overpayment and underpayment
-    overpayment_cn = None
-    if new_paid_amount > final_payable + 0.01:  # Overpaid
-        excess_amount = new_paid_amount - final_payable
-        
-        # Auto-generate a credit note for the excess
-        shop_name = retailer.get("company_name") or retailer.get("name") or "RET"
-        retailer_prefix = ''.join(c for c in shop_name[:3] if c.isalnum()).upper()
-        if len(retailer_prefix) < 3:
-            retailer_prefix = (retailer_prefix + "XXX")[:3]
-        
-        overpayment_cn_number = await get_next_credit_note_number(db, retailer_prefix)
-        overpayment_cn_id = str(uuid.uuid4())
-        
-        overpayment_cn = {
-            "id": overpayment_cn_id,
-            "credit_note_number": overpayment_cn_number,
-            "retailer_id": retailer_id,
-            "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
-            "amount": round(excess_amount, 2),
-            "adjusted_amount": 0,
-            "pending_amount": round(excess_amount, 2),
-            "status": "pending",
-            "source": "overpayment_on_regeneration",
-            "original_invoice_id": new_invoice_id,
-            "original_invoice_number": new_invoice_number,
-            "notes": f"Auto-generated due to overpayment after invoice regeneration. Original paid: ₹{new_paid_amount}, New payable: ₹{final_payable}",
-            "adjusted_in_invoices": [],
-            "adjusted_against_invoices": [],
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "created_by": current_user.get("user_id")
-        }
-        await db.retailer_credit_notes.insert_one(overpayment_cn)
-        logger.info(f"Created overpayment CN {overpayment_cn_number} for ₹{excess_amount} on regenerated invoice {new_invoice_number}")
-    
-    # Determine payment status
-    if new_paid_amount >= final_payable - 0.01:
-        payment_status = "paid"
-    elif new_paid_amount > 0 or total_credit_adjusted > 0:
-        payment_status = "partial"
-    else:
-        payment_status = "pending"
-    
-    # Build the new invoice document
-    new_invoice_doc = {
-        "id": new_invoice_id,
-        "invoice_number": new_invoice_number,
-        "retailer_id": retailer_id,
-        "retailer_name": retailer.get("company_name") or retailer.get("name", "Unknown"),
-        "invoice_date": new_invoice_date.isoformat(),
-        "dispatch_ids": original_dispatch_ids,
-        "items": all_items,
-        "gross_value": round(gross_value, 2),
-        "rejection_amount": round(rejection_amount, 2),
-        "total_mrp_value": round(total_mrp_value, 2),
-        "commission_percentage": commission,
-        "commission_amount": round(commission_amount, 2),
-        "net_payable": round(net_payable, 2),
-        "credit_note_adjustments": credit_note_adjustments,
-        "total_credit_adjusted": round(total_credit_adjusted, 2),
-        "final_payable": round(final_payable, 2),
-        "paid_amount": round(new_paid_amount, 2),
-        "status": payment_status,
-        "remarks": input.get("remarks", original_invoice.get("remarks", "")),
-        "created_by": original_invoice.get("created_by"),
-        "created_at": original_invoice.get("created_at"),
-        # RULE #5: Revision history - accumulate so we keep every previous
-        # snapshot when an invoice is revised multiple times.
-        "revision_history": [*(original_invoice.get("revision_history") or []), revision_stamp],
-        "is_revised": True,
-        "last_revised_on": revision_stamp["revised_on"],
-        "last_revised_by": revision_stamp["revised_by"],
-        "last_revised_by_name": revision_stamp["revised_by_name"]
-    }
-    
-    # If invoice is fully covered, mark as paid
-    if new_invoice_doc["final_payable"] <= 0.01 or payment_status == "paid":
-        new_invoice_doc["payment_status"] = "paid"
-        new_invoice_doc["status"] = "paid"
-    
-    await db.retailer_invoices.insert_one(new_invoice_doc)
-    
-    # Re-link dispatches to new invoice
-    await db.retailer_dispatches.update_many(
-        {"id": {"$in": original_dispatch_ids}},
-        {"$set": {"invoice_number": new_invoice_number, "invoice_id": new_invoice_id}}
-    )
 
-    # STEP 5b: Sync dispatch items with the regenerated invoice.
-    # Every P&L view (Daily / Customer / Product / Excel export) already reads
-    # sales from retailer_dispatches, so pushing the edited supplied_qty & mrp
-    # back into the underlying dispatch(es) makes those views automatically
-    # reflect the regeneration. See product-level P&L in dashboard_analytics.py
-    # (get_pnl_report / export_pnl_excel).
-    # Policy (confirmed with user):
-    #   - Removed item from invoice -> zero out supplied_qty on the dispatch line
-    #     (keep the row for audit history).
-    #   - Brand-new item added in invoice that wasn't on any linked dispatch ->
-    #     append it to the FIRST linked dispatch (original_dispatch_ids[0]).
-    try:
-        def _norm(s):
-            return str(s or "").strip().lower()
+        # -- STEP 4: Resolve new date and new items ----------------------
+        new_invoice_date_str = input.get("invoice_date") or original_invoice_date
+        try:
+            new_invoice_date = datetime.fromisoformat(new_invoice_date_str[:10])
+        except Exception:
+            new_invoice_date = datetime.fromisoformat(original_invoice_date)
 
-        # Group invoice items by dispatch_id (falls back to the first dispatch
-        # id when an invoice item didn't carry one - happens with combined
-        # items or newly-added items from the edit UI).
-        invoice_items_by_dispatch: dict = {}
-        orphan_invoice_items: list = []
-        primary_dispatch_id = original_dispatch_ids[0] if original_dispatch_ids else None
+        all_items = []
+        gross_value = 0
+        rejection_amount = 0
 
-        for inv_item in all_items:
-            did = inv_item.get("dispatch_id") or ""
-            if did and did in original_dispatch_ids:
-                invoice_items_by_dispatch.setdefault(did, []).append(inv_item)
-            else:
-                # No dispatch_id or dispatch_id not part of this invoice's
-                # linked dispatches - treat as orphan and pin to primary.
-                orphan_invoice_items.append(inv_item)
+        if input.get("selected_items") and len(input.get("selected_items", [])) > 0:
+            combined_items = {}
+            for item in input.get("selected_items", []):
+                mrp_key = round(float(item.get('mrp', 0) or 0), 2)
+                combine_key = f"{item.get('product_id', '')}|{item.get('variant_name', '')}|{mrp_key}"
 
-        if orphan_invoice_items and primary_dispatch_id:
-            invoice_items_by_dispatch.setdefault(primary_dispatch_id, []).extend(orphan_invoice_items)
-
-        sync_stamp = {
-            "invoice_synced_at": datetime.now(timezone.utc).isoformat(),
-            "invoice_synced_by": current_user.get("user_id"),
-            "invoice_synced_from_invoice_id": new_invoice_id,
-            "invoice_synced_from_invoice_number": new_invoice_number,
-        }
-
-        for did in original_dispatch_ids:
-            dispatch_doc = await db.retailer_dispatches.find_one({"id": did}, {"_id": 0})
-            if not dispatch_doc:
-                logger.warning(f"[INVOICE_SYNC] Dispatch {did} not found while syncing regenerated invoice {new_invoice_number}")
-                continue
-
-            inv_items_for_this_dispatch = invoice_items_by_dispatch.get(did, [])
-            # Build lookup keyed by (product_id, normalized variant_name) so we
-            # can match dispatch lines to their new invoice values.
-            inv_lookup = {}
-            for it in inv_items_for_this_dispatch:
-                key = (it.get("product_id", ""), _norm(it.get("variant_name")))
-                inv_lookup[key] = it
-
-            matched_keys = set()
-            new_items = []
-            for d_item in (dispatch_doc.get("items") or []):
-                key = (d_item.get("product_id", ""), _norm(d_item.get("variant_name")))
-                inv_match = inv_lookup.get(key)
-                new_line = dict(d_item)  # preserve all other fields
-                if inv_match is not None:
-                    new_supplied = float(inv_match.get("supplied_qty", 0) or 0)
-                    new_mrp = float(inv_match.get("mrp", d_item.get("mrp", 0)) or 0)
-                    new_line["supplied_qty"] = new_supplied
-                    new_line["mrp"] = new_mrp
-                    new_line["total_value"] = round(new_supplied * new_mrp, 2)
-                    matched_keys.add(key)
+                if combine_key in combined_items:
+                    existing = combined_items[combine_key]
+                    existing['net_qty'] += item.get('net_qty', 0)
+                    existing['supplied_qty'] += item.get('supplied_qty', 0)
+                    existing['rejected_qty'] += item.get('rejected_qty', 0) or 0
+                    existing['total_value'] += item.get('total_value', 0)
                 else:
-                    # Removed from invoice -> zero-out (Q1 policy: keep audit line)
-                    new_line["supplied_qty"] = 0
-                    new_line["total_value"] = 0
-                new_items.append(new_line)
-
-            # Any invoice items for THIS dispatch that didn't match an existing
-            # dispatch line are brand-new adds. Per Q2 policy, we only append
-            # them onto the primary dispatch to avoid scattering new lines.
-            if did == primary_dispatch_id:
-                for key, inv_item in inv_lookup.items():
-                    if key in matched_keys:
-                        continue
-                    new_supplied = float(inv_item.get("supplied_qty", 0) or 0)
-                    new_mrp = float(inv_item.get("mrp", 0) or 0)
-                    appended = {
-                        "product_id": inv_item.get("product_id", ""),
-                        "product_name": inv_item.get("product_name", ""),
-                        "variant_id": inv_item.get("variant_id", ""),
-                        "variant_name": inv_item.get("variant_name", "") or "Kg",
-                        "indent_variant_id": inv_item.get("indent_variant_id", ""),
-                        "indent_qty": float(inv_item.get("indent_qty", 0) or 0),
-                        "supplied_qty": new_supplied,
-                        "mrp": new_mrp,
-                        "total_value": round(new_supplied * new_mrp, 2),
-                        "added_via_invoice_regeneration": True,
+                    combined_items[combine_key] = {
+                        'dispatch_id': item.get('dispatch_id', ''),
+                        'product_id': item.get('product_id', ''),
+                        'product_name': item.get('product_name', ''),
+                        'variant_name': item.get('variant_name', ''),
+                        'net_qty': item.get('net_qty', 0),
+                        'supplied_qty': item.get('supplied_qty', 0),
+                        'rejected_qty': item.get('rejected_qty', 0) or 0,
+                        'mrp': item.get('mrp', 0),
+                        'total_value': item.get('total_value', 0),
                     }
-                    new_items.append(appended)
 
-            # Recompute dispatch aggregate totals
-            new_total_mrp_value = round(sum((it.get("supplied_qty", 0) or 0) * (it.get("mrp", 0) or 0) for it in new_items), 2)
-            dispatch_commission_pct = dispatch_doc.get("commission_percentage", 0) or 0
-            new_net_payable = round(new_total_mrp_value * (1 - dispatch_commission_pct / 100), 2)
+            for item_data in combined_items.values():
+                all_items.append({
+                    "dispatch_id": item_data['dispatch_id'],
+                    "product_id": item_data['product_id'],
+                    "product_name": item_data['product_name'],
+                    "variant_name": item_data['variant_name'],
+                    "quantity": item_data['net_qty'],
+                    "supplied_qty": item_data['supplied_qty'],
+                    "rejected_qty": item_data['rejected_qty'],
+                    "mrp": item_data['mrp'],
+                    "total_value": item_data['total_value'],
+                })
+                item_gross = item_data['supplied_qty'] * item_data['mrp']
+                gross_value += item_gross
+                rejection_amount += (item_data.get('rejected_qty') or 0) * item_data['mrp']
+        else:
+            # Use original invoice items unchanged
+            for item in original_invoice.get("items", []):
+                all_items.append(item)
+                gross_value += item.get("supplied_qty", item.get("quantity", 0)) * item.get("mrp", 0)
+                rejection_amount += (item.get("rejected_qty", 0) or 0) * item.get("mrp", 0)
 
-            await db.retailer_dispatches.update_one(
-                {"id": did},
-                {"$set": {
-                    "items": new_items,
-                    "total_mrp_value": new_total_mrp_value,
-                    "net_payable": new_net_payable,
-                    **sync_stamp,
-                }}
-            )
-            logger.info(f"[INVOICE_SYNC] Dispatch {did} synced from regenerated invoice {new_invoice_number}: total_mrp={new_total_mrp_value}, net_payable={new_net_payable}")
-    except Exception as sync_err:
-        # Never fail the regeneration because of a sync issue. Log loudly so we
-        # can spot it in observability. P&L will still work off the invoice
-        # data one day when we migrate; today it uses dispatches.
-        logger.error(f"[INVOICE_SYNC] Failed to sync dispatches for regenerated invoice {new_invoice_number}: {sync_err}", exc_info=True)
+        if is_100_percent_upfront:
+            total_mrp_value = gross_value
+            commission_amount = gross_value * commission / 100
+            net_payable = gross_value - commission_amount
+        else:
+            total_mrp_value = gross_value - rejection_amount
+            commission_amount = total_mrp_value * commission / 100
+            net_payable = total_mrp_value - commission_amount
 
-    # RULE #3: Calculate pending balance if underpaid
-    pending_balance = max(0, final_payable - new_paid_amount)
-    
-    response = {
-        "id": new_invoice_id,
-        "invoice_number": new_invoice_number,
-        "message": f"Invoice regenerated successfully. Revised on {datetime.now(timezone.utc).strftime('%d %b %Y')} by {reviser_name}",
-        "net_payable": round(net_payable, 2),
-        "total_credit_adjusted": round(total_credit_adjusted, 2),
-        "final_payable": round(final_payable, 2),
-        "paid_amount": round(new_paid_amount, 2),
-        "pending_balance": round(pending_balance, 2),
-        "payments_relinked": payments_relinked_count,
-        "credit_notes_restored": len(credit_note_adjustments),
-        "status": payment_status,
-        "revision_stamp": f"Invoice Revised on {datetime.now(timezone.utc).strftime('%d %b %Y')} by {reviser_name}",
-        "used_audit_record": audit_record is not None
-    }
-    
-    if overpayment_cn:
-        response["overpayment_credit_note"] = {
-            "id": overpayment_cn["id"],
-            "credit_note_number": overpayment_cn["credit_note_number"],
-            "amount": overpayment_cn["amount"]
+        # -- STEP 5: Revision metadata -----------------------------------
+        reviser_user = await db.users.find_one(
+            {"id": current_user.get("user_id")}, {"_id": 0, "name": 1, "email": 1}
+        )
+        reviser_name = (reviser_user or {}).get("name") or (reviser_user or {}).get("email") or "Admin"
+
+        def _snapshot_item(it):
+            return {
+                "product_id": it.get("product_id", ""),
+                "product_name": it.get("product_name", ""),
+                "variant_name": it.get("variant_name", ""),
+                "quantity": it.get("quantity", it.get("net_qty", 0)) or 0,
+                "supplied_qty": it.get("supplied_qty", 0) or 0,
+                "rejected_qty": it.get("rejected_qty", 0) or 0,
+                "mrp": it.get("mrp", 0) or 0,
+                "total_value": it.get("total_value", 0) or 0,
+            }
+
+        previous_items_snapshot = [_snapshot_item(it) for it in (original_invoice.get("items") or [])]
+        previous_totals_snapshot = {
+            "gross_value": original_invoice.get("gross_value", 0) or 0,
+            "rejection_amount": original_invoice.get("rejection_amount", 0) or 0,
+            "total_mrp_value": original_invoice.get("total_mrp_value", 0) or 0,
+            "commission_amount": original_invoice.get("commission_amount", 0) or 0,
+            "net_payable": original_invoice.get("net_payable", 0) or 0,
+            "final_payable": original_invoice.get("final_payable", 0) or 0,
         }
-        response["message"] += f". Overpayment of ₹{overpayment_cn['amount']} converted to Credit Note {overpayment_cn['credit_note_number']}"
-    
-    return response
+        revision_stamp = {
+            "revision_number": new_revision_number,
+            "revised_on": datetime.now(timezone.utc).isoformat(),
+            "revised_by": current_user.get("user_id"),
+            "revised_by_name": reviser_name,
+            "original_invoice_id": invoice_id,
+            "previous_items": previous_items_snapshot,
+            "previous_totals": previous_totals_snapshot,
+            "previous_invoice_date": original_invoice.get("invoice_date", ""),
+            "previous_remarks": original_invoice.get("remarks", ""),
+        }
+
+        # -- STEP 6: Re-apply credit notes against the new totals --------
+        credit_note_adjustments = []
+        total_credit_adjusted = 0
+
+        for cn_id in original_cn_ids:
+            credit_note = await db.retailer_credit_notes.find_one({"id": cn_id}, {"_id": 0})
+            if not credit_note:
+                continue
+            original_adj = next(
+                (adj for adj in original_credit_note_adjustments if adj.get("credit_note_id") == cn_id),
+                None,
+            )
+            if not original_adj:
+                continue
+            original_adj_amount = original_adj.get("adjusted_amount", 0) or original_adj.get("amount", 0) or 0
+            cn_pending = credit_note.get("pending_amount", credit_note.get("amount", 0)) or 0
+            adjust_amount = min(original_adj_amount, cn_pending, max(0, net_payable - total_credit_adjusted))
+
+            if adjust_amount > 0:
+                adjustment = {
+                    "credit_note_id": cn_id,
+                    "credit_note_number": credit_note.get("credit_note_number"),
+                    "credit_note_date": credit_note.get("created_at", ""),
+                    "original_invoice_id": credit_note.get("original_invoice_id", ""),
+                    "original_invoice_number": credit_note.get("original_invoice_number", ""),
+                    "original_amount": credit_note.get("amount", 0),
+                    "adjusted_amount": adjust_amount,
+                    "rejection_id": credit_note.get("rejection_id"),
+                    "source": credit_note.get("source", "rejection"),
+                }
+                credit_note_adjustments.append(adjustment)
+                total_credit_adjusted += adjust_amount
+
+                cn_total_amount = credit_note.get("amount", 0) or 0
+                cn_current_adjusted = credit_note.get("adjusted_amount", 0) or 0
+                new_cn_adjusted = cn_current_adjusted + adjust_amount
+                new_cn_pending = cn_total_amount - new_cn_adjusted
+                new_cn_status = "adjusted" if new_cn_pending <= 0 else "partial"
+
+                adjusted_in_invoices = credit_note.get("adjusted_in_invoices", []) or []
+                adjusted_in_invoices.append({
+                    "invoice_id": invoice_id,
+                    "invoice_number": invoice_number,
+                    "adjusted_amount": adjust_amount,
+                    "adjusted_at": datetime.now(timezone.utc).isoformat(),
+                })
+
+                await db.retailer_credit_notes.update_one(
+                    {"id": cn_id},
+                    {"$set": {
+                        "adjusted_amount": round(new_cn_adjusted, 2),
+                        "pending_amount": round(new_cn_pending, 2),
+                        "status": new_cn_status,
+                        "adjusted_in_invoices": adjusted_in_invoices,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }},
+                )
+
+        final_payable = net_payable - total_credit_adjusted
+
+        # -- STEP 7: Re-link legacy-orphan payments (direct payments need
+        # no re-link since invoice_id is unchanged). Recompute paid_amount.
+        payments_relinked_count = 0
+        for payment in orphan_payments:
+            await db.retailer_payments.update_one(
+                {"id": payment.get("id")},
+                {"$set": {
+                    "invoice_id": invoice_id,
+                    "invoice_number": invoice_number,
+                    "relinked_at": datetime.now(timezone.utc).isoformat(),
+                    "relinked_from_invoice": payment.get("original_invoice_id") or invoice_id,
+                },
+                 "$unset": {
+                    "original_invoice_id": "",
+                    "original_invoice_number": "",
+                    "unlinked_at": "",
+                    "unlinked_reason": "",
+                    "needs_relinking": "",
+                }},
+            )
+            payments_relinked_count += 1
+
+        total_relinked_payments = sum((p.get("amount", 0) or 0) for p in combined_payments)
+        new_paid_amount = total_relinked_payments
+
+        # -- STEP 8: Overpayment CN (idempotent per (invoice_id, revision_number))
+        overpayment_cn = None
+        if new_paid_amount > final_payable + 0.01:
+            existing_cn = await db.retailer_credit_notes.find_one({
+                "source": "overpayment_on_regeneration",
+                "original_invoice_id": invoice_id,
+                "revision_number": new_revision_number,
+            }, {"_id": 0})
+
+            if existing_cn:
+                logger.info(
+                    f"Overpayment CN already exists for invoice {invoice_number} rev {new_revision_number}: "
+                    f"{existing_cn.get('credit_note_number')} - skipping create"
+                )
+                overpayment_cn = existing_cn
+            else:
+                excess_amount = new_paid_amount - final_payable
+                shop_name = retailer.get("company_name") or retailer.get("name") or "RET"
+                retailer_prefix = ''.join(c for c in shop_name[:3] if c.isalnum()).upper()
+                if len(retailer_prefix) < 3:
+                    retailer_prefix = (retailer_prefix + "XXX")[:3]
+
+                overpayment_cn_number = await get_next_credit_note_number(db, retailer_prefix)
+                overpayment_cn_id = str(uuid.uuid4())
+                overpayment_cn = {
+                    "id": overpayment_cn_id,
+                    "credit_note_number": overpayment_cn_number,
+                    "retailer_id": retailer_id,
+                    "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
+                    "amount": round(excess_amount, 2),
+                    "adjusted_amount": 0,
+                    "pending_amount": round(excess_amount, 2),
+                    "status": "pending",
+                    "source": "overpayment_on_regeneration",
+                    "original_invoice_id": invoice_id,
+                    "original_invoice_number": invoice_number,
+                    "revision_number": new_revision_number,
+                    "notes": (
+                        f"Auto-generated due to overpayment after invoice regeneration. "
+                        f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}"
+                    ),
+                    "adjusted_in_invoices": [],
+                    "adjusted_against_invoices": [],
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "created_by": current_user.get("user_id"),
+                }
+                await db.retailer_credit_notes.insert_one(overpayment_cn)
+                logger.info(
+                    f"Created overpayment CN {overpayment_cn_number} for ₹{excess_amount} "
+                    f"on invoice {invoice_number} rev {new_revision_number}"
+                )
+
+        if new_paid_amount >= final_payable - 0.01:
+            payment_status = "paid"
+        elif new_paid_amount > 0 or total_credit_adjusted > 0:
+            payment_status = "partial"
+        else:
+            payment_status = "pending"
+
+        # -- STEP 9: UPDATE IN PLACE (same id + same invoice_number) ---
+        # We use $set + $push + $inc + $unset in a single atomic update so the
+        # invoice is never observed half-updated.
+        update_set = {
+            "invoice_date": new_invoice_date.isoformat(),
+            "items": all_items,
+            "gross_value": round(gross_value, 2),
+            "rejection_amount": round(rejection_amount, 2),
+            "total_mrp_value": round(total_mrp_value, 2),
+            "commission_percentage": commission,
+            "commission_amount": round(commission_amount, 2),
+            "net_payable": round(net_payable, 2),
+            "credit_note_adjustments": credit_note_adjustments,
+            "total_credit_adjusted": round(total_credit_adjusted, 2),
+            "final_payable": round(final_payable, 2),
+            "paid_amount": round(new_paid_amount, 2),
+            "status": payment_status,
+            "remarks": input.get("remarks", original_invoice.get("remarks", "")),
+            "is_revised": True,
+            "last_revised_on": revision_stamp["revised_on"],
+            "last_revised_by": revision_stamp["revised_by"],
+            "last_revised_by_name": revision_stamp["revised_by_name"],
+            "revision_in_progress": False,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if final_payable <= 0.01 or payment_status == "paid":
+            update_set["payment_status"] = "paid"
+            update_set["status"] = "paid"
+
+        update_result = await db.retailer_invoices.update_one(
+            {"id": invoice_id},
+            {
+                "$set": update_set,
+                "$push": {"revision_history": revision_stamp},
+                "$inc": {"revision_number": 1},
+                "$unset": {"revision_lock_at": "", "revision_lock_by": ""},
+            },
+        )
+        if update_result.matched_count != 1:
+            # Should never happen since we hold the lock, but surface loudly.
+            raise HTTPException(status_code=500, detail="Failed to update invoice in place")
+
+        # Dispatches already point at invoice_id / invoice_number (unchanged),
+        # so we only need to re-sync their item lines below. No re-link needed.
+
+        new_invoice_id = invoice_id
+        new_invoice_number = invoice_number
+
+        # -- STEP 10: Sync dispatch items with the regenerated invoice ---
+        try:
+            def _norm(s):
+                return str(s or "").strip().lower()
+
+            invoice_items_by_dispatch: dict = {}
+            orphan_invoice_items: list = []
+            primary_dispatch_id = original_dispatch_ids[0] if original_dispatch_ids else None
+
+            for inv_item in all_items:
+                did = inv_item.get("dispatch_id") or ""
+                if did and did in original_dispatch_ids:
+                    invoice_items_by_dispatch.setdefault(did, []).append(inv_item)
+                else:
+                    orphan_invoice_items.append(inv_item)
+
+            if orphan_invoice_items and primary_dispatch_id:
+                invoice_items_by_dispatch.setdefault(primary_dispatch_id, []).extend(orphan_invoice_items)
+
+            sync_stamp = {
+                "invoice_synced_at": datetime.now(timezone.utc).isoformat(),
+                "invoice_synced_by": current_user.get("user_id"),
+                "invoice_synced_from_invoice_id": new_invoice_id,
+                "invoice_synced_from_invoice_number": new_invoice_number,
+            }
+
+            for did in original_dispatch_ids:
+                dispatch_doc = await db.retailer_dispatches.find_one({"id": did}, {"_id": 0})
+                if not dispatch_doc:
+                    logger.warning(f"[INVOICE_SYNC] Dispatch {did} not found while syncing invoice {new_invoice_number}")
+                    continue
+
+                inv_items_for_this_dispatch = invoice_items_by_dispatch.get(did, [])
+                inv_lookup = {}
+                for it in inv_items_for_this_dispatch:
+                    key = (it.get("product_id", ""), _norm(it.get("variant_name")))
+                    inv_lookup[key] = it
+
+                matched_keys = set()
+                new_items = []
+                for d_item in (dispatch_doc.get("items") or []):
+                    key = (d_item.get("product_id", ""), _norm(d_item.get("variant_name")))
+                    inv_match = inv_lookup.get(key)
+                    new_line = dict(d_item)
+                    if inv_match is not None:
+                        new_supplied = float(inv_match.get("supplied_qty", 0) or 0)
+                        new_mrp = float(inv_match.get("mrp", d_item.get("mrp", 0)) or 0)
+                        new_line["supplied_qty"] = new_supplied
+                        new_line["mrp"] = new_mrp
+                        new_line["total_value"] = round(new_supplied * new_mrp, 2)
+                        matched_keys.add(key)
+                    else:
+                        new_line["supplied_qty"] = 0
+                        new_line["total_value"] = 0
+                    new_items.append(new_line)
+
+                if did == primary_dispatch_id:
+                    for key, inv_item in inv_lookup.items():
+                        if key in matched_keys:
+                            continue
+                        new_supplied = float(inv_item.get("supplied_qty", 0) or 0)
+                        new_mrp = float(inv_item.get("mrp", 0) or 0)
+                        new_items.append({
+                            "product_id": inv_item.get("product_id", ""),
+                            "product_name": inv_item.get("product_name", ""),
+                            "variant_id": inv_item.get("variant_id", ""),
+                            "variant_name": inv_item.get("variant_name", "") or "Kg",
+                            "indent_variant_id": inv_item.get("indent_variant_id", ""),
+                            "indent_qty": float(inv_item.get("indent_qty", 0) or 0),
+                            "supplied_qty": new_supplied,
+                            "mrp": new_mrp,
+                            "total_value": round(new_supplied * new_mrp, 2),
+                            "added_via_invoice_regeneration": True,
+                        })
+
+                new_total_mrp_value = round(
+                    sum((it.get("supplied_qty", 0) or 0) * (it.get("mrp", 0) or 0) for it in new_items), 2
+                )
+                dispatch_commission_pct = dispatch_doc.get("commission_percentage", 0) or 0
+                new_net_payable = round(new_total_mrp_value * (1 - dispatch_commission_pct / 100), 2)
+
+                await db.retailer_dispatches.update_one(
+                    {"id": did},
+                    {"$set": {
+                        "items": new_items,
+                        "total_mrp_value": new_total_mrp_value,
+                        "net_payable": new_net_payable,
+                        **sync_stamp,
+                    }},
+                )
+                logger.info(
+                    f"[INVOICE_SYNC] Dispatch {did} synced from invoice {new_invoice_number} "
+                    f"rev {new_revision_number}: total_mrp={new_total_mrp_value}"
+                )
+        except Exception as sync_err:
+            logger.error(
+                f"[INVOICE_SYNC] Failed to sync dispatches for invoice {new_invoice_number}: {sync_err}",
+                exc_info=True,
+            )
+
+        pending_balance = max(0, final_payable - new_paid_amount)
+        response = {
+            "id": new_invoice_id,
+            "invoice_number": new_invoice_number,
+            "message": f"Invoice regenerated successfully. Revised on {datetime.now(timezone.utc).strftime('%d %b %Y')} by {reviser_name}",
+            "net_payable": round(net_payable, 2),
+            "total_credit_adjusted": round(total_credit_adjusted, 2),
+            "final_payable": round(final_payable, 2),
+            "paid_amount": round(new_paid_amount, 2),
+            "pending_balance": round(pending_balance, 2),
+            "payments_relinked": payments_relinked_count,
+            "credit_notes_restored": len(credit_note_adjustments),
+            "status": payment_status,
+            "revision_number": new_revision_number,
+            "revision_stamp": f"Invoice Revised on {datetime.now(timezone.utc).strftime('%d %b %Y')} by {reviser_name}",
+        }
+        if overpayment_cn:
+            response["overpayment_credit_note"] = {
+                "id": overpayment_cn["id"],
+                "credit_note_number": overpayment_cn["credit_note_number"],
+                "amount": overpayment_cn["amount"],
+            }
+            response["message"] += (
+                f". Overpayment of ₹{overpayment_cn['amount']} converted to "
+                f"Credit Note {overpayment_cn['credit_note_number']}"
+            )
+
+        # Cache the response against the idempotency key so retries return the
+        # exact same payload (and in particular do NOT create a new CN).
+        if idempotency_key:
+            await db.regenerate_idempotency.update_one(
+                {"key": idempotency_key, "invoice_id": invoice_id},
+                {"$set": {
+                    "status": "done",
+                    "response": response,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                }},
+                upsert=True,
+            )
+
+        return response
+
+    except HTTPException:
+        # Known 4xx/5xx: release lock + clear in-progress idempotency marker.
+        await _release_lock()
+        if idempotency_key:
+            await db.regenerate_idempotency.delete_one({"key": idempotency_key, "invoice_id": invoice_id})
+        raise
+    except Exception as e:
+        logger.error(f"Failed to regenerate invoice {invoice_id}: {e}", exc_info=True)
+        await _release_lock()
+        if idempotency_key:
+            await db.regenerate_idempotency.delete_one({"key": idempotency_key, "invoice_id": invoice_id})
+        raise HTTPException(status_code=500, detail=f"Regenerate failed: {str(e)}")
 
 
 # Record payment against an invoice

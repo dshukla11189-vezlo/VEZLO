@@ -389,6 +389,33 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - `GET /api/retailer-invoices/final-summary` - admin reconciliation view (unchanged, keeps Payable / Credit Notes / Paid / Status columns).
 - `GET /api/retailer-invoices/earnings-summary` - retailer earnings view (aligned with Home page).
 
+## Changelog — Feb 2026
+### Revise/Regenerate duplicate-invoice fix + atomic invoice counter
+`backend/routes/retailer_portal.py`:
+- `POST /api/retailer-invoices/{invoice_id}/regenerate` now **updates the invoice in place** — same `id`, same `invoice_number`, same linked payments/dispatches. No delete + insert. Each run bumps `revision_number` via `$inc` and appends to `revision_history` via `$push` inside a single atomic update.
+- **Atomic claim**: `find_one_and_update({id, revision_in_progress: {$ne: True}}, ...)` locks the invoice. Concurrent requests get `409 CONFLICT`. On error paths the lock is released in `finally`.
+- **Idempotency-Key header**: results are cached per key in `regenerate_idempotency`; retries with the same key return the exact same response payload. Verified by curl.
+- **Overpayment CN idempotent per (invoice_id, revision_number)**: even without the header, only one overpayment CN can exist for a given revision. Dedupe query keys off `source=="overpayment_on_regeneration"`.
+- New helper `get_next_invoice_number()` uses `$max` seeding + atomic `$inc` on the `counters` collection — same pattern as `get_next_credit_note_number`. Replaces the max-seq scan + while-loop in the create-invoice flow.
+
+`frontend/src/pages/admin/RetailerOrders.js`:
+- `editSubmitting` + `regenerateSubmitting` guards short-circuit double clicks on Save & Regenerate and the standalone Regenerate button.
+- Buttons disabled + label switches to "Saving..." while in-flight. New `data-testid`s: `edit-invoice-save-regenerate-btn`, `regenerate-invoice-btn-<id>`.
+- Both call sites send an `Idempotency-Key` header (`regen-<invoiceId>-<ts>-<rand>`) so a retried request is coalesced server-side.
+
+`backend/scripts/dry_run_duplicate_invoices.py` (NEW):
+- READ-ONLY. Lists every `invoice_number` with more than one row, including linked dispatches, payments and credit notes.
+- Explicit cleanup proposal for `JAY-INV-24OCT2026-001`: KEEP id, DELETE extras, RE-LINK ₹209.1 payment + dispatch, KEEP earliest overpayment CN, VOID + REVERSE the 3 extras on `JAY-INV-01NOV2026-001`.
+- Latest report saved at `/app/dry_run_duplicate_invoices_report.txt` (preview DB: 24 duplicate invoice numbers found).
+
+Preview verification (sandbox invoice, `paid=800`, `net_payable=500`):
+- 5 parallel regenerate POSTs → 1 × HTTP 200 + 4 × HTTP 409. Invoice `revision_number = 1`. Exactly 1 overpayment CN of ₹300 created. No duplicate invoice rows. ✓
+- Idempotency replay (same key, two sequential POSTs) → second returns cached response, `revision_number` stays at 1, CN count stays at 1. ✓
+
+Still pending (explicit user ask — NOT shipped this round):
+- Execute-cleanup endpoint for the duplicates (dry-run only approved).
+- Unique index on `retailer_invoices.invoice_number` (will add as a one-shot admin button AFTER cleanup).
+
 ## Open backlog
 - P0: Refactor `RetailerOrders.js` (>22.9k lines) + `retailer/Dashboard.js` (>9k lines) into sub-components (targeted search_replace only).
 - P1: One-shot data-heal script for ~76 `retailer_indents` rows (Sep 25 -> today) where `variant_id` != canonical `qc_packaging` id for the given `variant_name`. UI overlay fix landed in Feb 2026; raw data still needs correcting for downstream reports (Stickers tab, procurement).

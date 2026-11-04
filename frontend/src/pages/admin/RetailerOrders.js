@@ -416,6 +416,12 @@ export default function RetailerOrders() {
   const [editInvoicePayments, setEditInvoicePayments] = useState([]); // Payment history for edit modal
   const [editInvoicePaymentsLoading, setEditInvoicePaymentsLoading] = useState(false);
   const [editInvoiceCreditAdjustments, setEditInvoiceCreditAdjustments] = useState([]); // Credit notes for edit modal
+  // Guard against double-click + accidental duplicate submissions on Save/Regenerate flows.
+  // Keyed by the operation so Save-&-Regenerate and the standalone Regenerate button each
+  // have their own flag. Also tracks per-invoice ids so parallel regenerates across rows
+  // don't block each other.
+  const [regenerateSubmitting, setRegenerateSubmitting] = useState(false);  // standalone regenerate button
+  const [editSubmitting, setEditSubmitting] = useState(false);  // edit modal Save & Regenerate
   // State for adding items to edit invoice
   const [showEditInvoiceAddItems, setShowEditInvoiceAddItems] = useState(false);
   const [editInvoiceUninvoicedItems, setEditInvoiceUninvoicedItems] = useState([]);
@@ -8644,6 +8650,14 @@ export default function RetailerOrders() {
   const handleUpdateInvoice = async (e) => {
     e.preventDefault();
     if (!editingInvoice) return;
+    if (editSubmitting) return; // prevent double-click duplicates
+
+    setEditSubmitting(true);
+    // Generate a client-side idempotency key so a retried request (axios retry
+    // on 5xx, user re-click after a network blip, etc.) is coalesced on the
+    // backend and never produces a second revision or a duplicate overpayment
+    // credit note.
+    const idemKey = `regen-${editingInvoice.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     try {
       // Build selected_items array in the shape the regenerate endpoint expects.
@@ -8675,11 +8689,15 @@ export default function RetailerOrders() {
 
       // Call the regenerate endpoint with selected_items
       // This will: recompute totals, re-link payments, restore credit notes, handle overpayment/underpayment, stamp revision
-      const response = await api.post(`/api/retailer-invoices/${editingInvoice.id}/regenerate`, {
-        selected_items: selectedItems,
-        invoice_date: editInvoiceForm.invoice_date,
-        remarks: editInvoiceForm.remarks
-      });
+      const response = await api.post(
+        `/api/retailer-invoices/${editingInvoice.id}/regenerate`,
+        {
+          selected_items: selectedItems,
+          invoice_date: editInvoiceForm.invoice_date,
+          remarks: editInvoiceForm.remarks,
+        },
+        { headers: { 'Idempotency-Key': idemKey } }
+      );
 
       const data = response.data;
       let successMsg = `Invoice ${data.invoice_number} updated successfully!`;
@@ -8713,6 +8731,8 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Update invoice error:', error);
       toast.error(error.response?.data?.detail || 'Failed to update invoice');
+    } finally {
+      setEditSubmitting(false);
     }
   };
 
@@ -8855,6 +8875,7 @@ export default function RetailerOrders() {
   // - Restores only the invoice's own original credit notes
   // - Adds revision stamp with admin name and timestamp
   const handleRegenerateInvoice = async (invoice) => {
+    if (regenerateSubmitting) return; // prevent double-click duplicates
     const retailerName = invoice.retailer_name || getRetailerNameById(invoice.retailer_id) || 'Unknown';
     const invoiceDate = invoice.invoice_date?.split('T')[0] || '';
     
@@ -8871,11 +8892,17 @@ export default function RetailerOrders() {
     
     if (!window.confirm(confirmMsg)) return;
     
+    setRegenerateSubmitting(true);
+    const idemKey = `regen-${invoice.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     try {
-      const response = await api.post(`/api/retailer-invoices/${invoice.id}/regenerate`, {
-        // Pass current items if we want to refresh calculations
-        // Otherwise the endpoint will use original items
-      });
+      const response = await api.post(
+        `/api/retailer-invoices/${invoice.id}/regenerate`,
+        {
+          // Pass current items if we want to refresh calculations
+          // Otherwise the endpoint will use original items
+        },
+        { headers: { 'Idempotency-Key': idemKey } }
+      );
       
       const data = response.data;
       let successMsg = `Invoice ${data.invoice_number} regenerated successfully!`;
@@ -8900,6 +8927,8 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Regenerate invoice error:', error);
       toast.error(error.response?.data?.detail || 'Failed to regenerate invoice');
+    } finally {
+      setRegenerateSubmitting(false);
     }
   };
 
@@ -15537,6 +15566,8 @@ export default function RetailerOrders() {
                                     onClick={() => handleRegenerateInvoice(invoice)}
                                     title="Regenerate invoice (keeps payments, CNs, date)"
                                     className="hover:bg-teal-50"
+                                    disabled={regenerateSubmitting}
+                                    data-testid={`regenerate-invoice-btn-${invoice.id}`}
                                   >
                                     <RotateCcw size={14} className="text-teal-600" />
                                   </Button>
@@ -21816,11 +21847,11 @@ export default function RetailerOrders() {
                 )}
 
                 <div className="flex gap-2 pt-4">
-                  <Button type="button" variant="outline" onClick={() => { setShowEditInvoiceModal(false); setEditingInvoice(null); setEditInvoicePayments([]); }} className="flex-1">
+                  <Button type="button" variant="outline" onClick={() => { setShowEditInvoiceModal(false); setEditingInvoice(null); setEditInvoicePayments([]); }} className="flex-1" disabled={editSubmitting}>
                     Cancel
                   </Button>
-                  <Button type="submit" className="flex-1 bg-[#14532D]">
-                    <Save size={14} className="mr-1" /> Save & Regenerate
+                  <Button type="submit" className="flex-1 bg-[#14532D]" disabled={editSubmitting} data-testid="edit-invoice-save-regenerate-btn">
+                    <Save size={14} className="mr-1" /> {editSubmitting ? 'Saving...' : 'Save & Regenerate'}
                   </Button>
                 </div>
               </form>

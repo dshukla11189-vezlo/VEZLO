@@ -1,0 +1,2157 @@
+==========================================================================================
+DRY-RUN  duplicate invoice audit  -  db=test_database  at 2026-11-04T05:51:43.094072Z
+==========================================================================================
+
+TOTAL DUPLICATE INVOICE NUMBERS: 24
+
+------------------------------------------------------------------------------------------
+[1] invoice_number = BAL-INV-14AUG2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 0ac78a30-7c67-4377-a8a3-67ca443f6ca1
+  retailer_id     : f63fbe16-15f7-41ea-b27d-6e3281342aed
+  retailer_name   : Balaji Kirana, Keshav Nagar
+  invoice_date    : 2026-08-14
+  net_payable     : ₹187.00
+  final_payable   : ₹42.50
+  paid_amount     : ₹42.50
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-14
+  dispatch_ids    : ['ccf2e49b-7f83-43b0-b473-84aa7ca533eb']
+      dispatch ccf2e49b-7f83-43b0-b473-84aa7ca533eb date=2026-08-14 inv_id=0ac78a30-7c67-4377-a8a3-67ca443f6ca1 inv_no=BAL-INV-14AUG2026-002 <-- points at this id
+  payments (2)
+      pay 6d3dcc9c-8871-4269-a510-a80dead48614 amt=₹42.50 date=2026-08-19 inv_id=0ac78a30-7c67-4377-a8a3-67ca443f6ca1 needs_relinking=False <-- points at this id
+      pay 847ecf51-7a75-46f7-ac15-549bfe32bf59 amt=₹535.50 date=2026-08-06 inv_id=27851a50-d530-4d72-97d3-690bf9e0574c needs_relinking=False <-- different id
+  credit_notes created-from this invoice (4)
+      CN CN-BAL-0126 amt=₹25.50 src=- rev=- status=adjusted id=5f837500-5102-45fe-a030-b1d44e735699
+      CN CN-BAL-0125 amt=₹25.50 src=- rev=- status=adjusted id=b1ac1071-ee25-4ac7-a544-25a2ac83c109
+      CN CN-BAL-0115 amt=₹25.50 src=- rev=- status=adjusted id=6b23b0f7-514d-4ab5-83b8-1c5f99da612e
+      CN CN-BAL-0111 amt=₹51.00 src=- rev=- status=adjusted id=92a21e17-74d7-4431-922a-3034d188b4b4
+  credit_notes adjusted-into this invoice id (7)
+      CN CN-BAL-0110 amt=₹29.75 status=adjusted id=31865464-4271-4c0e-a626-733c261541d6
+      CN CN-BAL-0109 amt=₹25.50 status=adjusted id=02ffa24b-f391-4d51-a098-7e3ac517c9fd
+      CN CN-BAL-0108 amt=₹8.50 status=adjusted id=997a6152-3716-46cd-bdeb-9a04af813aef
+      CN CN-BAL-0107 amt=₹21.25 status=adjusted id=ce561a98-0ce5-4a23-aefa-2ea77f813b80
+      CN CN-BAL-0106 amt=₹21.25 status=adjusted id=b85a3d04-dd13-4a46-9521-726c56281a7f
+      CN CN-BAL-0105 amt=₹21.25 status=adjusted id=903aea18-ad65-4ad2-9822-5c319325ecae
+      CN CN-BAL-0104 amt=₹17.00 status=adjusted id=32319f5d-1288-4eb5-9eb4-bd80d098ea1a
+
+  id              : 27851a50-d530-4d72-97d3-690bf9e0574c
+  retailer_id     : f63fbe16-15f7-41ea-b27d-6e3281342aed
+  retailer_name   : Balaji Kirana, Keshav Nagar
+  invoice_date    : 2026-08-05
+  net_payable     : ₹412.25
+  final_payable   : ₹535.50
+  paid_amount     : ₹535.50
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-14
+  dispatch_ids    : ['d6c9a30c-d178-4416-9b59-95b022b611e2']
+      dispatch d6c9a30c-d178-4416-9b59-95b022b611e2 date=2026-08-05 inv_id=27851a50-d530-4d72-97d3-690bf9e0574c inv_no=BAL-INV-14AUG2026-002 <-- points at this id
+  payments (2)
+      pay 6d3dcc9c-8871-4269-a510-a80dead48614 amt=₹42.50 date=2026-08-19 inv_id=0ac78a30-7c67-4377-a8a3-67ca443f6ca1 needs_relinking=False <-- different id
+      pay 847ecf51-7a75-46f7-ac15-549bfe32bf59 amt=₹535.50 date=2026-08-06 inv_id=27851a50-d530-4d72-97d3-690bf9e0574c needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (4)
+      CN CN-BAL-0126 amt=₹25.50 src=- rev=- status=adjusted id=5f837500-5102-45fe-a030-b1d44e735699
+      CN CN-BAL-0125 amt=₹25.50 src=- rev=- status=adjusted id=b1ac1071-ee25-4ac7-a544-25a2ac83c109
+      CN CN-BAL-0115 amt=₹25.50 src=- rev=- status=adjusted id=6b23b0f7-514d-4ab5-83b8-1c5f99da612e
+      CN CN-BAL-0111 amt=₹51.00 src=- rev=- status=adjusted id=92a21e17-74d7-4431-922a-3034d188b4b4
+  credit_notes adjusted-into this invoice id (1)
+      CN CN-BAL-0091 amt=₹21.25 status=adjusted id=376fe38a-999f-419f-af07-88f7dd54e659
+
+------------------------------------------------------------------------------------------
+[2] invoice_number = CHA-INV-20AUG2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 65ee4098-1dd2-4700-989c-f717310e5551
+  retailer_id     : 8529f2fe-33fd-4960-b67c-3a561931ac97
+  retailer_name   : Chandra Deep Market
+  invoice_date    : 2026-08-20
+  net_payable     : ₹3454.40
+  final_payable   : ₹1580.15
+  paid_amount     : ₹1580.15
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-20
+  dispatch_ids    : ['a498815c-3323-4299-bea8-a50abcb3b007']
+      dispatch a498815c-3323-4299-bea8-a50abcb3b007 date=2026-08-20 inv_id=65ee4098-1dd2-4700-989c-f717310e5551 inv_no=CHA-INV-20AUG2026-002 <-- points at this id
+  payments (2)
+      pay 26d64994-52ef-45c8-ad55-33fd2f754246 amt=₹1580.15 date=2026-08-24 inv_id=65ee4098-1dd2-4700-989c-f717310e5551 needs_relinking=False <-- points at this id
+      pay 4169cd10-16e4-4c14-a13f-02bc0fb132f7 amt=₹199.75 date=2026-08-21 inv_id=e64cb203-25b5-4a7a-8e87-cab81bcd9a1f needs_relinking=False <-- different id
+  credit_notes created-from this invoice (24)
+      CN CN-CHA-0305 amt=₹51.00 src=- rev=- status=adjusted id=dbd5c57d-4295-49c8-9ccc-0913674cfd6c
+      CN CN-CHA-0256 amt=₹59.50 src=- rev=- status=adjusted id=0aac2d25-d999-48bd-8f29-fa1c2e32ec26
+      CN CN-CHA-0253 amt=₹25.50 src=- rev=- status=adjusted id=f181f063-73f5-416d-86af-5764dbf6b225
+      CN CN-CHA-0236 amt=₹25.50 src=- rev=- status=adjusted id=f7c8c78a-ea7a-494a-b10f-4bd1c474b9c6
+      CN CN-CHA-0235 amt=₹59.50 src=- rev=- status=adjusted id=ad7160d0-8f5a-4276-b35f-fe4e63a8b26f
+      CN CN-CHA-0230 amt=₹127.50 src=- rev=- status=adjusted id=72923bce-6f40-41c4-ad0d-b7d40192c4b7
+      CN CN-CHA-0226 amt=₹25.50 src=- rev=- status=adjusted id=abb02d25-5194-47bb-bce4-6127baf41e71
+      CN CN-CHA-0222 amt=₹29.75 src=- rev=- status=adjusted id=4b4b48ad-f385-447b-82b5-9516aa79ad39
+      CN CN-CHA-0218 amt=₹29.75 src=- rev=- status=adjusted id=2d49349e-609a-48ef-98a1-9d6622692476
+      CN CN-CHA-0217 amt=₹25.50 src=- rev=- status=adjusted id=4d759756-a1b6-4bdb-b173-e1b322cd0ca8
+      CN CN-CHA-0214 amt=₹46.75 src=- rev=- status=adjusted id=89da19c0-e88d-45ee-819f-6bba85bbf239
+      CN CN-CHA-0211 amt=₹127.50 src=- rev=- status=adjusted id=db64dbcd-8040-4a8b-9ac0-e949bb6543cc
+      CN CN-CHA-0207 amt=₹21.25 src=- rev=- status=adjusted id=c2d6e4f3-41b5-43ee-834b-41357c39601d
+      CN CN-CHA-0205 amt=₹46.75 src=- rev=- status=adjusted id=29517ba9-7087-4f5f-b5cd-5a8fe25c780c
+      CN CN-CHA-0204 amt=₹25.50 src=- rev=- status=adjusted id=4391b6d6-c28a-480d-9b2a-f9beea1b4b1b
+      CN CN-CHA-0203 amt=₹29.75 src=- rev=- status=adjusted id=a2d05047-bd7f-435b-935a-0d02e083fd54
+      CN CN-CHA-0202 amt=₹29.75 src=- rev=- status=adjusted id=c1e7c8ab-563f-41ad-a793-3e31a6272431
+      CN CN-CHA-0198 amt=₹42.50 src=- rev=- status=adjusted id=c108de95-f466-4898-a2aa-4e880a91b184
+      CN CN-CHA-0192 amt=₹46.75 src=- rev=- status=adjusted id=fde4330c-2fbb-4df6-99c5-23b52df37c1a
+      CN CN-CHA-0189 amt=₹21.25 src=- rev=- status=adjusted id=e5557fbb-6f00-4c41-96a0-b126d373df3c
+      CN CN-CHA-0186 amt=₹17.00 src=- rev=- status=adjusted id=f2f34532-1e27-47cd-a17f-9ba4261bac38
+      CN CN-CHA-0185 amt=₹25.50 src=- rev=- status=adjusted id=074e0a13-b70e-45a2-96b8-482b9066d2cd
+      CN CN-CHA-0183 amt=₹17.00 src=- rev=- status=adjusted id=83142530-4733-47c1-866a-53138804ac6b
+      CN CN-CHA-0178 amt=₹93.50 src=- rev=- status=adjusted id=b8bf2747-e323-4c8c-b47c-9e30f558e642
+  credit_notes adjusted-into this invoice id (37)
+      CN CN-CHA-0165 amt=₹17.00 status=adjusted id=155d66e6-6a15-48e4-bebc-7dcd3c963a87
+      CN CN-CHA-0164 amt=₹21.25 status=adjusted id=e5347893-4df4-4c8a-a226-bc7b2e851995
+      CN CN-CHA-0163 amt=₹93.50 status=adjusted id=93f16436-7f6a-42e4-9cad-f5bcc0e57700
+      CN CN-CHA-0162 amt=₹25.50 status=adjusted id=eabbd85a-cc6c-4cb0-aad0-0f9e0aa19747
+      CN CN-CHA-0161 amt=₹29.75 status=adjusted id=a9645e7a-aee3-4e33-af69-376465770709
+      CN CN-CHA-0160 amt=₹29.75 status=adjusted id=bf95d76a-7597-47af-b3c4-b76b4256130e
+      CN CN-CHA-0159 amt=₹21.25 status=adjusted id=e5776d44-f333-4ce9-93cd-0b1de0f9b1fc
+      CN CN-CHA-0158 amt=₹12.75 status=adjusted id=d0c27872-7c5f-434b-ac33-50947485e057
+      CN CN-CHA-0157 amt=₹29.75 status=adjusted id=f165bce9-d195-4e94-9709-66d28ba0cc1e
+      CN CN-CHA-0156 amt=₹102.00 status=adjusted id=439fa8a9-3b11-4341-942e-0b82182be23a
+      CN CN-CHA-0155 amt=₹110.50 status=adjusted id=e843b1e4-35b6-4ee7-991c-ee9d3b63d935
+      CN CN-CHA-0154 amt=₹59.50 status=adjusted id=ecc47f89-4ccb-451e-b549-31a32bd7400e
+      CN CN-CHA-0153 amt=₹102.00 status=adjusted id=0e6c1cc3-820b-4fb0-9455-44550792f0ef
+      CN CN-CHA-0152 amt=₹102.00 status=adjusted id=f70dda9d-ac48-4a88-ae7b-daf5955aa382
+      CN CN-CHA-0151 amt=₹25.50 status=adjusted id=729eefed-b5c5-47c8-a11f-cf77bb3a480b
+      CN CN-CHA-0150 amt=₹68.00 status=adjusted id=e31ac518-c980-4bb5-a91b-5084f9d7b539
+      CN CN-CHA-0149 amt=₹63.75 status=adjusted id=ee90fdd0-2424-4d7f-8505-e8f71c1b0546
+      CN CN-CHA-0148 amt=₹12.75 status=adjusted id=632c3716-13cb-4626-83bf-f3b582967dee
+      CN CN-CHA-0147 amt=₹42.50 status=adjusted id=318436d1-125c-44c8-893e-aa17430807f3
+      CN CN-CHA-0146 amt=₹25.50 status=adjusted id=f8b5af1a-72bb-46b9-b4ac-c8710b661488
+      CN CN-CHA-0145 amt=₹29.75 status=adjusted id=81431d8d-c3e5-4b82-bbbf-72b99d0d39ed
+      CN CN-CHA-0144 amt=₹21.25 status=adjusted id=bcabeeae-7cf6-4531-993b-13a02d7451a6
+      CN CN-CHA-0143 amt=₹63.75 status=adjusted id=6ed21fe8-73b2-4d9d-b23f-20b05bb4eda9
+      CN CN-CHA-0142 amt=₹153.00 status=adjusted id=5e6fa14e-67f7-43f5-8157-91dbc03e4dd9
+      CN CN-CHA-0141 amt=₹29.75 status=adjusted id=68b3d301-b005-4c28-b929-6693d3a5694e
+      CN CN-CHA-0140 amt=₹59.50 status=adjusted id=342b0f51-f46d-4b72-b82b-e2b81a0d9c22
+      CN CN-CHA-0139 amt=₹29.75 status=adjusted id=c93ff420-a1ac-4edf-b088-ea351db93082
+      CN CN-CHA-0138 amt=₹46.75 status=adjusted id=e983385b-0ab5-4635-96a7-7b88ac7c1740
+      CN CN-CHA-0134 amt=₹17.00 status=adjusted id=c5e5f3f2-6a17-4879-9b71-9bcd7a3c1049
+      CN CN-CHA-0133 amt=₹42.50 status=adjusted id=7712825f-25d8-47e2-bfb3-fa297e578d58
+      CN CN-CHA-0132 amt=₹102.00 status=adjusted id=22040b9f-3649-4d9a-b9a5-8719c01faf58
+      CN CN-CHA-0131 amt=₹25.50 status=adjusted id=b890c427-7a3b-4428-a998-dff22ad0a227
+      CN CN-CHA-0130 amt=₹34.00 status=adjusted id=996ae7b2-c4da-4eec-9097-eef00c04de17
+      CN CN-CHA-0129 amt=₹25.50 status=adjusted id=9cc4767a-8123-46fd-9c5d-7e5c4fa177a8
+      CN CN-CHA-0128 amt=₹110.50 status=adjusted id=1a421d33-19c5-46a3-aff1-2f420310a296
+      CN CN-CHA-0127 amt=₹46.75 status=adjusted id=6da87423-44df-4e03-aa7f-97ad357204f1
+      CN CN-CHA-0126 amt=₹42.50 status=adjusted id=568348e5-c7d7-4408-aa6e-8fb4ee2f93fb
+
+  id              : e64cb203-25b5-4a7a-8e87-cab81bcd9a1f
+  retailer_id     : c8babab1-54ba-43ab-9014-311b55e03b41
+  retailer_name   : Chamunda Super Market, Manjri
+  invoice_date    : 2026-08-20
+  net_payable     : ₹344.25
+  final_payable   : ₹199.75
+  paid_amount     : ₹199.75
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-20
+  dispatch_ids    : ['f6140fcd-d9d9-4e5b-ad3d-f1156267eb71']
+      dispatch f6140fcd-d9d9-4e5b-ad3d-f1156267eb71 date=2026-08-20 inv_id=e64cb203-25b5-4a7a-8e87-cab81bcd9a1f inv_no=CHA-INV-20AUG2026-002 <-- points at this id
+  payments (2)
+      pay 26d64994-52ef-45c8-ad55-33fd2f754246 amt=₹1580.15 date=2026-08-24 inv_id=65ee4098-1dd2-4700-989c-f717310e5551 needs_relinking=False <-- different id
+      pay 4169cd10-16e4-4c14-a13f-02bc0fb132f7 amt=₹199.75 date=2026-08-21 inv_id=e64cb203-25b5-4a7a-8e87-cab81bcd9a1f needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (24)
+      CN CN-CHA-0305 amt=₹51.00 src=- rev=- status=adjusted id=dbd5c57d-4295-49c8-9ccc-0913674cfd6c
+      CN CN-CHA-0256 amt=₹59.50 src=- rev=- status=adjusted id=0aac2d25-d999-48bd-8f29-fa1c2e32ec26
+      CN CN-CHA-0253 amt=₹25.50 src=- rev=- status=adjusted id=f181f063-73f5-416d-86af-5764dbf6b225
+      CN CN-CHA-0236 amt=₹25.50 src=- rev=- status=adjusted id=f7c8c78a-ea7a-494a-b10f-4bd1c474b9c6
+      CN CN-CHA-0235 amt=₹59.50 src=- rev=- status=adjusted id=ad7160d0-8f5a-4276-b35f-fe4e63a8b26f
+      CN CN-CHA-0230 amt=₹127.50 src=- rev=- status=adjusted id=72923bce-6f40-41c4-ad0d-b7d40192c4b7
+      CN CN-CHA-0226 amt=₹25.50 src=- rev=- status=adjusted id=abb02d25-5194-47bb-bce4-6127baf41e71
+      CN CN-CHA-0222 amt=₹29.75 src=- rev=- status=adjusted id=4b4b48ad-f385-447b-82b5-9516aa79ad39
+      CN CN-CHA-0218 amt=₹29.75 src=- rev=- status=adjusted id=2d49349e-609a-48ef-98a1-9d6622692476
+      CN CN-CHA-0217 amt=₹25.50 src=- rev=- status=adjusted id=4d759756-a1b6-4bdb-b173-e1b322cd0ca8
+      CN CN-CHA-0214 amt=₹46.75 src=- rev=- status=adjusted id=89da19c0-e88d-45ee-819f-6bba85bbf239
+      CN CN-CHA-0211 amt=₹127.50 src=- rev=- status=adjusted id=db64dbcd-8040-4a8b-9ac0-e949bb6543cc
+      CN CN-CHA-0207 amt=₹21.25 src=- rev=- status=adjusted id=c2d6e4f3-41b5-43ee-834b-41357c39601d
+      CN CN-CHA-0205 amt=₹46.75 src=- rev=- status=adjusted id=29517ba9-7087-4f5f-b5cd-5a8fe25c780c
+      CN CN-CHA-0204 amt=₹25.50 src=- rev=- status=adjusted id=4391b6d6-c28a-480d-9b2a-f9beea1b4b1b
+      CN CN-CHA-0203 amt=₹29.75 src=- rev=- status=adjusted id=a2d05047-bd7f-435b-935a-0d02e083fd54
+      CN CN-CHA-0202 amt=₹29.75 src=- rev=- status=adjusted id=c1e7c8ab-563f-41ad-a793-3e31a6272431
+      CN CN-CHA-0198 amt=₹42.50 src=- rev=- status=adjusted id=c108de95-f466-4898-a2aa-4e880a91b184
+      CN CN-CHA-0192 amt=₹46.75 src=- rev=- status=adjusted id=fde4330c-2fbb-4df6-99c5-23b52df37c1a
+      CN CN-CHA-0189 amt=₹21.25 src=- rev=- status=adjusted id=e5557fbb-6f00-4c41-96a0-b126d373df3c
+      CN CN-CHA-0186 amt=₹17.00 src=- rev=- status=adjusted id=f2f34532-1e27-47cd-a17f-9ba4261bac38
+      CN CN-CHA-0185 amt=₹25.50 src=- rev=- status=adjusted id=074e0a13-b70e-45a2-96b8-482b9066d2cd
+      CN CN-CHA-0183 amt=₹17.00 src=- rev=- status=adjusted id=83142530-4733-47c1-866a-53138804ac6b
+      CN CN-CHA-0178 amt=₹93.50 src=- rev=- status=adjusted id=b8bf2747-e323-4c8c-b47c-9e30f558e642
+  credit_notes adjusted-into this invoice id (3)
+      CN CN-CHA-0137 amt=₹59.50 status=adjusted id=a490871e-b5b7-4bef-8497-e1b1c9103661
+      CN CN-CHA-0136 amt=₹51.00 status=adjusted id=40e2c731-8fab-46f2-aa13-a3f77608ec73
+      CN CN-CHA-0135 amt=₹34.00 status=adjusted id=6fc40d3e-a07e-41c3-9923-4dea972d8bb4
+
+------------------------------------------------------------------------------------------
+[3] invoice_number = CHA-INV-26SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 05dec32f-4f36-44fc-8d75-5593e3b4f217
+  retailer_id     : c8babab1-54ba-43ab-9014-311b55e03b41
+  retailer_name   : Chamunda Super Market, Manjri
+  invoice_date    : 2026-09-26
+  net_payable     : ₹369.75
+  final_payable   : ₹191.25
+  paid_amount     : ₹191.25
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-09-26
+  dispatch_ids    : ['8b264154-16bf-4d00-b1d8-09f391b2e8dc']
+      dispatch 8b264154-16bf-4d00-b1d8-09f391b2e8dc date=2026-09-26 inv_id=05dec32f-4f36-44fc-8d75-5593e3b4f217 inv_no=CHA-INV-26SEP2026-002 <-- points at this id
+  payments (2)
+      pay 35a0099f-89ae-41de-b443-287165a79cbf amt=₹191.25 date=2026-10-14 inv_id=05dec32f-4f36-44fc-8d75-5593e3b4f217 needs_relinking=False <-- points at this id
+      pay c755c8c9-affc-43a5-8d3d-a47ea28ee442 amt=₹1779.90 date=2026-10-03 inv_id=6ee3ff3e-09ac-4fbd-99df-7df51fa8d550 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (38)
+      CN CN-CHA-0859 amt=₹51.00 src=- rev=- status=adjusted id=b8eb6b33-87e0-4306-a170-c918d0740fa1
+      CN CN-CHA-0791 amt=₹10.20 src=- rev=- status=adjusted id=2083ae3e-c160-4ff2-b6e9-0abe6e6974fe
+      CN CN-CHA-0768 amt=₹29.75 src=- rev=- status=adjusted id=851cac01-e26b-4df1-a446-d6fb16044920
+      CN CN-CHA-0750 amt=₹29.75 src=- rev=- status=adjusted id=a1d592b5-456c-4680-b9b3-0ed0726a141f
+      CN CN-CHA-0727 amt=₹25.50 src=- rev=- status=adjusted id=268d29e5-7ca0-4212-8723-0c07b5a27aae
+      CN CN-CHA-0725 amt=₹17.00 src=- rev=- status=adjusted id=413b3483-af90-4735-91bf-75240a4aba77
+      CN CN-CHA-0722 amt=₹21.25 src=- rev=- status=adjusted id=45ad3475-fa97-46d3-85dd-599f50f49d25
+      CN CN-CHA-0721 amt=₹12.75 src=- rev=- status=adjusted id=720098f9-85b1-4f3e-bd9e-9a5b436c1827
+      CN CN-CHA-0716 amt=₹17.00 src=- rev=- status=adjusted id=c23e8924-e93e-4871-8052-7a56dee6f61c
+      CN CN-CHA-0714 amt=₹17.00 src=- rev=- status=adjusted id=c60c4c85-4f6c-4eca-a95f-38acf12cb3a0
+      CN CN-CHA-0688 amt=₹34.00 src=- rev=- status=adjusted id=e1789fa9-9dbf-4234-ae00-65e17299d0da
+      CN CN-CHA-0676 amt=₹10.20 src=- rev=- status=adjusted id=3678b519-978a-4a80-b875-d6cc61c44f29
+      CN CN-CHA-0672 amt=₹46.75 src=- rev=- status=adjusted id=94b62ea9-12cd-4952-ae4b-2870614efe25
+      CN CN-CHA-0671 amt=₹21.25 src=- rev=- status=adjusted id=4be17ea2-7622-4b5f-87fc-f295e1a6210b
+      CN CN-CHA-0668 amt=₹63.75 src=- rev=- status=adjusted id=9e706ee7-e3d1-4764-a410-0080b237fc4d
+      CN CN-CHA-0664 amt=₹17.00 src=- rev=- status=adjusted id=a4061fe2-1b6d-49b0-b23d-6f12e14b0eff
+      CN CN-CHA-0663 amt=₹17.00 src=- rev=- status=adjusted id=8a913a45-91eb-4605-856c-0e8a3d52ba4d
+      CN CN-CHA-0657 amt=₹17.00 src=- rev=- status=adjusted id=a7d5f969-9b4d-4b7a-bd34-477419fef219
+      CN CN-CHA-0651 amt=₹29.75 src=- rev=- status=adjusted id=6848c653-ee02-4788-9d46-55062be64c30
+      CN CN-CHA-0647 amt=₹21.25 src=- rev=- status=adjusted id=c18dc46b-987f-4101-bd5c-24cf5763d668
+      CN CN-CHA-0645 amt=₹55.25 src=- rev=- status=adjusted id=a32f64e3-ba63-4f8a-97fd-5ef2709f1268
+      CN CN-CHA-0643 amt=₹17.00 src=- rev=- status=adjusted id=a7b66743-903d-48c1-8a4f-7002299ef422
+      CN CN-CHA-0642 amt=₹17.00 src=- rev=- status=adjusted id=248f25e3-4c6d-4856-a22f-29494bab57b8
+      CN CN-CHA-0641 amt=₹17.00 src=- rev=- status=adjusted id=c0f05042-0fe0-47e3-80cc-5671028dcaf7
+      CN CN-CHA-0640 amt=₹21.25 src=- rev=- status=adjusted id=dd89a700-1327-4f3a-9444-2fc6c2338a9b
+      CN CN-CHA-0639 amt=₹68.00 src=- rev=- status=adjusted id=e51648b4-6bb8-4d19-a54c-20dcde947295
+      CN CN-CHA-0635 amt=₹72.25 src=- rev=- status=adjusted id=5bb3445d-fe6b-4a4d-8788-a833eebd93ba
+      CN CN-CHA-0634 amt=₹21.25 src=- rev=- status=adjusted id=6d6e53f4-dda9-484c-9d48-f62871e6cbd7
+      CN CN-CHA-0630 amt=₹29.75 src=- rev=- status=adjusted id=7616c1a7-6228-4b21-bddf-082514170878
+      CN CN-CHA-0629 amt=₹238.00 src=- rev=- status=adjusted id=0bc31c60-c919-4e7a-9341-4cff37d05b33
+      CN CN-CHA-0628 amt=₹63.75 src=- rev=- status=adjusted id=9da9633d-b132-469c-9a4f-39dd15ff2d56
+      CN CN-CHA-0625 amt=₹42.50 src=- rev=- status=adjusted id=09c2cca6-bc1c-4507-83c4-5114311023a6
+      CN CN-CHA-0623 amt=₹21.25 src=- rev=- status=adjusted id=07d78c59-6998-4259-8432-5b019ae21be8
+      CN CN-CHA-0622 amt=₹42.50 src=- rev=- status=adjusted id=be4709a0-be08-4e76-9a75-e14e91efad85
+      CN CN-CHA-0620 amt=₹72.25 src=- rev=- status=adjusted id=cf1f484b-c158-4c63-99c7-76f3cf5fd335
+      CN CN-CHA-0618 amt=₹25.50 src=- rev=- status=adjusted id=0116a716-6680-4547-b013-6bcdfa5c3cce
+      CN CN-CHA-0610 amt=₹21.25 src=- rev=- status=adjusted id=42b11415-ef00-4677-8901-1d223718b450
+      CN CN-CHA-0606 amt=₹17.00 src=- rev=- status=adjusted id=82ecdf8f-ba0b-4575-9ddd-4effac4be6b4
+  credit_notes adjusted-into this invoice id (6)
+      CN CN-CHA-0559 amt=₹34.00 status=adjusted id=68dfe720-2224-4db4-b387-3ad31c852d51
+      CN CN-CHA-0558 amt=₹25.50 status=adjusted id=6fb44255-5e6d-4662-af97-756720cae5c7
+      CN CN-CHA-0557 amt=₹25.50 status=adjusted id=06698149-9ae7-481c-8aae-d0f1ebfec256
+      CN CN-CHA-0556 amt=₹51.00 status=adjusted id=26e64b07-f2cc-4a07-9788-a914d7932d01
+      CN CN-CHA-0555 amt=₹25.50 status=adjusted id=83cabba9-5990-4ded-b3a6-e851ae3fcdf0
+      CN CN-CHA-0554 amt=₹17.00 status=adjusted id=3edb97d6-74e2-455b-bcc6-18eed6d0c974
+
+  id              : 6ee3ff3e-09ac-4fbd-99df-7df51fa8d550
+  retailer_id     : 8529f2fe-33fd-4960-b67c-3a561931ac97
+  retailer_name   : Chandra Deep Market
+  invoice_date    : 2026-09-26
+  net_payable     : ₹2861.95
+  final_payable   : ₹1779.90
+  paid_amount     : ₹1779.90
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-26
+  dispatch_ids    : ['8842312d-df30-4cf1-bb33-e3721df040ab']
+      dispatch 8842312d-df30-4cf1-bb33-e3721df040ab date=2026-09-26 inv_id=6ee3ff3e-09ac-4fbd-99df-7df51fa8d550 inv_no=CHA-INV-26SEP2026-002 <-- points at this id
+  payments (2)
+      pay 35a0099f-89ae-41de-b443-287165a79cbf amt=₹191.25 date=2026-10-14 inv_id=05dec32f-4f36-44fc-8d75-5593e3b4f217 needs_relinking=False <-- different id
+      pay c755c8c9-affc-43a5-8d3d-a47ea28ee442 amt=₹1779.90 date=2026-10-03 inv_id=6ee3ff3e-09ac-4fbd-99df-7df51fa8d550 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (38)
+      CN CN-CHA-0859 amt=₹51.00 src=- rev=- status=adjusted id=b8eb6b33-87e0-4306-a170-c918d0740fa1
+      CN CN-CHA-0791 amt=₹10.20 src=- rev=- status=adjusted id=2083ae3e-c160-4ff2-b6e9-0abe6e6974fe
+      CN CN-CHA-0768 amt=₹29.75 src=- rev=- status=adjusted id=851cac01-e26b-4df1-a446-d6fb16044920
+      CN CN-CHA-0750 amt=₹29.75 src=- rev=- status=adjusted id=a1d592b5-456c-4680-b9b3-0ed0726a141f
+      CN CN-CHA-0727 amt=₹25.50 src=- rev=- status=adjusted id=268d29e5-7ca0-4212-8723-0c07b5a27aae
+      CN CN-CHA-0725 amt=₹17.00 src=- rev=- status=adjusted id=413b3483-af90-4735-91bf-75240a4aba77
+      CN CN-CHA-0722 amt=₹21.25 src=- rev=- status=adjusted id=45ad3475-fa97-46d3-85dd-599f50f49d25
+      CN CN-CHA-0721 amt=₹12.75 src=- rev=- status=adjusted id=720098f9-85b1-4f3e-bd9e-9a5b436c1827
+      CN CN-CHA-0716 amt=₹17.00 src=- rev=- status=adjusted id=c23e8924-e93e-4871-8052-7a56dee6f61c
+      CN CN-CHA-0714 amt=₹17.00 src=- rev=- status=adjusted id=c60c4c85-4f6c-4eca-a95f-38acf12cb3a0
+      CN CN-CHA-0688 amt=₹34.00 src=- rev=- status=adjusted id=e1789fa9-9dbf-4234-ae00-65e17299d0da
+      CN CN-CHA-0676 amt=₹10.20 src=- rev=- status=adjusted id=3678b519-978a-4a80-b875-d6cc61c44f29
+      CN CN-CHA-0672 amt=₹46.75 src=- rev=- status=adjusted id=94b62ea9-12cd-4952-ae4b-2870614efe25
+      CN CN-CHA-0671 amt=₹21.25 src=- rev=- status=adjusted id=4be17ea2-7622-4b5f-87fc-f295e1a6210b
+      CN CN-CHA-0668 amt=₹63.75 src=- rev=- status=adjusted id=9e706ee7-e3d1-4764-a410-0080b237fc4d
+      CN CN-CHA-0664 amt=₹17.00 src=- rev=- status=adjusted id=a4061fe2-1b6d-49b0-b23d-6f12e14b0eff
+      CN CN-CHA-0663 amt=₹17.00 src=- rev=- status=adjusted id=8a913a45-91eb-4605-856c-0e8a3d52ba4d
+      CN CN-CHA-0657 amt=₹17.00 src=- rev=- status=adjusted id=a7d5f969-9b4d-4b7a-bd34-477419fef219
+      CN CN-CHA-0651 amt=₹29.75 src=- rev=- status=adjusted id=6848c653-ee02-4788-9d46-55062be64c30
+      CN CN-CHA-0647 amt=₹21.25 src=- rev=- status=adjusted id=c18dc46b-987f-4101-bd5c-24cf5763d668
+      CN CN-CHA-0645 amt=₹55.25 src=- rev=- status=adjusted id=a32f64e3-ba63-4f8a-97fd-5ef2709f1268
+      CN CN-CHA-0643 amt=₹17.00 src=- rev=- status=adjusted id=a7b66743-903d-48c1-8a4f-7002299ef422
+      CN CN-CHA-0642 amt=₹17.00 src=- rev=- status=adjusted id=248f25e3-4c6d-4856-a22f-29494bab57b8
+      CN CN-CHA-0641 amt=₹17.00 src=- rev=- status=adjusted id=c0f05042-0fe0-47e3-80cc-5671028dcaf7
+      CN CN-CHA-0640 amt=₹21.25 src=- rev=- status=adjusted id=dd89a700-1327-4f3a-9444-2fc6c2338a9b
+      CN CN-CHA-0639 amt=₹68.00 src=- rev=- status=adjusted id=e51648b4-6bb8-4d19-a54c-20dcde947295
+      CN CN-CHA-0635 amt=₹72.25 src=- rev=- status=adjusted id=5bb3445d-fe6b-4a4d-8788-a833eebd93ba
+      CN CN-CHA-0634 amt=₹21.25 src=- rev=- status=adjusted id=6d6e53f4-dda9-484c-9d48-f62871e6cbd7
+      CN CN-CHA-0630 amt=₹29.75 src=- rev=- status=adjusted id=7616c1a7-6228-4b21-bddf-082514170878
+      CN CN-CHA-0629 amt=₹238.00 src=- rev=- status=adjusted id=0bc31c60-c919-4e7a-9341-4cff37d05b33
+      CN CN-CHA-0628 amt=₹63.75 src=- rev=- status=adjusted id=9da9633d-b132-469c-9a4f-39dd15ff2d56
+      CN CN-CHA-0625 amt=₹42.50 src=- rev=- status=adjusted id=09c2cca6-bc1c-4507-83c4-5114311023a6
+      CN CN-CHA-0623 amt=₹21.25 src=- rev=- status=adjusted id=07d78c59-6998-4259-8432-5b019ae21be8
+      CN CN-CHA-0622 amt=₹42.50 src=- rev=- status=adjusted id=be4709a0-be08-4e76-9a75-e14e91efad85
+      CN CN-CHA-0620 amt=₹72.25 src=- rev=- status=adjusted id=cf1f484b-c158-4c63-99c7-76f3cf5fd335
+      CN CN-CHA-0618 amt=₹25.50 src=- rev=- status=adjusted id=0116a716-6680-4547-b013-6bcdfa5c3cce
+      CN CN-CHA-0610 amt=₹21.25 src=- rev=- status=adjusted id=42b11415-ef00-4677-8901-1d223718b450
+      CN CN-CHA-0606 amt=₹17.00 src=- rev=- status=adjusted id=82ecdf8f-ba0b-4575-9ddd-4effac4be6b4
+  credit_notes adjusted-into this invoice id (27)
+      CN CN-CHA-0572 amt=₹12.75 status=adjusted id=18ef27b1-8d07-431d-a920-692267ac0cba
+      CN CN-CHA-0571 amt=₹21.25 status=adjusted id=272d4999-5729-4d70-bf3f-8f7c9bbc8ade
+      CN CN-CHA-0570 amt=₹20.40 status=adjusted id=2bf6a722-a7a9-454e-987b-fe46effc406a
+      CN CN-CHA-0569 amt=₹119.00 status=adjusted id=56fa90c0-ada1-4248-8fc3-ebefff03a29f
+      CN CN-CHA-0568 amt=₹25.50 status=adjusted id=a39daab1-85a9-442a-b894-0895de824567
+      CN CN-CHA-0567 amt=₹34.00 status=adjusted id=99eaedf1-3347-42a9-916a-2ba49e6c5207
+      CN CN-CHA-0566 amt=₹51.00 status=adjusted id=2b411677-8fe7-4843-9907-d71148afcc74
+      CN CN-CHA-0565 amt=₹136.00 status=adjusted id=64cf0eec-fe7f-4351-ab7d-8d5b8dcd8295
+      CN CN-CHA-0564 amt=₹43.35 status=adjusted id=37c21b01-17a1-459a-896a-60d57a53ef99
+      CN CN-CHA-0563 amt=₹17.00 status=adjusted id=9d9d1725-cf81-494b-a2e6-701d835a0724
+      CN CN-CHA-0561 amt=₹34.00 status=adjusted id=1a552043-259c-4fc4-92a8-e3cdc8b9aa0b
+      CN CN-CHA-0553 amt=₹21.25 status=adjusted id=314057a9-019e-40b7-9b90-846ada914afb
+      CN CN-CHA-0552 amt=₹21.25 status=adjusted id=d1500a93-d858-4ef0-a3e0-322b30b0e274
+      CN CN-CHA-0551 amt=₹12.75 status=adjusted id=ac840aec-9354-45eb-b817-e8719fc6008f
+      CN CN-CHA-0550 amt=₹34.00 status=adjusted id=8fb9d132-d946-4c2a-9274-296110f4baab
+      CN CN-CHA-0549 amt=₹17.00 status=adjusted id=d790efd2-cf3f-4772-8b76-c7c13bd1655d
+      CN CN-CHA-0548 amt=₹25.50 status=adjusted id=3b41a6ce-6d2c-48e5-8ac0-bbeec29003d7
+      CN CN-CHA-0547 amt=₹29.75 status=adjusted id=2911179c-b662-4679-a243-f844a664f6d1
+      CN CN-CHA-0546 amt=₹55.25 status=adjusted id=b4e11630-ec8b-45e3-a3aa-7285c5e5819b
+      CN CN-CHA-0545 amt=₹38.25 status=adjusted id=d4342996-fc54-4db2-a9fb-73b8d945c444
+      CN CN-CHA-0544 amt=₹59.50 status=adjusted id=227cb6bc-c5d5-48bb-a99d-a427c21b0a97
+      CN CN-CHA-0543 amt=₹17.00 status=adjusted id=02128d83-f468-4bb0-a854-d0f12c67224a
+      CN CN-CHA-0542 amt=₹136.00 status=adjusted id=00bef3cf-9fe5-43cc-b127-e6a89b04b6db
+      CN CN-CHA-0541 amt=₹32.30 status=adjusted id=e987fe1d-cb87-4b3e-9d9e-de995cc8b5af
+      CN CN-CHA-0540 amt=₹21.25 status=adjusted id=bb032b4d-a408-4fe1-95ab-7becd6c52466
+      CN CN-CHA-0539 amt=₹21.25 status=adjusted id=239f0352-d257-4156-82ec-8f5ac86a45fe
+      CN CN-CHA-0538 amt=₹25.50 status=adjusted id=12a18de7-07c6-43bf-a7d6-adba91c9f4dc
+
+------------------------------------------------------------------------------------------
+[4] invoice_number = JAY-INV-24OCT2026-001   (3 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 769d7a04-e291-45a2-bf5b-590294e7aae2
+  retailer_id     : 0d763ccd-42c6-44c2-afcf-66dcf2601941
+  retailer_name   : Jayshree Market, Handewadi
+  invoice_date    : 2026-10-24
+  net_payable     : ₹110.50
+  final_payable   : ₹110.50
+  paid_amount     : ₹209.10
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-10-24
+  dispatch_ids    : ['0e3b0930-fc19-4f9c-a21c-773f59e36670']
+      dispatch 0e3b0930-fc19-4f9c-a21c-773f59e36670 date=2026-10-24 inv_id=- inv_no=- 
+  payments (0)
+  credit_notes created-from this invoice (4)
+      CN CN-JAY-0010 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=0bdd7b39-4469-46d2-8617-b268e855df99
+      CN CN-JAY-0009 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=753d63b3-f206-4d1d-8627-63ce72002ed7
+      CN CN-JAY-0008 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=b34fb163-fc09-44e9-afcc-c657d0b79285
+      CN CN-JAY-0007 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=5b30f325-1181-4db4-9936-7dfedc5e90f6
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 7a50001b-b1e5-46e6-a2e5-de8bd6f1907c
+  retailer_id     : 0d763ccd-42c6-44c2-afcf-66dcf2601941
+  retailer_name   : Jayshree Market, Handewadi
+  invoice_date    : 2026-10-24
+  net_payable     : ₹110.50
+  final_payable   : ₹110.50
+  paid_amount     : ₹209.10
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-10-24
+  dispatch_ids    : ['0e3b0930-fc19-4f9c-a21c-773f59e36670']
+      dispatch 0e3b0930-fc19-4f9c-a21c-773f59e36670 date=2026-10-24 inv_id=- inv_no=- 
+  payments (0)
+  credit_notes created-from this invoice (4)
+      CN CN-JAY-0010 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=0bdd7b39-4469-46d2-8617-b268e855df99
+      CN CN-JAY-0009 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=753d63b3-f206-4d1d-8627-63ce72002ed7
+      CN CN-JAY-0008 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=b34fb163-fc09-44e9-afcc-c657d0b79285
+      CN CN-JAY-0007 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=5b30f325-1181-4db4-9936-7dfedc5e90f6
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 5c12f4a6-030a-4f3f-9cff-aa7cf3d4de20
+  retailer_id     : 0d763ccd-42c6-44c2-afcf-66dcf2601941
+  retailer_name   : Jayshree Market, Handewadi
+  invoice_date    : 2026-10-24
+  net_payable     : ₹110.50
+  final_payable   : ₹110.50
+  paid_amount     : ₹209.10
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-10-24
+  dispatch_ids    : ['0e3b0930-fc19-4f9c-a21c-773f59e36670']
+      dispatch 0e3b0930-fc19-4f9c-a21c-773f59e36670 date=2026-10-24 inv_id=- inv_no=- 
+  payments (0)
+  credit_notes created-from this invoice (4)
+      CN CN-JAY-0010 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=0bdd7b39-4469-46d2-8617-b268e855df99
+      CN CN-JAY-0009 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=753d63b3-f206-4d1d-8627-63ce72002ed7
+      CN CN-JAY-0008 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=b34fb163-fc09-44e9-afcc-c657d0b79285
+      CN CN-JAY-0007 amt=₹98.60 src=overpayment_on_regeneration rev=- status=adjusted id=5b30f325-1181-4db4-9936-7dfedc5e90f6
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[5] invoice_number = MAH-INV-28SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 835493a3-4c59-466b-a60d-5b4235df3177
+  retailer_id     : 5af9e502-e606-41dc-b61f-77a4c56d5780
+  retailer_name   : Mahadev SS, Hadapsar
+  invoice_date    : 2026-09-28
+  net_payable     : ₹2261.85
+  final_payable   : ₹1688.10
+  paid_amount     : ₹1688.10
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-29
+  dispatch_ids    : ['9b48352d-1dfd-44c4-a88e-3c7f5ead0a93']
+      dispatch 9b48352d-1dfd-44c4-a88e-3c7f5ead0a93 date=2026-09-28 inv_id=835493a3-4c59-466b-a60d-5b4235df3177 inv_no=MAH-INV-28SEP2026-002 <-- points at this id
+  payments (2)
+      pay 819d2f89-400f-482b-aed9-1d79005f0be9 amt=₹629.00 date=2026-10-09 inv_id=ff285448-8f63-43dc-9a32-ad8760ae5092 needs_relinking=False <-- different id
+      pay bcd7d203-b2ba-4eed-bc92-3a1fbcccb5cf amt=₹1688.10 date=2026-10-02 inv_id=835493a3-4c59-466b-a60d-5b4235df3177 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (18)
+      CN CN-MAH-0140 amt=₹61.20 src=- rev=- status=adjusted id=7bc584b4-e108-4cb8-8739-f819073101c8
+      CN CN-MAH-0134 amt=₹17.00 src=- rev=- status=adjusted id=3f6a0f30-a17c-416b-8773-74c556078cc8
+      CN CN-MAH-0130 amt=₹17.00 src=- rev=- status=adjusted id=de232114-9659-4635-bb89-b53bce75c53a
+      CN CN-MAH-0128 amt=₹12.75 src=- rev=- status=pending id=3fd07a2b-860f-4c23-a7d0-53c7c5edb497
+      CN CN-MAH-0127 amt=₹42.50 src=- rev=- status=pending id=c2591fa6-f35c-41db-b65c-c108abedb692
+      CN CN-MAH-0126 amt=₹17.00 src=- rev=- status=pending id=ab03084d-c693-4ab3-9ca7-b50b90f5aa98
+      CN CN-MAH-0125 amt=₹51.00 src=- rev=- status=adjusted id=28483642-2428-4163-b0de-69b5081c59b1
+      CN CN-MAH-0124 amt=₹29.75 src=- rev=- status=adjusted id=efb85088-3711-4687-8b08-205f177a7924
+      CN CN-MAH-0120 amt=₹17.00 src=- rev=- status=adjusted id=d92a9e3e-c8d3-49df-8a5e-fb05f4e3b2ba
+      CN CN-MAH-0118 amt=₹30.60 src=- rev=- status=adjusted id=37ebac00-17e9-4c2c-8b5b-d8d7fadbb070
+      CN CN-MAH-0113 amt=₹30.60 src=- rev=- status=adjusted id=6a67d52d-d968-463a-b3b8-4dd3d60c0631
+      CN CN-MAH-0112 amt=₹21.25 src=- rev=- status=pending id=0a0d632b-2e8c-47fa-b2be-8216cda075f5
+      CN CN-MAH-0111 amt=₹136.00 src=- rev=- status=pending id=84fb7f11-9811-4edc-bcc2-826cdb727d9b
+      CN CN-MAH-0110 amt=₹14.45 src=- rev=- status=pending id=09b79d0c-2574-48d5-b05b-1921d9c6247a
+      CN CN-MAH-0109 amt=₹12.75 src=- rev=- status=pending id=e8371b7b-6c74-4f03-b625-5e88a893b91e
+      CN CN-MAH-0108 amt=₹23.80 src=- rev=- status=pending id=1f14e2eb-cacb-429f-8986-3687a211f6d9
+      CN CN-MAH-0107 amt=₹25.50 src=- rev=- status=pending id=1f0c2c27-fc8c-4f66-bb0b-dc6e556976c0
+      CN CN-MAH-0106 amt=₹29.75 src=- rev=- status=pending id=24ee923a-17ab-4cfd-9fe6-01f539c76669
+  credit_notes adjusted-into this invoice id (17)
+      CN CN-MAH-0087 amt=₹51.00 status=adjusted id=a4d0b3f4-9e59-4fd9-b40e-0691d190a558
+      CN CN-MAH-0086 amt=₹59.50 status=adjusted id=66e8715d-099b-4eb3-9e15-2c58df1624e8
+      CN CN-MAH-0085 amt=₹17.00 status=adjusted id=ab0f6c7d-6c2d-4770-9dd2-c3d04bb4bbb2
+      CN CN-MAH-0084 amt=₹34.00 status=adjusted id=f4d0a3ae-514f-4e1e-880c-15a321516b68
+      CN CN-MAH-0083 amt=₹14.45 status=adjusted id=1c4ada61-1393-4675-9e9e-54e280b6b9f3
+      CN CN-MAH-0082 amt=₹14.45 status=adjusted id=06f47ee5-f713-4d2a-b9c1-ad295daaa6e7
+      CN CN-MAH-0081 amt=₹42.50 status=adjusted id=a40461e1-28ce-4c77-83f2-b106d2862f1d
+      CN CN-MAH-0080 amt=₹42.50 status=adjusted id=3de83e5b-7f66-462b-b5ef-292e6600b7e9
+      CN CN-MAH-0079 amt=₹20.40 status=adjusted id=fdf07bc3-6ba7-4faf-897a-faac89419f5f
+      CN CN-MAH-0078 amt=₹30.60 status=adjusted id=dbff91f1-eea8-49c6-af9b-406be1b75566
+      CN CN-MAH-0077 amt=₹8.50 status=adjusted id=7e91f3a6-7ea4-46b1-82fa-73557c4f6209
+      CN CN-MAH-0076 amt=₹63.75 status=adjusted id=5f65128e-f37e-49ea-8769-91100319931c
+      CN CN-MAH-0075 amt=₹29.75 status=adjusted id=b1b37ad9-77e2-489a-acfc-ee11ecabd9e5
+      CN CN-MAH-0074 amt=₹25.50 status=adjusted id=a8814af1-b78b-4722-849a-d1c2ca39d0a9
+      CN CN-MAH-0073 amt=₹34.00 status=adjusted id=02608ca6-cc7c-4f49-ab45-12e2e77de4d0
+      CN CN-MAH-0072 amt=₹21.25 status=adjusted id=441d9cda-f649-4ff5-b6b5-35f943a0f8e6
+      CN CN-MAH-0071 amt=₹64.60 status=adjusted id=dc3b659f-4bc0-4ae1-ad08-16ad193f3554
+
+  id              : ff285448-8f63-43dc-9a32-ad8760ae5092
+  retailer_id     : f9f0fb9e-d812-4fd7-8e6a-b883e7042c52
+  retailer_name   : Mahadev Fresh Mart, Phase 2
+  invoice_date    : 2026-09-28
+  net_payable     : ₹1751.85
+  final_payable   : ₹629.00
+  paid_amount     : ₹629.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['25b3e1b9-dd02-4d1e-a98c-4d05538cd33e', '9d1657d2-daa2-48ba-a235-3cbf315d8099']
+      dispatch 9d1657d2-daa2-48ba-a235-3cbf315d8099 date=2026-09-28 inv_id=ff285448-8f63-43dc-9a32-ad8760ae5092 inv_no=MAH-INV-28SEP2026-002 <-- points at this id
+      dispatch 25b3e1b9-dd02-4d1e-a98c-4d05538cd33e date=2026-09-28 inv_id=ff285448-8f63-43dc-9a32-ad8760ae5092 inv_no=MAH-INV-28SEP2026-002 <-- points at this id
+  payments (2)
+      pay 819d2f89-400f-482b-aed9-1d79005f0be9 amt=₹629.00 date=2026-10-09 inv_id=ff285448-8f63-43dc-9a32-ad8760ae5092 needs_relinking=False <-- points at this id
+      pay bcd7d203-b2ba-4eed-bc92-3a1fbcccb5cf amt=₹1688.10 date=2026-10-02 inv_id=835493a3-4c59-466b-a60d-5b4235df3177 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (18)
+      CN CN-MAH-0140 amt=₹61.20 src=- rev=- status=adjusted id=7bc584b4-e108-4cb8-8739-f819073101c8
+      CN CN-MAH-0134 amt=₹17.00 src=- rev=- status=adjusted id=3f6a0f30-a17c-416b-8773-74c556078cc8
+      CN CN-MAH-0130 amt=₹17.00 src=- rev=- status=adjusted id=de232114-9659-4635-bb89-b53bce75c53a
+      CN CN-MAH-0128 amt=₹12.75 src=- rev=- status=pending id=3fd07a2b-860f-4c23-a7d0-53c7c5edb497
+      CN CN-MAH-0127 amt=₹42.50 src=- rev=- status=pending id=c2591fa6-f35c-41db-b65c-c108abedb692
+      CN CN-MAH-0126 amt=₹17.00 src=- rev=- status=pending id=ab03084d-c693-4ab3-9ca7-b50b90f5aa98
+      CN CN-MAH-0125 amt=₹51.00 src=- rev=- status=adjusted id=28483642-2428-4163-b0de-69b5081c59b1
+      CN CN-MAH-0124 amt=₹29.75 src=- rev=- status=adjusted id=efb85088-3711-4687-8b08-205f177a7924
+      CN CN-MAH-0120 amt=₹17.00 src=- rev=- status=adjusted id=d92a9e3e-c8d3-49df-8a5e-fb05f4e3b2ba
+      CN CN-MAH-0118 amt=₹30.60 src=- rev=- status=adjusted id=37ebac00-17e9-4c2c-8b5b-d8d7fadbb070
+      CN CN-MAH-0113 amt=₹30.60 src=- rev=- status=adjusted id=6a67d52d-d968-463a-b3b8-4dd3d60c0631
+      CN CN-MAH-0112 amt=₹21.25 src=- rev=- status=pending id=0a0d632b-2e8c-47fa-b2be-8216cda075f5
+      CN CN-MAH-0111 amt=₹136.00 src=- rev=- status=pending id=84fb7f11-9811-4edc-bcc2-826cdb727d9b
+      CN CN-MAH-0110 amt=₹14.45 src=- rev=- status=pending id=09b79d0c-2574-48d5-b05b-1921d9c6247a
+      CN CN-MAH-0109 amt=₹12.75 src=- rev=- status=pending id=e8371b7b-6c74-4f03-b625-5e88a893b91e
+      CN CN-MAH-0108 amt=₹23.80 src=- rev=- status=pending id=1f14e2eb-cacb-429f-8986-3687a211f6d9
+      CN CN-MAH-0107 amt=₹25.50 src=- rev=- status=pending id=1f0c2c27-fc8c-4f66-bb0b-dc6e556976c0
+      CN CN-MAH-0106 amt=₹29.75 src=- rev=- status=pending id=24ee923a-17ab-4cfd-9fe6-01f539c76669
+  credit_notes adjusted-into this invoice id (16)
+      CN CN-MAH-0103 amt=₹68.00 status=adjusted id=ee17e865-1f32-4117-9f99-d14c08800bdc
+      CN CN-MAH-0102 amt=₹25.50 status=adjusted id=d827c1ef-08f8-46a5-af5f-ab50f8a6215e
+      CN CN-MAH-0101 amt=₹272.00 status=adjusted id=141fddf1-8646-4ee5-9051-5bf9ced04b21
+      CN CN-MAH-0100 amt=₹21.25 status=adjusted id=9b9e0bc1-614d-451d-8344-240ba004dc82
+      CN CN-MAH-0099 amt=₹63.75 status=adjusted id=b4cb2291-bddc-43d0-a138-d88c1ffb5a6b
+      CN CN-MAH-0098 amt=₹63.75 status=adjusted id=fbe8ea29-039d-458a-9010-b65a657da8f9
+      CN CN-MAH-0097 amt=₹25.50 status=adjusted id=91e28f35-e19c-48b9-b169-d487ccb35593
+      CN CN-MAH-0096 amt=₹8.50 status=adjusted id=97f3fda3-0e44-4e33-8a47-2e303bff05c1
+      CN CN-MAH-0095 amt=₹17.00 status=adjusted id=14e989dd-41f0-438e-91a1-96d7e781cfe7
+      CN CN-MAH-0094 amt=₹17.00 status=adjusted id=5d486230-70ec-4f28-b90f-2066d63b908e
+      CN CN-MAH-0093 amt=₹13.60 status=adjusted id=3082d5ce-07c5-49cf-a021-584f7c78d258
+      CN CN-MAH-0092 amt=₹51.00 status=adjusted id=ec518b80-d77a-40ea-9d52-b29b51978156
+      CN CN-MAH-0091 amt=₹17.00 status=adjusted id=aeada06d-866c-4daa-a740-d2e076b83615
+      CN CN-MAH-0090 amt=₹408.00 status=adjusted id=60b85eb8-6d34-473b-89cf-1763b75974c8
+      CN CN-MAH-0089 amt=₹29.75 status=adjusted id=a82650e9-56bf-4991-a3d1-4e849c172417
+      CN CN-MAH-0088 amt=₹21.25 status=adjusted id=9d2d1d6e-51e4-4983-9a19-a0d0b7f60d37
+
+------------------------------------------------------------------------------------------
+[6] invoice_number = NAM-INV-01SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : ad3932bf-3eaf-492b-8678-5f192eb3e2a2
+  retailer_id     : 4ecadf20-5c10-41d3-baf4-079773ddd4a8
+  retailer_name   : Namo Balaji Trading Company, Fursungi
+  invoice_date    : 2026-09-01
+  net_payable     : ₹2052.75
+  final_payable   : ₹1993.25
+  paid_amount     : ₹1993.25
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-02
+  dispatch_ids    : ['c0d8cf39-3eda-4e32-9407-ed5e7adf9a4e', '20cbc6e7-ea06-4d4b-a7da-e172d7e6e7e2']
+      dispatch c0d8cf39-3eda-4e32-9407-ed5e7adf9a4e date=2026-09-01 inv_id=ad3932bf-3eaf-492b-8678-5f192eb3e2a2 inv_no=NAM-INV-01SEP2026-002 <-- points at this id
+      dispatch 20cbc6e7-ea06-4d4b-a7da-e172d7e6e7e2 date=2026-09-01 inv_id=ad3932bf-3eaf-492b-8678-5f192eb3e2a2 inv_no=NAM-INV-01SEP2026-002 <-- points at this id
+  payments (2)
+      pay 25c238de-ecde-462b-b701-a45d8bd9aead amt=₹1993.25 date=2026-09-16 inv_id=ad3932bf-3eaf-492b-8678-5f192eb3e2a2 needs_relinking=False <-- points at this id
+      pay 0165e79e-5f2a-43c8-bbf8-69baba3d68e9 amt=₹956.25 date=2026-09-10 inv_id=cba2045d-eb76-4715-a751-0659ab8ad46f needs_relinking=False <-- different id
+  credit_notes created-from this invoice (21)
+      CN CN-NAM-0197 amt=₹29.75 src=- rev=- status=adjusted id=cd8cb24f-62c4-46be-a0a2-6a9b6a6d0717
+      CN CN-NAM-0147 amt=₹29.75 src=- rev=- status=adjusted id=47ee77a5-ba79-4535-9b9c-d1f7db2322b4
+      CN CN-NAM-0146 amt=₹25.50 src=- rev=- status=adjusted id=247d021d-1bf1-4f3a-850c-6d29733dc5c9
+      CN CN-NAM-0140 amt=₹46.75 src=- rev=- status=adjusted id=ba59630b-52b2-4529-8c46-be81328dc91f
+      CN CN-NAM-0135 amt=₹34.00 src=- rev=- status=adjusted id=1f35e51f-45fa-49f5-964c-24f827fe75bb
+      CN CN-NAM-0132 amt=₹12.75 src=- rev=- status=adjusted id=6ad6599a-811e-4e90-afef-76bd036a095e
+      CN CN-NAM-0123 amt=₹34.00 src=- rev=- status=adjusted id=fda56834-47da-473d-a1ab-997d9554fac8
+      CN CN-NAM-0121 amt=₹17.00 src=- rev=- status=adjusted id=30826d56-4c86-4486-88e9-26ede39e3b31
+      CN CN-NAM-0120 amt=₹25.50 src=- rev=- status=adjusted id=d9d79502-7069-4b96-a801-3992aa272fea
+      CN CN-NAM-0119 amt=₹17.00 src=- rev=- status=adjusted id=5803bcdb-dce9-425a-93ef-bfda07e8a9ea
+      CN CN-NAM-0114 amt=₹46.75 src=- rev=- status=adjusted id=c98bc59d-e4dc-49b8-a3eb-0eb7cb7fd286
+      CN CN-NAM-0112 amt=₹12.75 src=- rev=- status=adjusted id=04409a33-dffd-421c-a136-84f0544cd011
+      CN CN-NAM-0111 amt=₹12.75 src=- rev=- status=adjusted id=61264e05-817f-4914-9061-71d3752f4c2c
+      CN CN-NAM-0108 amt=₹34.00 src=- rev=- status=adjusted id=42967214-71f5-40fc-b54d-ad7e6ad55744
+      CN CN-NAM-0104 amt=₹46.75 src=- rev=- status=adjusted id=f94dba7c-6672-4a82-b91d-48ec6bbe4043
+      CN CN-NAM-0102 amt=₹25.50 src=- rev=- status=adjusted id=da3161cc-1626-42a1-a7dc-ce0aebd0c906
+      CN CN-NAM-0100 amt=₹17.00 src=- rev=- status=adjusted id=507687d0-9a6b-42f9-ba49-3a03fd8f42a3
+      CN CN-NAM-0099 amt=₹8.50 src=- rev=- status=adjusted id=a02ee749-02ad-4ca7-a638-b7da9e954e98
+      CN CN-NAM-0097 amt=₹12.75 src=- rev=- status=adjusted id=51f507c5-8f86-4180-9cfb-8b0006c82c65
+      CN CN-NAM-0096 amt=₹17.00 src=- rev=- status=adjusted id=5cfce77d-4506-47c2-b9a7-4098f5985d80
+      CN CN-NAM-0095 amt=₹17.00 src=- rev=- status=adjusted id=b74ca996-6106-4574-bd0b-f0050b6e6222
+  credit_notes adjusted-into this invoice id (3)
+      CN CN-NAM-0085 amt=₹25.50 status=adjusted id=2305c14a-ef70-41a5-90cb-aef0e2f7f5c9
+      CN CN-NAM-0084 amt=₹17.00 status=adjusted id=395b5ccf-86d1-414f-9f62-02fca8f6befb
+      CN CN-NAM-0083 amt=₹17.00 status=adjusted id=dea75502-64d5-45c7-8d15-abfd514bae15
+
+  id              : cba2045d-eb76-4715-a751-0659ab8ad46f
+  retailer_id     : 3a57cbe7-866a-4fb9-8595-c3cdf458d4a8
+  retailer_name   : Namo Trading - 2, Fursungi
+  invoice_date    : 2026-09-01
+  net_payable     : ₹956.25
+  final_payable   : ₹956.25
+  paid_amount     : ₹956.25
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-01
+  dispatch_ids    : ['70593204-268d-431b-beba-89ccbfcabd12', 'cd9837cf-2b85-4f05-95b5-e49613ded6be']
+      dispatch cd9837cf-2b85-4f05-95b5-e49613ded6be date=2026-09-01 inv_id=cba2045d-eb76-4715-a751-0659ab8ad46f inv_no=NAM-INV-01SEP2026-002 <-- points at this id
+      dispatch 70593204-268d-431b-beba-89ccbfcabd12 date=2026-09-01 inv_id=cba2045d-eb76-4715-a751-0659ab8ad46f inv_no=NAM-INV-01SEP2026-002 <-- points at this id
+  payments (2)
+      pay 25c238de-ecde-462b-b701-a45d8bd9aead amt=₹1993.25 date=2026-09-16 inv_id=ad3932bf-3eaf-492b-8678-5f192eb3e2a2 needs_relinking=False <-- different id
+      pay 0165e79e-5f2a-43c8-bbf8-69baba3d68e9 amt=₹956.25 date=2026-09-10 inv_id=cba2045d-eb76-4715-a751-0659ab8ad46f needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (21)
+      CN CN-NAM-0197 amt=₹29.75 src=- rev=- status=adjusted id=cd8cb24f-62c4-46be-a0a2-6a9b6a6d0717
+      CN CN-NAM-0147 amt=₹29.75 src=- rev=- status=adjusted id=47ee77a5-ba79-4535-9b9c-d1f7db2322b4
+      CN CN-NAM-0146 amt=₹25.50 src=- rev=- status=adjusted id=247d021d-1bf1-4f3a-850c-6d29733dc5c9
+      CN CN-NAM-0140 amt=₹46.75 src=- rev=- status=adjusted id=ba59630b-52b2-4529-8c46-be81328dc91f
+      CN CN-NAM-0135 amt=₹34.00 src=- rev=- status=adjusted id=1f35e51f-45fa-49f5-964c-24f827fe75bb
+      CN CN-NAM-0132 amt=₹12.75 src=- rev=- status=adjusted id=6ad6599a-811e-4e90-afef-76bd036a095e
+      CN CN-NAM-0123 amt=₹34.00 src=- rev=- status=adjusted id=fda56834-47da-473d-a1ab-997d9554fac8
+      CN CN-NAM-0121 amt=₹17.00 src=- rev=- status=adjusted id=30826d56-4c86-4486-88e9-26ede39e3b31
+      CN CN-NAM-0120 amt=₹25.50 src=- rev=- status=adjusted id=d9d79502-7069-4b96-a801-3992aa272fea
+      CN CN-NAM-0119 amt=₹17.00 src=- rev=- status=adjusted id=5803bcdb-dce9-425a-93ef-bfda07e8a9ea
+      CN CN-NAM-0114 amt=₹46.75 src=- rev=- status=adjusted id=c98bc59d-e4dc-49b8-a3eb-0eb7cb7fd286
+      CN CN-NAM-0112 amt=₹12.75 src=- rev=- status=adjusted id=04409a33-dffd-421c-a136-84f0544cd011
+      CN CN-NAM-0111 amt=₹12.75 src=- rev=- status=adjusted id=61264e05-817f-4914-9061-71d3752f4c2c
+      CN CN-NAM-0108 amt=₹34.00 src=- rev=- status=adjusted id=42967214-71f5-40fc-b54d-ad7e6ad55744
+      CN CN-NAM-0104 amt=₹46.75 src=- rev=- status=adjusted id=f94dba7c-6672-4a82-b91d-48ec6bbe4043
+      CN CN-NAM-0102 amt=₹25.50 src=- rev=- status=adjusted id=da3161cc-1626-42a1-a7dc-ce0aebd0c906
+      CN CN-NAM-0100 amt=₹17.00 src=- rev=- status=adjusted id=507687d0-9a6b-42f9-ba49-3a03fd8f42a3
+      CN CN-NAM-0099 amt=₹8.50 src=- rev=- status=adjusted id=a02ee749-02ad-4ca7-a638-b7da9e954e98
+      CN CN-NAM-0097 amt=₹12.75 src=- rev=- status=adjusted id=51f507c5-8f86-4180-9cfb-8b0006c82c65
+      CN CN-NAM-0096 amt=₹17.00 src=- rev=- status=adjusted id=5cfce77d-4506-47c2-b9a7-4098f5985d80
+      CN CN-NAM-0095 amt=₹17.00 src=- rev=- status=adjusted id=b74ca996-6106-4574-bd0b-f0050b6e6222
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[7] invoice_number = NAM-INV-08SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : b4c9c318-16ed-4b90-a9cb-1f5b421b28d8
+  retailer_id     : 3a57cbe7-866a-4fb9-8595-c3cdf458d4a8
+  retailer_name   : Namo Trading - 2, Fursungi
+  invoice_date    : 2026-09-08
+  net_payable     : ₹1199.35
+  final_payable   : ₹957.95
+  paid_amount     : ₹957.95
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-09-08
+  dispatch_ids    : ['17f099c7-3b23-49a9-be22-dd9e927f0f92']
+      dispatch 17f099c7-3b23-49a9-be22-dd9e927f0f92 date=2026-09-08 inv_id=b4c9c318-16ed-4b90-a9cb-1f5b421b28d8 inv_no=NAM-INV-08SEP2026-002 <-- points at this id
+  payments (3)
+      pay ed084304-e555-449e-97f6-8bf46f3a06e2 amt=₹1105.70 date=2026-09-24 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 needs_relinking=False <-- different id
+      pay 82a7ec6a-a6b1-4181-aa91-fc5c6537e5e1 amt=₹957.95 date=2026-09-22 inv_id=b4c9c318-16ed-4b90-a9cb-1f5b421b28d8 needs_relinking=False <-- points at this id
+      pay a7ae76e6-c667-4db3-926b-4f829bd18fcc amt=₹749.00 date=2026-09-20 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (23)
+      CN CN-NAM-0369 amt=₹21.25 src=- rev=- status=adjusted id=921d7cf3-e42c-464a-9a3d-c6001faab07f
+      CN CN-NAM-0291 amt=₹21.25 src=- rev=- status=adjusted id=27809beb-16bb-4467-9dd7-415ccfb61056
+      CN CN-NAM-0233 amt=₹59.50 src=- rev=- status=adjusted id=4de15ac3-b6f9-4c8b-b569-6c36d9b0c9ed
+      CN CN-NAM-0203 amt=₹17.00 src=- rev=- status=adjusted id=6e19e865-2cca-44f5-a304-b564effd0a30
+      CN CN-NAM-0198 amt=₹17.00 src=- rev=- status=adjusted id=f7b15548-061e-47e9-ae18-09210ac6ecf2
+      CN CN-NAM-0196 amt=₹21.25 src=- rev=- status=adjusted id=6ec4f5ab-41f7-4084-8bc4-36a7c7560fc1
+      CN CN-NAM-0195 amt=₹25.50 src=- rev=- status=adjusted id=2894165c-83c9-43de-a64c-259cc8fc5efe
+      CN CN-NAM-0193 amt=₹17.00 src=- rev=- status=adjusted id=307aabe2-d263-4b46-8221-8d21900a56c0
+      CN CN-NAM-0192 amt=₹21.25 src=- rev=- status=adjusted id=6d3b77d3-635d-4db1-9a1c-b8d5c8e926bb
+      CN CN-NAM-0191 amt=₹17.00 src=- rev=- status=adjusted id=165ca60e-2510-4975-aa33-b7f8a0e63ec6
+      CN CN-NAM-0187 amt=₹32.30 src=- rev=- status=adjusted id=a2daf310-87d1-47e4-acda-46d297067fed
+      CN CN-NAM-0178 amt=₹21.25 src=- rev=- status=adjusted id=5ad545eb-7c86-431b-a6b9-7fcac80c4e8a
+      CN CN-NAM-0176 amt=₹25.50 src=- rev=- status=adjusted id=21626558-8cff-4be2-ba6d-99c88acde805
+      CN CN-NAM-0174 amt=₹34.00 src=- rev=- status=adjusted id=43165d5b-c4a7-4ee1-a6d8-e18e776aa99d
+      CN CN-NAM-0173 amt=₹8.50 src=- rev=- status=adjusted id=5cf0b217-ac2c-4864-8f43-6fd220187c58
+      CN CN-NAM-0169 amt=₹17.00 src=- rev=- status=adjusted id=210ab93c-9b98-4658-9cad-29dac6a1caf4
+      CN CN-NAM-0166 amt=₹29.75 src=- rev=- status=adjusted id=7a8966a2-f7d4-43f5-abf1-dfa265e10abd
+      CN CN-NAM-0158 amt=₹25.50 src=- rev=- status=adjusted id=329df5f9-f7f1-45bf-bae2-e1aa814f2d25
+      CN CN-NAM-0153 amt=₹17.00 src=- rev=- status=adjusted id=87ed377e-29b2-433e-8b36-f5106c790220
+      CN CN-NAM-0152 amt=₹21.25 src=- rev=- status=adjusted id=fbb8808e-8bc1-4b9a-b535-67c74d7ff9c9
+      CN CN-NAM-0144 amt=₹25.50 src=- rev=- status=adjusted id=2a35001a-e1c4-48be-a42a-84701dab6227
+      CN CN-NAM-0143 amt=₹102.00 src=- rev=- status=adjusted id=94326c54-a4ea-4082-9734-e306c6910734
+      CN CN-NAM-0133 amt=₹17.00 src=- rev=- status=adjusted id=90316d5c-ec6d-48d9-86db-5a1c79a954aa
+  credit_notes adjusted-into this invoice id (10)
+      CN CN-NAM-0124 amt=₹17.00 status=adjusted id=f5cc0efe-dcae-4c9f-8d47-2761c939e4a5
+      CN CN-NAM-0123 amt=₹34.00 status=adjusted id=fda56834-47da-473d-a1ab-997d9554fac8
+      CN CN-NAM-0122 amt=₹17.00 status=adjusted id=5cf4a96c-aa7c-4504-b9ff-f1d15efbcf6c
+      CN CN-NAM-0121 amt=₹17.00 status=adjusted id=30826d56-4c86-4486-88e9-26ede39e3b31
+      CN CN-NAM-0120 amt=₹25.50 status=adjusted id=d9d79502-7069-4b96-a801-3992aa272fea
+      CN CN-NAM-0119 amt=₹17.00 status=adjusted id=5803bcdb-dce9-425a-93ef-bfda07e8a9ea
+      CN CN-NAM-0118 amt=₹25.50 status=adjusted id=d27dae30-25e2-40d3-9989-8694d207359c
+      CN CN-NAM-0117 amt=₹17.00 status=adjusted id=c0108bc5-1f7d-408e-9016-cc64af644040
+      CN CN-NAM-0116 amt=₹28.90 status=adjusted id=0c599641-b186-415e-8b5a-f0228e206c8b
+      CN CN-NAM-0115 amt=₹42.50 status=adjusted id=1a7cf65c-3ba1-4505-9e84-50bbe794780a
+
+  id              : feaf0910-4a37-4f49-9ebc-4a8e30832fb8
+  retailer_id     : 4ecadf20-5c10-41d3-baf4-079773ddd4a8
+  retailer_name   : Namo Balaji Trading Company, Fursungi
+  invoice_date    : 2026-09-08
+  net_payable     : ₹2101.20
+  final_payable   : ₹1854.70
+  paid_amount     : ₹1854.70
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-08
+  dispatch_ids    : ['f669b9e2-47e8-4ace-9ebf-3d2578876ee2', '7225b53a-1c12-4ec5-af4a-11f3342f4533']
+      dispatch f669b9e2-47e8-4ace-9ebf-3d2578876ee2 date=2026-09-08 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 inv_no=NAM-INV-08SEP2026-002 <-- points at this id
+      dispatch 7225b53a-1c12-4ec5-af4a-11f3342f4533 date=2026-09-08 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 inv_no=NAM-INV-08SEP2026-002 <-- points at this id
+  payments (3)
+      pay ed084304-e555-449e-97f6-8bf46f3a06e2 amt=₹1105.70 date=2026-09-24 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 needs_relinking=False <-- points at this id
+      pay 82a7ec6a-a6b1-4181-aa91-fc5c6537e5e1 amt=₹957.95 date=2026-09-22 inv_id=b4c9c318-16ed-4b90-a9cb-1f5b421b28d8 needs_relinking=False <-- different id
+      pay a7ae76e6-c667-4db3-926b-4f829bd18fcc amt=₹749.00 date=2026-09-20 inv_id=feaf0910-4a37-4f49-9ebc-4a8e30832fb8 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (23)
+      CN CN-NAM-0369 amt=₹21.25 src=- rev=- status=adjusted id=921d7cf3-e42c-464a-9a3d-c6001faab07f
+      CN CN-NAM-0291 amt=₹21.25 src=- rev=- status=adjusted id=27809beb-16bb-4467-9dd7-415ccfb61056
+      CN CN-NAM-0233 amt=₹59.50 src=- rev=- status=adjusted id=4de15ac3-b6f9-4c8b-b569-6c36d9b0c9ed
+      CN CN-NAM-0203 amt=₹17.00 src=- rev=- status=adjusted id=6e19e865-2cca-44f5-a304-b564effd0a30
+      CN CN-NAM-0198 amt=₹17.00 src=- rev=- status=adjusted id=f7b15548-061e-47e9-ae18-09210ac6ecf2
+      CN CN-NAM-0196 amt=₹21.25 src=- rev=- status=adjusted id=6ec4f5ab-41f7-4084-8bc4-36a7c7560fc1
+      CN CN-NAM-0195 amt=₹25.50 src=- rev=- status=adjusted id=2894165c-83c9-43de-a64c-259cc8fc5efe
+      CN CN-NAM-0193 amt=₹17.00 src=- rev=- status=adjusted id=307aabe2-d263-4b46-8221-8d21900a56c0
+      CN CN-NAM-0192 amt=₹21.25 src=- rev=- status=adjusted id=6d3b77d3-635d-4db1-9a1c-b8d5c8e926bb
+      CN CN-NAM-0191 amt=₹17.00 src=- rev=- status=adjusted id=165ca60e-2510-4975-aa33-b7f8a0e63ec6
+      CN CN-NAM-0187 amt=₹32.30 src=- rev=- status=adjusted id=a2daf310-87d1-47e4-acda-46d297067fed
+      CN CN-NAM-0178 amt=₹21.25 src=- rev=- status=adjusted id=5ad545eb-7c86-431b-a6b9-7fcac80c4e8a
+      CN CN-NAM-0176 amt=₹25.50 src=- rev=- status=adjusted id=21626558-8cff-4be2-ba6d-99c88acde805
+      CN CN-NAM-0174 amt=₹34.00 src=- rev=- status=adjusted id=43165d5b-c4a7-4ee1-a6d8-e18e776aa99d
+      CN CN-NAM-0173 amt=₹8.50 src=- rev=- status=adjusted id=5cf0b217-ac2c-4864-8f43-6fd220187c58
+      CN CN-NAM-0169 amt=₹17.00 src=- rev=- status=adjusted id=210ab93c-9b98-4658-9cad-29dac6a1caf4
+      CN CN-NAM-0166 amt=₹29.75 src=- rev=- status=adjusted id=7a8966a2-f7d4-43f5-abf1-dfa265e10abd
+      CN CN-NAM-0158 amt=₹25.50 src=- rev=- status=adjusted id=329df5f9-f7f1-45bf-bae2-e1aa814f2d25
+      CN CN-NAM-0153 amt=₹17.00 src=- rev=- status=adjusted id=87ed377e-29b2-433e-8b36-f5106c790220
+      CN CN-NAM-0152 amt=₹21.25 src=- rev=- status=adjusted id=fbb8808e-8bc1-4b9a-b535-67c74d7ff9c9
+      CN CN-NAM-0144 amt=₹25.50 src=- rev=- status=adjusted id=2a35001a-e1c4-48be-a42a-84701dab6227
+      CN CN-NAM-0143 amt=₹102.00 src=- rev=- status=adjusted id=94326c54-a4ea-4082-9734-e306c6910734
+      CN CN-NAM-0133 amt=₹17.00 src=- rev=- status=adjusted id=90316d5c-ec6d-48d9-86db-5a1c79a954aa
+  credit_notes adjusted-into this invoice id (10)
+      CN CN-NAM-0114 amt=₹46.75 status=adjusted id=c98bc59d-e4dc-49b8-a3eb-0eb7cb7fd286
+      CN CN-NAM-0113 amt=₹17.00 status=adjusted id=b513412a-9788-4a10-97e7-cc11be80bad1
+      CN CN-NAM-0112 amt=₹12.75 status=adjusted id=04409a33-dffd-421c-a136-84f0544cd011
+      CN CN-NAM-0111 amt=₹12.75 status=adjusted id=61264e05-817f-4914-9061-71d3752f4c2c
+      CN CN-NAM-0110 amt=₹25.50 status=adjusted id=81527651-b2b0-4279-aa48-88b672a3aeb8
+      CN CN-NAM-0109 amt=₹21.25 status=adjusted id=231d74ee-118d-4c0f-a3f2-aac99b26ad83
+      CN CN-NAM-0108 amt=₹34.00 status=adjusted id=42967214-71f5-40fc-b54d-ad7e6ad55744
+      CN CN-NAM-0107 amt=₹25.50 status=adjusted id=54a4cbf6-2aa1-448e-b89f-edda25c35e60
+      CN CN-NAM-0106 amt=₹34.00 status=adjusted id=a7de66f5-223d-43dd-949e-47fbdb5dc557
+      CN CN-NAM-0105 amt=₹17.00 status=adjusted id=7375b38e-4d7c-47a8-a433-bade592477a5
+
+------------------------------------------------------------------------------------------
+[8] invoice_number = NAM-INV-12OCT2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : f0039879-b9c8-4a5d-b4c8-ddcf4fb47d2f
+  retailer_id     : 3a57cbe7-866a-4fb9-8595-c3cdf458d4a8
+  retailer_name   : Namo Trading - 2, Fursungi
+  invoice_date    : 2026-10-12
+  net_payable     : ₹646.00
+  final_payable   : ₹646.00
+  paid_amount     : ₹646.00
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-10-12
+  dispatch_ids    : ['90a74627-d1ff-484a-a157-42071184bb6f']
+      dispatch 90a74627-d1ff-484a-a157-42071184bb6f date=2026-10-12 inv_id=f0039879-b9c8-4a5d-b4c8-ddcf4fb47d2f inv_no=NAM-INV-12OCT2026-002 <-- points at this id
+  payments (2)
+      pay 8cc77e99-5970-45f9-9fa1-6d4b571078b0 amt=₹1603.95 date=2026-10-20 inv_id=00491f88-7e3d-43a4-8088-69835c933290 needs_relinking=False <-- different id
+      pay e818da5b-c3ee-4c0a-9267-9de29ab45f61 amt=₹646.00 date=2026-10-14 inv_id=f0039879-b9c8-4a5d-b4c8-ddcf4fb47d2f needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (12)
+      CN CN-NAM-0500 amt=₹29.75 src=- rev=- status=adjusted id=a461970a-649c-41e4-83fc-04d38dad1223
+      CN CN-NAM-0450 amt=₹187.00 src=- rev=- status=adjusted id=cd8017ed-b9b6-47c8-b377-b152d131aed8
+      CN CN-NAM-0440 amt=₹32.30 src=- rev=- status=adjusted id=456f3621-7996-44c0-a04c-d099061d54ec
+      CN CN-NAM-0439 amt=₹148.75 src=- rev=- status=adjusted id=3fbc9865-43dc-4ed0-a9c0-81ddbbcb8f39
+      CN CN-NAM-0438 amt=₹110.50 src=- rev=- status=adjusted id=ed722229-b5e3-4a90-ba3d-be9d91dabba6
+      CN CN-NAM-0434 amt=₹10.20 src=- rev=- status=adjusted id=454f6052-177d-461f-8276-0bf2cffb8da2
+      CN CN-NAM-0432 amt=₹91.80 src=- rev=- status=adjusted id=5cd960e0-6ee5-4ca7-8743-419a5b18d14a
+      CN CN-NAM-0426 amt=₹34.00 src=- rev=- status=adjusted id=b41ebf28-b49b-476d-949b-18ddc76315f4
+      CN CN-NAM-0425 amt=₹42.50 src=- rev=- status=adjusted id=eeecac2a-ee5c-492a-bdd7-126c5f7ec338
+      CN CN-NAM-0423 amt=₹51.00 src=- rev=- status=adjusted id=78dd99a9-b503-4623-a7c3-076b02a62995
+      CN CN-NAM-0422 amt=₹55.25 src=- rev=- status=adjusted id=b47790e3-4e8f-481b-a3af-9f7d45b7afea
+      CN CN-NAM-0418 amt=₹25.50 src=- rev=- status=adjusted id=8eab0479-fc7f-4a40-8a3c-ab4d3f22f559
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 00491f88-7e3d-43a4-8088-69835c933290
+  retailer_id     : 4ecadf20-5c10-41d3-baf4-079773ddd4a8
+  retailer_name   : Namo Balaji Trading Company, Fursungi
+  invoice_date    : 2026-10-12
+  net_payable     : ₹1603.95
+  final_payable   : ₹1603.95
+  paid_amount     : ₹1603.95
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-10-12
+  dispatch_ids    : ['dedba33c-ee0b-444f-b841-48c82076a8c0']
+      dispatch dedba33c-ee0b-444f-b841-48c82076a8c0 date=2026-10-12 inv_id=00491f88-7e3d-43a4-8088-69835c933290 inv_no=NAM-INV-12OCT2026-002 <-- points at this id
+  payments (2)
+      pay 8cc77e99-5970-45f9-9fa1-6d4b571078b0 amt=₹1603.95 date=2026-10-20 inv_id=00491f88-7e3d-43a4-8088-69835c933290 needs_relinking=False <-- points at this id
+      pay e818da5b-c3ee-4c0a-9267-9de29ab45f61 amt=₹646.00 date=2026-10-14 inv_id=f0039879-b9c8-4a5d-b4c8-ddcf4fb47d2f needs_relinking=False <-- different id
+  credit_notes created-from this invoice (12)
+      CN CN-NAM-0500 amt=₹29.75 src=- rev=- status=adjusted id=a461970a-649c-41e4-83fc-04d38dad1223
+      CN CN-NAM-0450 amt=₹187.00 src=- rev=- status=adjusted id=cd8017ed-b9b6-47c8-b377-b152d131aed8
+      CN CN-NAM-0440 amt=₹32.30 src=- rev=- status=adjusted id=456f3621-7996-44c0-a04c-d099061d54ec
+      CN CN-NAM-0439 amt=₹148.75 src=- rev=- status=adjusted id=3fbc9865-43dc-4ed0-a9c0-81ddbbcb8f39
+      CN CN-NAM-0438 amt=₹110.50 src=- rev=- status=adjusted id=ed722229-b5e3-4a90-ba3d-be9d91dabba6
+      CN CN-NAM-0434 amt=₹10.20 src=- rev=- status=adjusted id=454f6052-177d-461f-8276-0bf2cffb8da2
+      CN CN-NAM-0432 amt=₹91.80 src=- rev=- status=adjusted id=5cd960e0-6ee5-4ca7-8743-419a5b18d14a
+      CN CN-NAM-0426 amt=₹34.00 src=- rev=- status=adjusted id=b41ebf28-b49b-476d-949b-18ddc76315f4
+      CN CN-NAM-0425 amt=₹42.50 src=- rev=- status=adjusted id=eeecac2a-ee5c-492a-bdd7-126c5f7ec338
+      CN CN-NAM-0423 amt=₹51.00 src=- rev=- status=adjusted id=78dd99a9-b503-4623-a7c3-076b02a62995
+      CN CN-NAM-0422 amt=₹55.25 src=- rev=- status=adjusted id=b47790e3-4e8f-481b-a3af-9f7d45b7afea
+      CN CN-NAM-0418 amt=₹25.50 src=- rev=- status=adjusted id=8eab0479-fc7f-4a40-8a3c-ab4d3f22f559
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[9] invoice_number = NAM-INV-28SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 1814e6c7-1d9b-4041-8a40-85584818d918
+  retailer_id     : 4ecadf20-5c10-41d3-baf4-079773ddd4a8
+  retailer_name   : Namo Balaji Trading Company, Fursungi
+  invoice_date    : 2026-09-28
+  net_payable     : ₹2731.90
+  final_payable   : ₹1923.55
+  paid_amount     : ₹1923.55
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['d59ee329-f2ef-45be-aa08-f210e628a4c4']
+      dispatch d59ee329-f2ef-45be-aa08-f210e628a4c4 date=2026-09-28 inv_id=1814e6c7-1d9b-4041-8a40-85584818d918 inv_no=NAM-INV-28SEP2026-002 <-- points at this id
+  payments (3)
+      pay ca8a33d1-1a2c-42de-a83f-6b35ad93d352 amt=₹1915.55 date=2026-10-11 inv_id=1814e6c7-1d9b-4041-8a40-85584818d918 needs_relinking=False <-- points at this id
+      pay 029aaeb9-a8cb-4085-b14f-4688792560de amt=₹8.00 date=2026-10-07 inv_id=1814e6c7-1d9b-4041-8a40-85584818d918 needs_relinking=False <-- points at this id
+      pay abb6eaa2-b8cf-453d-aeed-30629c7f8adb amt=₹476.85 date=2026-10-06 inv_id=818024de-30f1-4aa9-84fa-15dfcbe1cf7c needs_relinking=False <-- different id
+  credit_notes created-from this invoice (11)
+      CN CN-NAM-0421 amt=₹19.55 src=- rev=- status=adjusted id=1a8ad0b8-e896-4b6a-95a5-fdaaf9dff9ed
+      CN CN-NAM-0410 amt=₹12.75 src=- rev=- status=adjusted id=2ad8ba88-ff68-46bc-b6d3-76e2d4f05d43
+      CN CN-NAM-0377 amt=₹51.00 src=- rev=- status=adjusted id=9f733708-6f8d-4150-8b5d-02018ce8ed92
+      CN CN-NAM-0366 amt=₹63.75 src=- rev=- status=adjusted id=e27e80e5-c542-4b2e-970b-95e95df05129
+      CN CN-NAM-0350 amt=₹17.00 src=- rev=- status=adjusted id=77e4629b-8ac5-461f-9cbc-8514cb5ab954
+      CN CN-NAM-0345 amt=₹25.50 src=- rev=- status=adjusted id=e0eb7e0c-2ddf-4edd-bc7e-3d02ce109dcd
+      CN CN-NAM-0344 amt=₹59.50 src=- rev=- status=adjusted id=c302fd96-4978-4455-b0b0-9a9dd5fec518
+      CN CN-NAM-0338 amt=₹25.50 src=- rev=- status=adjusted id=b724c383-19a1-4934-9d67-34cb38c7e20e
+      CN CN-NAM-0331 amt=₹8.50 src=- rev=- status=adjusted id=89bbdf12-a83f-4241-b7aa-e8ad09bfad86
+      CN CN-NAM-0330 amt=₹12.75 src=- rev=- status=adjusted id=cb63066f-1ff4-4ef5-9971-a2814f298f02
+      CN CN-NAM-0323 amt=₹110.50 src=- rev=- status=adjusted id=b5f8e416-1917-49cb-abb2-c4deada69d12
+  credit_notes adjusted-into this invoice id (20)
+      CN CN-NAM-0300 amt=₹32.30 status=adjusted id=e3cadfdf-7351-45b3-886b-9e9596e23efe
+      CN CN-NAM-0299 amt=₹32.30 status=adjusted id=02c2f09c-42a2-4c98-92af-ba51ea0fe8cd
+      CN CN-NAM-0298 amt=₹32.30 status=adjusted id=f251206e-7db2-46bd-be43-5e4282e08abd
+      CN CN-NAM-0297 amt=₹21.25 status=adjusted id=e40d551d-3769-434c-bc1b-657406aa7c56
+      CN CN-NAM-0296 amt=₹21.25 status=adjusted id=3de3879e-a98d-4653-9fb7-2610c13ec371
+      CN CN-NAM-0295 amt=₹10.20 status=adjusted id=e7c525ac-8346-4997-bf30-0205aac7e0cc
+      CN CN-NAM-0294 amt=₹140.25 status=adjusted id=8b65bee6-f455-4016-90f1-76ea9f9eba7e
+      CN CN-NAM-0293 amt=₹93.50 status=adjusted id=f982b6af-235f-4787-9958-702be40f1a2b
+      CN CN-NAM-0292 amt=₹25.50 status=adjusted id=e22fb40a-1545-4c03-8f9c-9c55f7b9625e
+      CN CN-NAM-0291 amt=₹21.25 status=adjusted id=27809beb-16bb-4467-9dd7-415ccfb61056
+      CN CN-NAM-0290 amt=₹21.25 status=adjusted id=c8741d24-85e4-401b-9284-1fe2177f5695
+      CN CN-NAM-0289 amt=₹51.00 status=adjusted id=6da0de31-ee06-4236-9556-0a6df49cbcf4
+      CN CN-NAM-0288 amt=₹85.00 status=adjusted id=66d958d1-ef7f-4c69-b6a0-142e9a2c25ec
+      CN CN-NAM-0287 amt=₹51.00 status=adjusted id=a25af481-86ce-4939-af09-c349e4d41fc7
+      CN CN-NAM-0286 amt=₹51.00 status=adjusted id=71f1bd6f-2375-4f22-bb10-c3439cf52ec6
+      CN CN-NAM-0285 amt=₹21.25 status=adjusted id=936eeeee-63a1-44c3-b6aa-eb5bff6f8b24
+      CN CN-NAM-0284 amt=₹21.25 status=adjusted id=05d09b94-0682-4e4d-a135-ad1663c181a8
+      CN CN-NAM-0283 amt=₹25.50 status=adjusted id=43ce9acc-004f-4f6f-be7e-fef1fc699274
+      CN CN-NAM-0282 amt=₹25.50 status=adjusted id=ed2ffaec-0e74-4c8b-9cd7-819e423c8dfd
+      CN CN-NAM-0281 amt=₹25.50 status=adjusted id=8a7510c0-4536-43f2-bc47-bb4444a85ce1
+
+  id              : 818024de-30f1-4aa9-84fa-15dfcbe1cf7c
+  retailer_id     : 3a57cbe7-866a-4fb9-8595-c3cdf458d4a8
+  retailer_name   : Namo Trading - 2, Fursungi
+  invoice_date    : 2026-09-28
+  net_payable     : ₹814.30
+  final_payable   : ₹476.85
+  paid_amount     : ₹476.85
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['f8e3dd43-de64-49b2-b136-30e3533f8616']
+      dispatch f8e3dd43-de64-49b2-b136-30e3533f8616 date=2026-09-28 inv_id=818024de-30f1-4aa9-84fa-15dfcbe1cf7c inv_no=NAM-INV-28SEP2026-002 <-- points at this id
+  payments (3)
+      pay ca8a33d1-1a2c-42de-a83f-6b35ad93d352 amt=₹1915.55 date=2026-10-11 inv_id=1814e6c7-1d9b-4041-8a40-85584818d918 needs_relinking=False <-- different id
+      pay 029aaeb9-a8cb-4085-b14f-4688792560de amt=₹8.00 date=2026-10-07 inv_id=1814e6c7-1d9b-4041-8a40-85584818d918 needs_relinking=False <-- different id
+      pay abb6eaa2-b8cf-453d-aeed-30629c7f8adb amt=₹476.85 date=2026-10-06 inv_id=818024de-30f1-4aa9-84fa-15dfcbe1cf7c needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (11)
+      CN CN-NAM-0421 amt=₹19.55 src=- rev=- status=adjusted id=1a8ad0b8-e896-4b6a-95a5-fdaaf9dff9ed
+      CN CN-NAM-0410 amt=₹12.75 src=- rev=- status=adjusted id=2ad8ba88-ff68-46bc-b6d3-76e2d4f05d43
+      CN CN-NAM-0377 amt=₹51.00 src=- rev=- status=adjusted id=9f733708-6f8d-4150-8b5d-02018ce8ed92
+      CN CN-NAM-0366 amt=₹63.75 src=- rev=- status=adjusted id=e27e80e5-c542-4b2e-970b-95e95df05129
+      CN CN-NAM-0350 amt=₹17.00 src=- rev=- status=adjusted id=77e4629b-8ac5-461f-9cbc-8514cb5ab954
+      CN CN-NAM-0345 amt=₹25.50 src=- rev=- status=adjusted id=e0eb7e0c-2ddf-4edd-bc7e-3d02ce109dcd
+      CN CN-NAM-0344 amt=₹59.50 src=- rev=- status=adjusted id=c302fd96-4978-4455-b0b0-9a9dd5fec518
+      CN CN-NAM-0338 amt=₹25.50 src=- rev=- status=adjusted id=b724c383-19a1-4934-9d67-34cb38c7e20e
+      CN CN-NAM-0331 amt=₹8.50 src=- rev=- status=adjusted id=89bbdf12-a83f-4241-b7aa-e8ad09bfad86
+      CN CN-NAM-0330 amt=₹12.75 src=- rev=- status=adjusted id=cb63066f-1ff4-4ef5-9971-a2814f298f02
+      CN CN-NAM-0323 amt=₹110.50 src=- rev=- status=adjusted id=b5f8e416-1917-49cb-abb2-c4deada69d12
+  credit_notes adjusted-into this invoice id (10)
+      CN CN-NAM-0280 amt=₹29.75 status=adjusted id=b6060194-c494-4397-9628-e667f910a4f3
+      CN CN-NAM-0279 amt=₹42.50 status=adjusted id=31023b50-ceaa-42f0-8278-7837309c5f42
+      CN CN-NAM-0278 amt=₹21.25 status=adjusted id=02f6df58-2b09-46dd-895f-a04f13e38708
+      CN CN-NAM-0277 amt=₹21.25 status=adjusted id=28fa3fbd-efda-4a31-b8f8-0fba60a02b0f
+      CN CN-NAM-0276 amt=₹21.25 status=adjusted id=811f4d3f-4b8c-4662-895a-562327857029
+      CN CN-NAM-0275 amt=₹32.30 status=adjusted id=768a3f4b-faa4-4e55-8568-494384a369bb
+      CN CN-NAM-0274 amt=₹8.50 status=adjusted id=cd705c48-d265-47ea-8b3b-77c6b6e58fe7
+      CN CN-NAM-0273 amt=₹20.40 status=adjusted id=711b516d-74dd-4e8d-882a-ab890edec427
+      CN CN-NAM-0272 amt=₹46.75 status=adjusted id=4c7e112f-bd18-49b6-8e17-f3b603db34b4
+      CN CN-NAM-0271 amt=₹93.50 status=adjusted id=43c25212-dd71-44c4-8671-c3d58714ca12
+
+------------------------------------------------------------------------------------------
+[10] invoice_number = PYX-INV-12SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : e52a8f99-9e4a-4f7a-9006-e9694444e6a9
+  retailer_id     : 29424c8c-ea87-4657-98dd-6f900eec6105
+  retailer_name   : PY Vaidya, Karvenagar
+  invoice_date    : 2026-09-12
+  net_payable     : ₹1928.65
+  final_payable   : ₹1684.70
+  paid_amount     : ₹1684.70
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-12
+  dispatch_ids    : ['94b4e1f8-a8dd-4a98-a203-87f2e0ea359e']
+      dispatch 94b4e1f8-a8dd-4a98-a203-87f2e0ea359e date=2026-09-12 inv_id=e52a8f99-9e4a-4f7a-9006-e9694444e6a9 inv_no=PYX-INV-12SEP2026-002 <-- points at this id
+  payments (2)
+      pay 8a6c9cf7-0656-4b3a-8d7d-15193bab0e88 amt=₹774.35 date=2026-10-11 inv_id=121ee0e2-bf67-4ff9-ab36-aecbc7c5823e needs_relinking=False <-- different id
+      pay b7174097-e4b2-4cba-b468-661e2f3355d9 amt=₹1684.70 date=2026-09-17 inv_id=e52a8f99-9e4a-4f7a-9006-e9694444e6a9 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (24)
+      CN CN-PYV-0108 amt=₹32.30 src=- rev=- status=adjusted id=596f3dbe-6c8c-4fa6-90ca-291c9e712228
+      CN CN-PYV-0093 amt=₹21.25 src=- rev=- status=adjusted id=efeff34b-6eba-4aa9-8017-d6155092285e
+      CN CN-PYV-0091 amt=₹25.50 src=- rev=- status=adjusted id=b753dc0d-f04a-4921-bf59-f234ed7051a7
+      CN CN-PYV-0088 amt=₹12.75 src=- rev=- status=adjusted id=d11e6f7f-387b-4038-9699-93fa697de9a2
+      CN CN-PYV-0082 amt=₹12.75 src=- rev=- status=adjusted id=7d272cf3-2b44-4e66-92c2-67ed633bc75c
+      CN CN-PYV-0081 amt=₹21.25 src=- rev=- status=adjusted id=82900914-a56d-45d3-bbd3-8e484e2b594b
+      CN CN-PYV-0078 amt=₹25.50 src=- rev=- status=adjusted id=caf40974-6ce3-47b9-b195-1d3aa28735d8
+      CN CN-PYV-0066 amt=₹21.25 src=- rev=- status=adjusted id=fe3bcbbd-b491-492e-bce0-147afc3e3bac
+      CN CN-PYV-0062 amt=₹20.40 src=- rev=- status=adjusted id=88c8196b-c44c-42bd-9ae8-7d4976e11d6f
+      CN CN-PYV-0057 amt=₹17.00 src=- rev=- status=adjusted id=d3c2cd5d-0cff-4517-a438-425213ac5b57
+      CN CN-PYV-0055 amt=₹34.00 src=- rev=- status=adjusted id=21166724-a650-496a-bb47-122e2e0b7b3e
+      CN CN-PYV-0054 amt=₹25.50 src=- rev=- status=adjusted id=58b1a45c-b2db-4ac7-bd63-5045b86b9997
+      CN CN-PYV-0053 amt=₹17.00 src=- rev=- status=adjusted id=a0bb1f1d-15b1-4153-8e53-aec34a5d18ee
+      CN CN-PYV-0051 amt=₹29.75 src=- rev=- status=adjusted id=43195c8a-9c26-437a-bb76-bb8b84f180b0
+      CN CN-PYV-0050 amt=₹68.00 src=- rev=- status=adjusted id=ebf9431c-75ed-45b0-9f48-4f9a6aac1f48
+      CN CN-PYV-0049 amt=₹59.50 src=- rev=- status=adjusted id=6f9dcb44-8c7d-42ff-92c1-78a17f71274f
+      CN CN-PYV-0048 amt=₹55.25 src=- rev=- status=adjusted id=84f1c72d-9c37-400a-8e81-0fd8e0108c94
+      CN CN-PYV-0047 amt=₹21.25 src=- rev=- status=adjusted id=fa328b2c-2c0a-4aa3-976e-7e777bd63738
+      CN CN-PYV-0046 amt=₹28.90 src=- rev=- status=adjusted id=bf7151de-239b-4087-97a2-1393084c494e
+      CN CN-PYV-0045 amt=₹102.00 src=- rev=- status=adjusted id=927473fb-391c-4e4e-a062-aaf005387cb3
+      CN CN-PYV-0043 amt=₹12.75 src=- rev=- status=adjusted id=743e191a-48c2-48f0-a340-3d98c867fc10
+      CN CN-PYV-0042 amt=₹17.00 src=- rev=- status=adjusted id=adb7d5da-3549-4544-92fa-3486c947e6c3
+      CN CN-PYV-0035 amt=₹29.75 src=- rev=- status=adjusted id=1f81ac3d-7125-46f8-9c8b-fea88e76d760
+      CN CN-PYV-0032 amt=₹29.75 src=- rev=- status=adjusted id=b1f191a1-8532-4a99-b2e3-e6fb4c546e77
+  credit_notes adjusted-into this invoice id (9)
+      CN CN-PYV-0029 amt=₹12.75 status=adjusted id=f5edf833-4769-4f2a-a16a-6e01d1aeee61
+      CN CN-PYV-0027 amt=₹29.75 status=adjusted id=0319ed67-adb4-41ce-8302-568063944e9f
+      CN CN-PYV-0026 amt=₹17.00 status=adjusted id=bd1768db-d869-48c6-b275-dc850904db39
+      CN CN-PYV-0025 amt=₹8.50 status=adjusted id=a69e7bb4-6d2c-4f11-85b3-7b2ffb7ea6c7
+      CN CN-PYV-0024 amt=₹14.45 status=adjusted id=17fc0c28-bc84-4b26-bf5f-093df96a09e0
+      CN CN-PYV-0023 amt=₹21.25 status=adjusted id=791e61b8-7400-40f3-b99d-571d76193e85
+      CN CN-PYV-0022 amt=₹21.25 status=adjusted id=a5aacb48-8114-4257-89ea-18e9c5f3ab91
+      CN CN-PYV-0021 amt=₹8.50 status=adjusted id=dd57dbbc-5f80-4b13-9645-39c9ed0301b3
+      CN CN-PYV-0020 amt=₹110.50 status=adjusted id=cda4b18d-ba7a-4c64-bf96-eb53f93fdf06
+
+  id              : 121ee0e2-bf67-4ff9-ab36-aecbc7c5823e
+  retailer_id     : ec454162-69a6-4f46-a6d6-970d5c7a1da1
+  retailer_name   : PY Vaidya
+  invoice_date    : 2026-09-12
+  net_payable     : ₹791.35
+  final_payable   : ₹774.35
+  paid_amount     : ₹774.35
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-12
+  dispatch_ids    : ['a92502cc-5922-4f30-b69a-a2227bfe9e77']
+      dispatch a92502cc-5922-4f30-b69a-a2227bfe9e77 date=2026-09-12 inv_id=121ee0e2-bf67-4ff9-ab36-aecbc7c5823e inv_no=PYX-INV-12SEP2026-002 <-- points at this id
+  payments (2)
+      pay 8a6c9cf7-0656-4b3a-8d7d-15193bab0e88 amt=₹774.35 date=2026-10-11 inv_id=121ee0e2-bf67-4ff9-ab36-aecbc7c5823e needs_relinking=False <-- points at this id
+      pay b7174097-e4b2-4cba-b468-661e2f3355d9 amt=₹1684.70 date=2026-09-17 inv_id=e52a8f99-9e4a-4f7a-9006-e9694444e6a9 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (24)
+      CN CN-PYV-0108 amt=₹32.30 src=- rev=- status=adjusted id=596f3dbe-6c8c-4fa6-90ca-291c9e712228
+      CN CN-PYV-0093 amt=₹21.25 src=- rev=- status=adjusted id=efeff34b-6eba-4aa9-8017-d6155092285e
+      CN CN-PYV-0091 amt=₹25.50 src=- rev=- status=adjusted id=b753dc0d-f04a-4921-bf59-f234ed7051a7
+      CN CN-PYV-0088 amt=₹12.75 src=- rev=- status=adjusted id=d11e6f7f-387b-4038-9699-93fa697de9a2
+      CN CN-PYV-0082 amt=₹12.75 src=- rev=- status=adjusted id=7d272cf3-2b44-4e66-92c2-67ed633bc75c
+      CN CN-PYV-0081 amt=₹21.25 src=- rev=- status=adjusted id=82900914-a56d-45d3-bbd3-8e484e2b594b
+      CN CN-PYV-0078 amt=₹25.50 src=- rev=- status=adjusted id=caf40974-6ce3-47b9-b195-1d3aa28735d8
+      CN CN-PYV-0066 amt=₹21.25 src=- rev=- status=adjusted id=fe3bcbbd-b491-492e-bce0-147afc3e3bac
+      CN CN-PYV-0062 amt=₹20.40 src=- rev=- status=adjusted id=88c8196b-c44c-42bd-9ae8-7d4976e11d6f
+      CN CN-PYV-0057 amt=₹17.00 src=- rev=- status=adjusted id=d3c2cd5d-0cff-4517-a438-425213ac5b57
+      CN CN-PYV-0055 amt=₹34.00 src=- rev=- status=adjusted id=21166724-a650-496a-bb47-122e2e0b7b3e
+      CN CN-PYV-0054 amt=₹25.50 src=- rev=- status=adjusted id=58b1a45c-b2db-4ac7-bd63-5045b86b9997
+      CN CN-PYV-0053 amt=₹17.00 src=- rev=- status=adjusted id=a0bb1f1d-15b1-4153-8e53-aec34a5d18ee
+      CN CN-PYV-0051 amt=₹29.75 src=- rev=- status=adjusted id=43195c8a-9c26-437a-bb76-bb8b84f180b0
+      CN CN-PYV-0050 amt=₹68.00 src=- rev=- status=adjusted id=ebf9431c-75ed-45b0-9f48-4f9a6aac1f48
+      CN CN-PYV-0049 amt=₹59.50 src=- rev=- status=adjusted id=6f9dcb44-8c7d-42ff-92c1-78a17f71274f
+      CN CN-PYV-0048 amt=₹55.25 src=- rev=- status=adjusted id=84f1c72d-9c37-400a-8e81-0fd8e0108c94
+      CN CN-PYV-0047 amt=₹21.25 src=- rev=- status=adjusted id=fa328b2c-2c0a-4aa3-976e-7e777bd63738
+      CN CN-PYV-0046 amt=₹28.90 src=- rev=- status=adjusted id=bf7151de-239b-4087-97a2-1393084c494e
+      CN CN-PYV-0045 amt=₹102.00 src=- rev=- status=adjusted id=927473fb-391c-4e4e-a062-aaf005387cb3
+      CN CN-PYV-0043 amt=₹12.75 src=- rev=- status=adjusted id=743e191a-48c2-48f0-a340-3d98c867fc10
+      CN CN-PYV-0042 amt=₹17.00 src=- rev=- status=adjusted id=adb7d5da-3549-4544-92fa-3486c947e6c3
+      CN CN-PYV-0035 amt=₹29.75 src=- rev=- status=adjusted id=1f81ac3d-7125-46f8-9c8b-fea88e76d760
+      CN CN-PYV-0032 amt=₹29.75 src=- rev=- status=adjusted id=b1f191a1-8532-4a99-b2e3-e6fb4c546e77
+  credit_notes adjusted-into this invoice id (1)
+      CN CN-PYV-0028 amt=₹17.00 status=adjusted id=47596935-2a2f-4326-91e2-b810da4e9a83
+
+------------------------------------------------------------------------------------------
+[11] invoice_number = PYX-INV-28SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : ce102f7d-a998-408c-97a8-c32d642ecf08
+  retailer_id     : 29424c8c-ea87-4657-98dd-6f900eec6105
+  retailer_name   : PY Vaidya, Karvenagar
+  invoice_date    : 2026-09-28
+  net_payable     : ₹2239.75
+  final_payable   : ₹1629.45
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : False  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['7270691b-7541-46ea-9ac6-465b9d174143']
+      dispatch 7270691b-7541-46ea-9ac6-465b9d174143 date=2026-09-28 inv_id=ce102f7d-a998-408c-97a8-c32d642ecf08 inv_no=PYX-INV-28SEP2026-002 <-- points at this id
+  payments (1)
+      pay ada94442-bf8f-4f15-8cd5-266f4cd6e335 amt=₹634.10 date=2026-10-11 inv_id=57408b86-f6d5-45da-82c7-8869d0243b15 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (25)
+      CN CN-PYV-0198 amt=₹55.25 src=- rev=- status=adjusted id=edfa969e-ce04-45e6-9afa-cb774a671c54
+      CN CN-PYV-0185 amt=₹21.25 src=- rev=- status=adjusted id=ee66bee2-2abe-40f2-ad08-ecae3dfeed95
+      CN CN-PYV-0182 amt=₹91.80 src=- rev=- status=adjusted id=43b5d6c4-33a8-4976-92f9-5dc3fe63e312
+      CN CN-PYV-0170 amt=₹119.00 src=- rev=- status=adjusted id=8f696023-6e39-4393-8053-22fbef547f18
+      CN CN-PYV-0168 amt=₹17.00 src=- rev=- status=adjusted id=b916449b-9747-486b-b6cc-b0f6026a6c07
+      CN CN-PYV-0160 amt=₹25.50 src=- rev=- status=adjusted id=a4fc99d1-ceaf-4181-a03e-46bef62caf14
+      CN CN-PYV-0159 amt=₹34.00 src=- rev=- status=adjusted id=69672042-ad13-40f1-af5c-3cdc534314bb
+      CN CN-PYV-0157 amt=₹25.50 src=- rev=- status=adjusted id=eb90ff84-1692-4fd1-956c-1546dbd97c03
+      CN CN-PYV-0154 amt=₹23.80 src=- rev=- status=adjusted id=c3c43a69-d189-4227-919c-6145832d9f08
+      CN CN-PYV-0141 amt=₹14.45 src=- rev=- status=adjusted id=277a0257-1894-49f8-b235-5386aaeeafab
+      CN CN-PYV-0138 amt=₹29.75 src=- rev=- status=adjusted id=d582df04-9edb-4915-927d-eef0a3613b82
+      CN CN-PYV-0137 amt=₹29.75 src=- rev=- status=adjusted id=6cd4d0be-4df0-477b-a863-3570971e0a78
+      CN CN-PYV-0136 amt=₹17.00 src=- rev=- status=adjusted id=4f99f6f1-60a8-4913-b3cc-5b8fdad8fbf4
+      CN CN-PYV-0135 amt=₹17.00 src=- rev=- status=adjusted id=83e03eed-4f2c-46d5-871e-1d56d4525dd0
+      CN CN-PYV-0132 amt=₹21.25 src=- rev=- status=adjusted id=a16d6157-500f-439d-a5c2-bca5364189bc
+      CN CN-PYV-0131 amt=₹25.50 src=- rev=- status=adjusted id=680a818b-19e5-4ae1-89fb-c024103e9c2e
+      CN CN-PYV-0129 amt=₹25.50 src=- rev=- status=adjusted id=8ee8d2f4-7c3d-4b5c-bf4d-8e3b1626ef2a
+      CN CN-PYV-0126 amt=₹15.30 src=- rev=- status=adjusted id=9eb9f749-02db-4a15-abc4-2a0c1ac3a91d
+      CN CN-PYV-0124 amt=₹21.25 src=- rev=- status=adjusted id=394ee447-5e11-4651-a0e8-43561ca6e6c1
+      CN CN-PYV-0122 amt=₹59.50 src=- rev=- status=adjusted id=78054350-f6fb-4afe-a27c-e42e55d2569d
+      CN CN-PYV-0121 amt=₹17.00 src=- rev=- status=adjusted id=d4d25994-e76e-44b3-ad28-83ad305e4367
+      CN CN-PYV-0120 amt=₹68.85 src=- rev=- status=adjusted id=13d8e078-8425-4321-aba4-88f85ceea227
+      CN CN-PYV-0119 amt=₹29.75 src=- rev=- status=adjusted id=7da35587-d796-495e-b994-e5a010aaa13c
+      CN CN-PYV-0118 amt=₹29.75 src=- rev=- status=adjusted id=8ab0f39d-a389-43d5-87fa-0ff66faa2cb6
+      CN CN-PYV-0117 amt=₹25.50 src=- rev=- status=adjusted id=7bbb51cc-411b-485b-ad90-b846cbbce915
+  credit_notes adjusted-into this invoice id (26)
+      CN CN-PYV-0112 amt=₹42.50 status=adjusted id=4419b5ac-2e56-44aa-908d-bbdd1e1a32da
+      CN CN-PYV-0111 amt=₹10.20 status=adjusted id=5084b4f0-0631-4660-bfbd-6383f7ab68e2
+      CN CN-PYV-0110 amt=₹21.25 status=adjusted id=441eab16-08e2-43cf-940c-92824d18ea8e
+      CN CN-PYV-0109 amt=₹12.75 status=adjusted id=e8f49db2-c8af-447b-83a1-da17a5bbc758
+      CN CN-PYV-0108 amt=₹32.30 status=adjusted id=596f3dbe-6c8c-4fa6-90ca-291c9e712228
+      CN CN-PYV-0107 amt=₹25.50 status=adjusted id=e310640a-2ed2-4166-95a0-08f53fc4ee27
+      CN CN-PYV-0106 amt=₹72.25 status=adjusted id=d9003e0b-bb04-45a2-bbd8-8c337ac5907b
+      CN CN-PYV-0105 amt=₹8.50 status=adjusted id=8e20f061-dc5f-439d-a95e-974661c6291c
+      CN CN-PYV-0104 amt=₹14.45 status=adjusted id=7522fa81-abba-4623-8d9c-7b7881dd4851
+      CN CN-PYV-0103 amt=₹21.25 status=adjusted id=8d124f77-548e-4427-a34f-6adf25f97123
+      CN CN-PYV-0102 amt=₹21.25 status=adjusted id=c3ed6379-95d3-4181-8627-152120b0c83c
+      CN CN-PYV-0101 amt=₹8.50 status=adjusted id=6d215ed1-8c40-46c3-b1cf-7da21ff35b0c
+      CN CN-PYV-0100 amt=₹8.50 status=adjusted id=0c5df41b-d58a-4ee5-94af-1cdc18f0d735
+      CN CN-PYV-0099 amt=₹17.00 status=adjusted id=e11ab3df-8b8a-490b-aeaa-1e7b669b7963
+      CN CN-PYV-0098 amt=₹32.30 status=adjusted id=1912537b-0ef7-4a95-a1a6-2147358c032b
+      CN CN-PYV-0096 amt=₹29.75 status=adjusted id=90e2744b-5f45-4068-9d99-0e08cb94d7fa
+      CN CN-PYV-0095 amt=₹46.75 status=adjusted id=4a5941cc-fb4a-49da-88fe-04d7abcd97b3
+      CN CN-PYV-0091 amt=₹25.50 status=adjusted id=b753dc0d-f04a-4921-bf59-f234ed7051a7
+      CN CN-PYV-0090 amt=₹17.00 status=adjusted id=f649d0fd-753e-427d-bcf5-5189d1b6e3c3
+      CN CN-PYV-0089 amt=₹21.25 status=adjusted id=2794dba1-4814-4b45-9488-bf4ea20cda96
+      CN CN-PYV-0088 amt=₹12.75 status=adjusted id=d11e6f7f-387b-4038-9699-93fa697de9a2
+      CN CN-PYV-0087 amt=₹32.30 status=adjusted id=2754d22c-f4c8-4301-8229-6fb781dc2b0f
+      CN CN-PYV-0086 amt=₹21.25 status=adjusted id=bb61fadd-027a-44d9-b370-7de5be58bc4b
+      CN CN-PYV-0085 amt=₹21.25 status=adjusted id=2530f2f8-1b2e-48ef-b12a-bddb488943cb
+      CN CN-PYV-0084 amt=₹17.00 status=adjusted id=f898a41c-0a54-4236-8161-a7b449139b88
+      CN CN-PYV-0083 amt=₹17.00 status=adjusted id=c86657af-16c2-4e31-b25e-c21c6c35920f
+
+  id              : 57408b86-f6d5-45da-82c7-8869d0243b15
+  retailer_id     : ec454162-69a6-4f46-a6d6-970d5c7a1da1
+  retailer_name   : PY Vaidya
+  invoice_date    : 2026-09-28
+  net_payable     : ₹772.65
+  final_payable   : ₹634.10
+  paid_amount     : ₹634.10
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['faec3da7-cddc-4aed-a24e-5d74187e1870']
+      dispatch faec3da7-cddc-4aed-a24e-5d74187e1870 date=2026-09-28 inv_id=57408b86-f6d5-45da-82c7-8869d0243b15 inv_no=PYX-INV-28SEP2026-002 <-- points at this id
+  payments (1)
+      pay ada94442-bf8f-4f15-8cd5-266f4cd6e335 amt=₹634.10 date=2026-10-11 inv_id=57408b86-f6d5-45da-82c7-8869d0243b15 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (25)
+      CN CN-PYV-0198 amt=₹55.25 src=- rev=- status=adjusted id=edfa969e-ce04-45e6-9afa-cb774a671c54
+      CN CN-PYV-0185 amt=₹21.25 src=- rev=- status=adjusted id=ee66bee2-2abe-40f2-ad08-ecae3dfeed95
+      CN CN-PYV-0182 amt=₹91.80 src=- rev=- status=adjusted id=43b5d6c4-33a8-4976-92f9-5dc3fe63e312
+      CN CN-PYV-0170 amt=₹119.00 src=- rev=- status=adjusted id=8f696023-6e39-4393-8053-22fbef547f18
+      CN CN-PYV-0168 amt=₹17.00 src=- rev=- status=adjusted id=b916449b-9747-486b-b6cc-b0f6026a6c07
+      CN CN-PYV-0160 amt=₹25.50 src=- rev=- status=adjusted id=a4fc99d1-ceaf-4181-a03e-46bef62caf14
+      CN CN-PYV-0159 amt=₹34.00 src=- rev=- status=adjusted id=69672042-ad13-40f1-af5c-3cdc534314bb
+      CN CN-PYV-0157 amt=₹25.50 src=- rev=- status=adjusted id=eb90ff84-1692-4fd1-956c-1546dbd97c03
+      CN CN-PYV-0154 amt=₹23.80 src=- rev=- status=adjusted id=c3c43a69-d189-4227-919c-6145832d9f08
+      CN CN-PYV-0141 amt=₹14.45 src=- rev=- status=adjusted id=277a0257-1894-49f8-b235-5386aaeeafab
+      CN CN-PYV-0138 amt=₹29.75 src=- rev=- status=adjusted id=d582df04-9edb-4915-927d-eef0a3613b82
+      CN CN-PYV-0137 amt=₹29.75 src=- rev=- status=adjusted id=6cd4d0be-4df0-477b-a863-3570971e0a78
+      CN CN-PYV-0136 amt=₹17.00 src=- rev=- status=adjusted id=4f99f6f1-60a8-4913-b3cc-5b8fdad8fbf4
+      CN CN-PYV-0135 amt=₹17.00 src=- rev=- status=adjusted id=83e03eed-4f2c-46d5-871e-1d56d4525dd0
+      CN CN-PYV-0132 amt=₹21.25 src=- rev=- status=adjusted id=a16d6157-500f-439d-a5c2-bca5364189bc
+      CN CN-PYV-0131 amt=₹25.50 src=- rev=- status=adjusted id=680a818b-19e5-4ae1-89fb-c024103e9c2e
+      CN CN-PYV-0129 amt=₹25.50 src=- rev=- status=adjusted id=8ee8d2f4-7c3d-4b5c-bf4d-8e3b1626ef2a
+      CN CN-PYV-0126 amt=₹15.30 src=- rev=- status=adjusted id=9eb9f749-02db-4a15-abc4-2a0c1ac3a91d
+      CN CN-PYV-0124 amt=₹21.25 src=- rev=- status=adjusted id=394ee447-5e11-4651-a0e8-43561ca6e6c1
+      CN CN-PYV-0122 amt=₹59.50 src=- rev=- status=adjusted id=78054350-f6fb-4afe-a27c-e42e55d2569d
+      CN CN-PYV-0121 amt=₹17.00 src=- rev=- status=adjusted id=d4d25994-e76e-44b3-ad28-83ad305e4367
+      CN CN-PYV-0120 amt=₹68.85 src=- rev=- status=adjusted id=13d8e078-8425-4321-aba4-88f85ceea227
+      CN CN-PYV-0119 amt=₹29.75 src=- rev=- status=adjusted id=7da35587-d796-495e-b994-e5a010aaa13c
+      CN CN-PYV-0118 amt=₹29.75 src=- rev=- status=adjusted id=8ab0f39d-a389-43d5-87fa-0ff66faa2cb6
+      CN CN-PYV-0117 amt=₹25.50 src=- rev=- status=adjusted id=7bbb51cc-411b-485b-ad90-b846cbbce915
+  credit_notes adjusted-into this invoice id (7)
+      CN CN-PYV-0115 amt=₹21.25 status=adjusted id=d97a66f5-eae9-4720-a88d-580d2f33bb9d
+      CN CN-PYV-0114 amt=₹17.00 status=adjusted id=0d3d72a9-3547-4c07-9ee1-c49ddac21d3b
+      CN CN-PYV-0113 amt=₹25.50 status=adjusted id=04ed4ab3-68d9-46ed-bffa-0cc44e0217a3
+      CN CN-PYV-0097 amt=₹23.80 status=adjusted id=3e055e89-2f04-43a5-b1cf-0aaadfd8764b
+      CN CN-PYV-0094 amt=₹17.00 status=adjusted id=48f29008-7137-405f-b500-932550095e86
+      CN CN-PYV-0093 amt=₹21.25 status=adjusted id=efeff34b-6eba-4aa9-8017-d6155092285e
+      CN CN-PYV-0092 amt=₹12.75 status=adjusted id=4443e757-2674-4eef-93d3-197a7dbbe22c
+
+------------------------------------------------------------------------------------------
+[12] invoice_number = RET-INV-06APR2026-001   (3 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 488fbcea-43df-43a1-80bd-dca06004524a
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-03-22
+  net_payable     : ₹637.60
+  final_payable   : ₹0.00
+  paid_amount     : ₹637.60
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-06
+  dispatch_ids    : ['9e7cb3ba-927b-46e8-a7f2-1b4b924149ea']
+      dispatch 9e7cb3ba-927b-46e8-a7f2-1b4b924149ea date=2026-03-22 inv_id=488fbcea-43df-43a1-80bd-dca06004524a inv_no=RET-INV-06APR2026-001 <-- points at this id
+  payments (3)
+      pay 9fd447af-5a52-4bf5-9f86-6984c434dc0a amt=₹637.60 date=2026-04-09 inv_id=488fbcea-43df-43a1-80bd-dca06004524a needs_relinking=False <-- points at this id
+      pay 93b77673-fdba-449c-b4ce-2a777be06199 amt=₹4468.00 date=2026-04-09 inv_id=fd7f4ed9-9be1-4f60-846f-ef7e2b0dde83 needs_relinking=False <-- different id
+      pay 920c3ca7-8ac7-4ecb-bdbd-4aec82106c90 amt=₹853.60 date=2026-04-09 inv_id=effb8235-90ce-4428-aebd-47469a6ce852 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : fd7f4ed9-9be1-4f60-846f-ef7e2b0dde83
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-03-20
+  net_payable     : ₹4468.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹4468.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-06
+  dispatch_ids    : ['bed289b2-d80c-4d20-86e7-6b216146ff38']
+      dispatch bed289b2-d80c-4d20-86e7-6b216146ff38 date=2026-03-20 inv_id=fd7f4ed9-9be1-4f60-846f-ef7e2b0dde83 inv_no=RET-INV-06APR2026-001 <-- points at this id
+  payments (3)
+      pay 9fd447af-5a52-4bf5-9f86-6984c434dc0a amt=₹637.60 date=2026-04-09 inv_id=488fbcea-43df-43a1-80bd-dca06004524a needs_relinking=False <-- different id
+      pay 93b77673-fdba-449c-b4ce-2a777be06199 amt=₹4468.00 date=2026-04-09 inv_id=fd7f4ed9-9be1-4f60-846f-ef7e2b0dde83 needs_relinking=False <-- points at this id
+      pay 920c3ca7-8ac7-4ecb-bdbd-4aec82106c90 amt=₹853.60 date=2026-04-09 inv_id=effb8235-90ce-4428-aebd-47469a6ce852 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : effb8235-90ce-4428-aebd-47469a6ce852
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-03-18
+  net_payable     : ₹853.60
+  final_payable   : ₹0.00
+  paid_amount     : ₹853.60
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-06
+  dispatch_ids    : ['6799a8d8-9d9e-427c-abb8-8b398629efa6']
+      dispatch 6799a8d8-9d9e-427c-abb8-8b398629efa6 date=2026-03-18 inv_id=effb8235-90ce-4428-aebd-47469a6ce852 inv_no=RET-INV-06APR2026-001 <-- points at this id
+  payments (3)
+      pay 9fd447af-5a52-4bf5-9f86-6984c434dc0a amt=₹637.60 date=2026-04-09 inv_id=488fbcea-43df-43a1-80bd-dca06004524a needs_relinking=False <-- different id
+      pay 93b77673-fdba-449c-b4ce-2a777be06199 amt=₹4468.00 date=2026-04-09 inv_id=fd7f4ed9-9be1-4f60-846f-ef7e2b0dde83 needs_relinking=False <-- different id
+      pay 920c3ca7-8ac7-4ecb-bdbd-4aec82106c90 amt=₹853.60 date=2026-04-09 inv_id=effb8235-90ce-4428-aebd-47469a6ce852 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[13] invoice_number = RET-INV-13MAY2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 1b05c972-392d-4442-aaef-fdd02a549ce0
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-05-13
+  net_payable     : ₹1164.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹1164.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-13
+  dispatch_ids    : ['2719e6f8-14c2-43f5-aad6-6586e7decdae']
+      dispatch 2719e6f8-14c2-43f5-aad6-6586e7decdae date=2026-05-13 inv_id=1b05c972-392d-4442-aaef-fdd02a549ce0 inv_no=RET-INV-13MAY2026-002 <-- points at this id
+  payments (3)
+      pay 5c7c6b53-f7ab-4f06-a136-3c661d17dab4 amt=₹1164.00 date=2026-06-10 inv_id=1b05c972-392d-4442-aaef-fdd02a549ce0 needs_relinking=False <-- points at this id
+      pay ecaa015a-8d4c-4afe-887e-ca6581248461 amt=₹138.10 date=2026-05-25 inv_id=a647afd2-10e2-45c7-a5c1-cd4f4229d186 needs_relinking=False <-- different id
+      pay 42f61357-cf8a-44f8-aa0a-846be1dc5e52 amt=₹700.00 date=2026-05-13 inv_id=a647afd2-10e2-45c7-a5c1-cd4f4229d186 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (14)
+      CN CN-JAI-0135 amt=₹34.00 src=- rev=- status=adjusted id=550f5f1d-051d-44b7-945f-e151794452ff
+      CN CN-JAI-0134 amt=₹34.00 src=- rev=- status=adjusted id=dcd26b80-61b0-4a2d-be34-ed8ddb4991cb
+      CN CN-JAI-0130 amt=₹8.50 src=- rev=- status=adjusted id=a8b54053-ca91-48aa-b7cf-ca5c8dc72aff
+      CN CN-JAI-0129 amt=₹8.50 src=- rev=- status=adjusted id=5f17089d-9529-4604-9153-306debc5e1d3
+      CN CN-JAI-0128 amt=₹17.00 src=- rev=- status=adjusted id=5ebc9fc5-c1e5-4517-9842-73433f6046c0
+      CN CN-JAI-0127 amt=₹17.00 src=- rev=- status=adjusted id=4df7d367-708a-4bb7-bd8f-c48a236d8bca
+      CN CN-JAI-0126 amt=₹42.50 src=- rev=- status=adjusted id=59c9fe19-271d-4d50-8427-048f5c56b3aa
+      CN CN-JAI-0125 amt=₹8.50 src=- rev=- status=adjusted id=8448a1b2-49d1-471b-a260-0aa3f75f626a
+      CN CN-JAI-0124 amt=₹21.25 src=- rev=- status=adjusted id=8c9354a2-b46c-4c3f-a0f4-f544d04593d7
+      CN CN-JAI-0123 amt=₹8.50 src=- rev=- status=adjusted id=622fa947-9a27-4a36-97a1-adbf8b7f49b2
+      CN CN-JAI-0122 amt=₹17.00 src=- rev=- status=adjusted id=c6a40c51-a8ae-42a4-aea2-1555aebdc867
+      CN CN-JAI-0121 amt=₹17.00 src=- rev=- status=adjusted id=62ddbc23-72b7-47c5-b752-9e80faff6c7d
+      CN CN-JAI-0120 amt=₹42.50 src=- rev=- status=adjusted id=c0670f31-9fb5-4c36-8db6-317f876e0704
+      CN CN-JAI-0119 amt=₹21.25 src=- rev=- status=adjusted id=cf5d23b7-6578-4434-8a34-1d79cb1a0d8d
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : a647afd2-10e2-45c7-a5c1-cd4f4229d186
+  retailer_id     : f77940fb-3852-4155-9ad1-d90e5d7120ab
+  retailer_name   : Lucky
+  invoice_date    : 2026-05-13
+  net_payable     : ₹838.10
+  final_payable   : ₹0.00
+  paid_amount     : ₹838.10
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-13
+  dispatch_ids    : ['927a72ef-8872-44b9-89fd-205ec0dde14a']
+      dispatch 927a72ef-8872-44b9-89fd-205ec0dde14a date=2026-05-13 inv_id=a647afd2-10e2-45c7-a5c1-cd4f4229d186 inv_no=RET-INV-13MAY2026-002 <-- points at this id
+  payments (3)
+      pay 5c7c6b53-f7ab-4f06-a136-3c661d17dab4 amt=₹1164.00 date=2026-06-10 inv_id=1b05c972-392d-4442-aaef-fdd02a549ce0 needs_relinking=False <-- different id
+      pay ecaa015a-8d4c-4afe-887e-ca6581248461 amt=₹138.10 date=2026-05-25 inv_id=a647afd2-10e2-45c7-a5c1-cd4f4229d186 needs_relinking=False <-- points at this id
+      pay 42f61357-cf8a-44f8-aa0a-846be1dc5e52 amt=₹700.00 date=2026-05-13 inv_id=a647afd2-10e2-45c7-a5c1-cd4f4229d186 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (14)
+      CN CN-JAI-0135 amt=₹34.00 src=- rev=- status=adjusted id=550f5f1d-051d-44b7-945f-e151794452ff
+      CN CN-JAI-0134 amt=₹34.00 src=- rev=- status=adjusted id=dcd26b80-61b0-4a2d-be34-ed8ddb4991cb
+      CN CN-JAI-0130 amt=₹8.50 src=- rev=- status=adjusted id=a8b54053-ca91-48aa-b7cf-ca5c8dc72aff
+      CN CN-JAI-0129 amt=₹8.50 src=- rev=- status=adjusted id=5f17089d-9529-4604-9153-306debc5e1d3
+      CN CN-JAI-0128 amt=₹17.00 src=- rev=- status=adjusted id=5ebc9fc5-c1e5-4517-9842-73433f6046c0
+      CN CN-JAI-0127 amt=₹17.00 src=- rev=- status=adjusted id=4df7d367-708a-4bb7-bd8f-c48a236d8bca
+      CN CN-JAI-0126 amt=₹42.50 src=- rev=- status=adjusted id=59c9fe19-271d-4d50-8427-048f5c56b3aa
+      CN CN-JAI-0125 amt=₹8.50 src=- rev=- status=adjusted id=8448a1b2-49d1-471b-a260-0aa3f75f626a
+      CN CN-JAI-0124 amt=₹21.25 src=- rev=- status=adjusted id=8c9354a2-b46c-4c3f-a0f4-f544d04593d7
+      CN CN-JAI-0123 amt=₹8.50 src=- rev=- status=adjusted id=622fa947-9a27-4a36-97a1-adbf8b7f49b2
+      CN CN-JAI-0122 amt=₹17.00 src=- rev=- status=adjusted id=c6a40c51-a8ae-42a4-aea2-1555aebdc867
+      CN CN-JAI-0121 amt=₹17.00 src=- rev=- status=adjusted id=62ddbc23-72b7-47c5-b752-9e80faff6c7d
+      CN CN-JAI-0120 amt=₹42.50 src=- rev=- status=adjusted id=c0670f31-9fb5-4c36-8db6-317f876e0704
+      CN CN-JAI-0119 amt=₹21.25 src=- rev=- status=adjusted id=cf5d23b7-6578-4434-8a34-1d79cb1a0d8d
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[14] invoice_number = RET-INV-15MAY2026-003   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 8805a494-ed46-4cdf-bc14-7d33b74d23f8
+  retailer_id     : f77940fb-3852-4155-9ad1-d90e5d7120ab
+  retailer_name   : Lucky
+  invoice_date    : 2026-05-15
+  net_payable     : ₹561.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹561.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-15
+  dispatch_ids    : ['d5e35ee1-f06c-48cf-9f6c-cb1eabff0c2e']
+      dispatch d5e35ee1-f06c-48cf-9f6c-cb1eabff0c2e date=2026-05-15 inv_id=8805a494-ed46-4cdf-bc14-7d33b74d23f8 inv_no=RET-INV-15MAY2026-003 <-- points at this id
+  payments (4)
+      pay 213de66c-74f8-4e18-86ee-3bc8af5ed530 amt=₹676.00 date=2026-06-10 inv_id=3a287609-128e-48ca-86e7-2c33affe6cc0 needs_relinking=False <-- different id
+      pay 21ec7028-2986-4c9f-bdcb-801760acb482 amt=₹311.00 date=2026-05-25 inv_id=8805a494-ed46-4cdf-bc14-7d33b74d23f8 needs_relinking=False <-- points at this id
+      pay bd325fee-18f9-49bd-9020-75e3eba68178 amt=₹500.00 date=2026-05-16 inv_id=3a287609-128e-48ca-86e7-2c33affe6cc0 needs_relinking=False <-- different id
+      pay 1ffda200-57da-4bff-90b3-3dc7233cac51 amt=₹250.00 date=2026-05-15 inv_id=8805a494-ed46-4cdf-bc14-7d33b74d23f8 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (1)
+      CN CN-JAI-0136 amt=₹21.25 src=- rev=- status=adjusted id=e05657bf-12fd-4e0d-bec0-0400ad7390cb
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 3a287609-128e-48ca-86e7-2c33affe6cc0
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-05-15
+  net_payable     : ₹1176.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹1176.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-15
+  dispatch_ids    : ['4e5e3144-34ba-420f-9fec-5d9dffd63cf9']
+      dispatch 4e5e3144-34ba-420f-9fec-5d9dffd63cf9 date=2026-05-15 inv_id=3a287609-128e-48ca-86e7-2c33affe6cc0 inv_no=RET-INV-15MAY2026-003 <-- points at this id
+  payments (4)
+      pay 213de66c-74f8-4e18-86ee-3bc8af5ed530 amt=₹676.00 date=2026-06-10 inv_id=3a287609-128e-48ca-86e7-2c33affe6cc0 needs_relinking=False <-- points at this id
+      pay 21ec7028-2986-4c9f-bdcb-801760acb482 amt=₹311.00 date=2026-05-25 inv_id=8805a494-ed46-4cdf-bc14-7d33b74d23f8 needs_relinking=False <-- different id
+      pay bd325fee-18f9-49bd-9020-75e3eba68178 amt=₹500.00 date=2026-05-16 inv_id=3a287609-128e-48ca-86e7-2c33affe6cc0 needs_relinking=False <-- points at this id
+      pay 1ffda200-57da-4bff-90b3-3dc7233cac51 amt=₹250.00 date=2026-05-15 inv_id=8805a494-ed46-4cdf-bc14-7d33b74d23f8 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-JAI-0136 amt=₹21.25 src=- rev=- status=adjusted id=e05657bf-12fd-4e0d-bec0-0400ad7390cb
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[15] invoice_number = RET-INV-19MAY2026-003   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628
+  retailer_id     : d36a4f17-bed0-4d8e-bb35-3e83825a0ce8
+  retailer_name   : G D Enterprises
+  invoice_date    : 2026-05-19
+  net_payable     : ₹1776.50
+  final_payable   : ₹0.00
+  paid_amount     : ₹2375.75
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-19
+  dispatch_ids    : ['e7e244c9-f3c4-46fc-8418-8924cc31381d', '30dbf7eb-43a4-4a56-9aa6-0a646727ed52']
+      dispatch 30dbf7eb-43a4-4a56-9aa6-0a646727ed52 date=2026-05-19 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 inv_no=RET-INV-19MAY2026-003 <-- points at this id
+      dispatch e7e244c9-f3c4-46fc-8418-8924cc31381d date=2026-05-19 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 inv_no=RET-INV-19MAY2026-003 <-- points at this id
+  payments (5)
+      pay 2a947189-85c2-46b1-a0ac-1574fa6967f7 amt=₹535.50 date=2026-07-18 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- points at this id
+      pay 834eae16-7919-414f-b525-72e99fa9c8c7 amt=₹354.00 date=2026-06-10 inv_id=c7ae9b5b-2991-4d10-bc5b-4dc8275206cc needs_relinking=False <-- different id
+      pay 56f5769c-549a-4f1a-b4b4-87827cafb2d1 amt=₹673.25 date=2026-05-28 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- points at this id
+      pay e8c025f7-c347-46a0-a19f-26145bb4e53b amt=₹738.00 date=2026-05-20 inv_id=c7ae9b5b-2991-4d10-bc5b-4dc8275206cc needs_relinking=False <-- different id
+      pay f2e89c4b-c8b2-47bc-98a2-1477e844b9cb amt=₹1167.00 date=2026-05-20 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (2)
+      CN CN-SAV-0026 amt=₹12.75 src=- rev=- status=adjusted id=69d7a891-4b64-4273-9461-01d80837f1af
+      CN CN-SAV-0013 amt=₹51.00 src=- rev=- status=adjusted id=1ffed86e-775e-4882-8624-a9a80d5c2da2
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : c7ae9b5b-2991-4d10-bc5b-4dc8275206cc
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-05-19
+  net_payable     : ₹1092.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹1092.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-19
+  dispatch_ids    : ['7bd25848-8268-41ff-842a-20ba95845212']
+      dispatch 7bd25848-8268-41ff-842a-20ba95845212 date=2026-05-19 inv_id=c7ae9b5b-2991-4d10-bc5b-4dc8275206cc inv_no=RET-INV-19MAY2026-003 <-- points at this id
+  payments (5)
+      pay 2a947189-85c2-46b1-a0ac-1574fa6967f7 amt=₹535.50 date=2026-07-18 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- different id
+      pay 834eae16-7919-414f-b525-72e99fa9c8c7 amt=₹354.00 date=2026-06-10 inv_id=c7ae9b5b-2991-4d10-bc5b-4dc8275206cc needs_relinking=False <-- points at this id
+      pay 56f5769c-549a-4f1a-b4b4-87827cafb2d1 amt=₹673.25 date=2026-05-28 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- different id
+      pay e8c025f7-c347-46a0-a19f-26145bb4e53b amt=₹738.00 date=2026-05-20 inv_id=c7ae9b5b-2991-4d10-bc5b-4dc8275206cc needs_relinking=False <-- points at this id
+      pay f2e89c4b-c8b2-47bc-98a2-1477e844b9cb amt=₹1167.00 date=2026-05-20 inv_id=c1a8a3f7-bd0f-4ff9-a05d-bd7abd5d3628 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (2)
+      CN CN-SAV-0026 amt=₹12.75 src=- rev=- status=adjusted id=69d7a891-4b64-4273-9461-01d80837f1af
+      CN CN-SAV-0013 amt=₹51.00 src=- rev=- status=adjusted id=1ffed86e-775e-4882-8624-a9a80d5c2da2
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[16] invoice_number = RET-INV-20MAY2026-001   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 97936845-4df2-42e2-9483-d5ce889c891e
+  retailer_id     : 17b601bc-7cd8-4941-b7e2-e6edc860a8c8
+  retailer_name   : Rohan
+  invoice_date    : 2026-05-20
+  net_payable     : ₹97.75
+  final_payable   : ₹0.00
+  paid_amount     : ₹127.50
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-20
+  dispatch_ids    : ['fd0be93e-d949-43f8-b007-487a34477872']
+      dispatch fd0be93e-d949-43f8-b007-487a34477872 date=2026-05-20 inv_id=97936845-4df2-42e2-9483-d5ce889c891e inv_no=RET-INV-20MAY2026-001 <-- points at this id
+  payments (4)
+      pay da907ec8-4de6-4624-8ea2-7b48c05b5e3b amt=₹29.75 date=2026-07-28 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- points at this id
+      pay 7449337a-9f80-472e-b218-943900dbe5c9 amt=₹34.01 date=2026-06-12 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- points at this id
+      pay 78f12067-ca9d-4119-aee2-1de8e1ed1a95 amt=₹607.75 date=2026-05-25 inv_id=a4e23feb-2eb1-458a-8289-50453888d5b2 needs_relinking=False <-- different id
+      pay cb4c47bd-d48d-4f74-bec3-f44fb64741c0 amt=₹63.74 date=2026-05-23 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (1)
+      CN CN-JAI-0142 amt=₹17.00 src=- rev=- status=adjusted id=a09f5107-0ba4-468d-a280-e25870799252
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : a4e23feb-2eb1-458a-8289-50453888d5b2
+  retailer_id     : f77940fb-3852-4155-9ad1-d90e5d7120ab
+  retailer_name   : Lucky
+  invoice_date    : 2026-05-19
+  net_payable     : ₹607.75
+  final_payable   : ₹0.00
+  paid_amount     : ₹607.75
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-20
+  dispatch_ids    : ['37188921-6d11-4178-9f14-c98b0dd31a73', '74cd2295-8c53-47d7-8921-641b77d4f008']
+      dispatch 74cd2295-8c53-47d7-8921-641b77d4f008 date=2026-05-19 inv_id=a4e23feb-2eb1-458a-8289-50453888d5b2 inv_no=RET-INV-20MAY2026-001 <-- points at this id
+      dispatch 37188921-6d11-4178-9f14-c98b0dd31a73 date=2026-05-19 inv_id=a4e23feb-2eb1-458a-8289-50453888d5b2 inv_no=RET-INV-20MAY2026-001 <-- points at this id
+  payments (4)
+      pay da907ec8-4de6-4624-8ea2-7b48c05b5e3b amt=₹29.75 date=2026-07-28 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- different id
+      pay 7449337a-9f80-472e-b218-943900dbe5c9 amt=₹34.01 date=2026-06-12 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- different id
+      pay 78f12067-ca9d-4119-aee2-1de8e1ed1a95 amt=₹607.75 date=2026-05-25 inv_id=a4e23feb-2eb1-458a-8289-50453888d5b2 needs_relinking=False <-- points at this id
+      pay cb4c47bd-d48d-4f74-bec3-f44fb64741c0 amt=₹63.74 date=2026-05-23 inv_id=97936845-4df2-42e2-9483-d5ce889c891e needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-JAI-0142 amt=₹17.00 src=- rev=- status=adjusted id=a09f5107-0ba4-468d-a280-e25870799252
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[17] invoice_number = RET-INV-20MAY2026-004   (3 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 5e3ff1f6-e076-4221-941a-9d3135874854
+  retailer_id     : d36a4f17-bed0-4d8e-bb35-3e83825a0ce8
+  retailer_name   : Sonaji Kharat
+  invoice_date    : 2026-05-20
+  net_payable     : ₹365.50
+  final_payable   : ₹0.00
+  paid_amount     : ₹654.50
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-20
+  dispatch_ids    : ['ccae5f64-b90e-4d44-9d1b-61cd9c4659ce', 'fa232878-6e78-46fe-9928-335573fe1e53']
+      dispatch fa232878-6e78-46fe-9928-335573fe1e53 date=2026-05-20 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 inv_no=RET-INV-20MAY2026-004 <-- points at this id
+      dispatch ccae5f64-b90e-4d44-9d1b-61cd9c4659ce date=2026-05-20 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 inv_no=RET-INV-20MAY2026-004 <-- points at this id
+  payments (7)
+      pay c7fee6ea-4c92-4794-a4b6-9d9feee61084 amt=₹178.50 date=2026-07-18 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- points at this id
+      pay c52ee064-b53b-4cb1-92ae-8e52214b661e amt=₹348.00 date=2026-06-10 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- different id
+      pay d831889d-aafe-48de-b4d0-73e7aef67425 amt=₹149.00 date=2026-05-28 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- points at this id
+      pay 6d663d71-da76-4a6d-a41b-b0d19cb7f4e2 amt=₹282.75 date=2026-05-27 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- different id
+      pay d60459eb-c52e-4163-bd1c-f18c433f1ae8 amt=₹244.25 date=2026-05-25 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- different id
+      pay 3012392e-d237-40a8-aa14-d9cb051a4871 amt=₹764.00 date=2026-05-20 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- different id
+      pay d44af8af-3b57-4211-8138-ddf2be4e4a1e amt=₹327.00 date=2026-05-20 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (1)
+      CN CN-SAV-0002 amt=₹68.00 src=excess_payment rev=- status=adjusted id=ebeecc32-9e6b-43e8-b553-6e7513171a72
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : a1035ca8-6bce-4fdd-a31b-8cdd1f357182
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-05-20
+  net_payable     : ₹1112.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹1112.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-20
+  dispatch_ids    : ['ddfe46f5-c726-45b8-8ffa-060567c2aac4', 'a1aef98a-36df-42c2-8715-f3a997a6e493']
+      dispatch ddfe46f5-c726-45b8-8ffa-060567c2aac4 date=2026-05-20 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 inv_no=RET-INV-20MAY2026-004 <-- points at this id
+      dispatch a1aef98a-36df-42c2-8715-f3a997a6e493 date=2026-05-20 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 inv_no=RET-INV-20MAY2026-004 <-- points at this id
+  payments (7)
+      pay c7fee6ea-4c92-4794-a4b6-9d9feee61084 amt=₹178.50 date=2026-07-18 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+      pay c52ee064-b53b-4cb1-92ae-8e52214b661e amt=₹348.00 date=2026-06-10 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- points at this id
+      pay d831889d-aafe-48de-b4d0-73e7aef67425 amt=₹149.00 date=2026-05-28 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+      pay 6d663d71-da76-4a6d-a41b-b0d19cb7f4e2 amt=₹282.75 date=2026-05-27 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- different id
+      pay d60459eb-c52e-4163-bd1c-f18c433f1ae8 amt=₹244.25 date=2026-05-25 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- different id
+      pay 3012392e-d237-40a8-aa14-d9cb051a4871 amt=₹764.00 date=2026-05-20 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- points at this id
+      pay d44af8af-3b57-4211-8138-ddf2be4e4a1e amt=₹327.00 date=2026-05-20 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-SAV-0002 amt=₹68.00 src=excess_payment rev=- status=adjusted id=ebeecc32-9e6b-43e8-b553-6e7513171a72
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 4bfa20a7-d6fe-4e8f-b122-976a8a59ea88
+  retailer_id     : f77940fb-3852-4155-9ad1-d90e5d7120ab
+  retailer_name   : Lucky
+  invoice_date    : 2026-05-20
+  net_payable     : ₹527.00
+  final_payable   : ₹0.00
+  paid_amount     : ₹527.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-05-20
+  dispatch_ids    : ['3462c99e-d320-4ac0-91d0-1c75b99708f5']
+      dispatch 3462c99e-d320-4ac0-91d0-1c75b99708f5 date=2026-05-20 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 inv_no=RET-INV-20MAY2026-004 <-- points at this id
+  payments (7)
+      pay c7fee6ea-4c92-4794-a4b6-9d9feee61084 amt=₹178.50 date=2026-07-18 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+      pay c52ee064-b53b-4cb1-92ae-8e52214b661e amt=₹348.00 date=2026-06-10 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- different id
+      pay d831889d-aafe-48de-b4d0-73e7aef67425 amt=₹149.00 date=2026-05-28 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+      pay 6d663d71-da76-4a6d-a41b-b0d19cb7f4e2 amt=₹282.75 date=2026-05-27 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- points at this id
+      pay d60459eb-c52e-4163-bd1c-f18c433f1ae8 amt=₹244.25 date=2026-05-25 inv_id=4bfa20a7-d6fe-4e8f-b122-976a8a59ea88 needs_relinking=False <-- points at this id
+      pay 3012392e-d237-40a8-aa14-d9cb051a4871 amt=₹764.00 date=2026-05-20 inv_id=a1035ca8-6bce-4fdd-a31b-8cdd1f357182 needs_relinking=False <-- different id
+      pay d44af8af-3b57-4211-8138-ddf2be4e4a1e amt=₹327.00 date=2026-05-20 inv_id=5e3ff1f6-e076-4221-941a-9d3135874854 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-SAV-0002 amt=₹68.00 src=excess_payment rev=- status=adjusted id=ebeecc32-9e6b-43e8-b553-6e7513171a72
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[18] invoice_number = RET-INV-28APR2026-002   (3 copies)
+------------------------------------------------------------------------------------------
+
+  id              : b3dfe854-1a1d-4ffd-8361-7ee4cf4e2c80
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-04-12
+  net_payable     : ₹759.20
+  final_payable   : ₹0.00
+  paid_amount     : ₹771.20
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-28
+  dispatch_ids    : ['5821ded2-0b2b-4c22-a381-3f7e4362a2fe']
+      dispatch 5821ded2-0b2b-4c22-a381-3f7e4362a2fe date=2026-04-12 inv_id=b3dfe854-1a1d-4ffd-8361-7ee4cf4e2c80 inv_no=RET-INV-28APR2026-002 <-- points at this id
+  payments (3)
+      pay 2b9aa16b-9bfc-4ee3-8ed2-72ed6fb0818b amt=₹771.20 date=2026-05-03 inv_id=b3dfe854-1a1d-4ffd-8361-7ee4cf4e2c80 needs_relinking=False <-- points at this id
+      pay 9b42b177-016b-4335-beee-01f7d81a049f amt=₹1241.60 date=2026-05-03 inv_id=7b2948d6-bf1d-427a-b0da-0c6102d614f1 needs_relinking=False <-- different id
+      pay bef98137-31f8-4ad2-9cda-25616a795a49 amt=₹1560.80 date=2026-05-03 inv_id=11dd17e4-9ffb-48b0-b805-8eb8c4d5028e needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-TAM-0001 amt=₹12.00 src=excess_payment rev=- status=adjusted id=5fc2f6ef-caa7-4d03-881f-3d0fad2392b2
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 7b2948d6-bf1d-427a-b0da-0c6102d614f1
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-04-11
+  net_payable     : ₹1241.60
+  final_payable   : ₹0.00
+  paid_amount     : ₹1241.60
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-28
+  dispatch_ids    : ['a80c0e71-911f-4c34-80d3-2f03bd2d6849']
+      dispatch a80c0e71-911f-4c34-80d3-2f03bd2d6849 date=2026-04-11 inv_id=7b2948d6-bf1d-427a-b0da-0c6102d614f1 inv_no=RET-INV-28APR2026-002 <-- points at this id
+  payments (3)
+      pay 2b9aa16b-9bfc-4ee3-8ed2-72ed6fb0818b amt=₹771.20 date=2026-05-03 inv_id=b3dfe854-1a1d-4ffd-8361-7ee4cf4e2c80 needs_relinking=False <-- different id
+      pay 9b42b177-016b-4335-beee-01f7d81a049f amt=₹1241.60 date=2026-05-03 inv_id=7b2948d6-bf1d-427a-b0da-0c6102d614f1 needs_relinking=False <-- points at this id
+      pay bef98137-31f8-4ad2-9cda-25616a795a49 amt=₹1560.80 date=2026-05-03 inv_id=11dd17e4-9ffb-48b0-b805-8eb8c4d5028e needs_relinking=False <-- different id
+  credit_notes created-from this invoice (1)
+      CN CN-TAM-0001 amt=₹12.00 src=excess_payment rev=- status=adjusted id=5fc2f6ef-caa7-4d03-881f-3d0fad2392b2
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 11dd17e4-9ffb-48b0-b805-8eb8c4d5028e
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Ghisendra Choudhary
+  invoice_date    : 2026-04-03
+  net_payable     : ₹1560.80
+  final_payable   : ₹0.00
+  paid_amount     : ₹1560.80
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-04-28
+  dispatch_ids    : ['51375940-fadc-472e-8996-b4a632a478fd']
+      dispatch 51375940-fadc-472e-8996-b4a632a478fd date=2026-04-03 inv_id=11dd17e4-9ffb-48b0-b805-8eb8c4d5028e inv_no=RET-INV-28APR2026-002 <-- points at this id
+  payments (3)
+      pay 2b9aa16b-9bfc-4ee3-8ed2-72ed6fb0818b amt=₹771.20 date=2026-05-03 inv_id=b3dfe854-1a1d-4ffd-8361-7ee4cf4e2c80 needs_relinking=False <-- different id
+      pay 9b42b177-016b-4335-beee-01f7d81a049f amt=₹1241.60 date=2026-05-03 inv_id=7b2948d6-bf1d-427a-b0da-0c6102d614f1 needs_relinking=False <-- different id
+      pay bef98137-31f8-4ad2-9cda-25616a795a49 amt=₹1560.80 date=2026-05-03 inv_id=11dd17e4-9ffb-48b0-b805-8eb8c4d5028e needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (1)
+      CN CN-TAM-0001 amt=₹12.00 src=excess_payment rev=- status=adjusted id=5fc2f6ef-caa7-4d03-881f-3d0fad2392b2
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[19] invoice_number = RIV-INV-14SEP2026-005   (4 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 9b88e62a-afcf-47f2-8d92-f7db5bec95a0
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-17
+  net_payable     : ₹130.00
+  final_payable   : ₹130.00
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['3041dfbc-41e8-4e82-847c-8e9a25275d1c']
+      dispatch 3041dfbc-41e8-4e82-847c-8e9a25275d1c date=2026-06-16 inv_id=9b88e62a-afcf-47f2-8d92-f7db5bec95a0 inv_no=RIV-INV-14SEP2026-005 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 92c11c8b-60b5-46e0-b8b6-58359cb1f0b6
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-16
+  net_payable     : ₹130.00
+  final_payable   : ₹130.00
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['30d035d4-4a1a-4671-99c7-a515877579a9']
+      dispatch 30d035d4-4a1a-4671-99c7-a515877579a9 date=2026-06-16 inv_id=92c11c8b-60b5-46e0-b8b6-58359cb1f0b6 inv_no=RIV-INV-14SEP2026-005 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 9130d48f-6dc0-46be-84df-80433893c392
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-15
+  net_payable     : ₹130.00
+  final_payable   : ₹130.00
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['c1e0f59e-c58d-45cb-aa95-13091a09a09f']
+      dispatch c1e0f59e-c58d-45cb-aa95-13091a09a09f date=2026-06-16 inv_id=9130d48f-6dc0-46be-84df-80433893c392 inv_no=RIV-INV-14SEP2026-005 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : f671d11c-9bf6-49ae-a1c9-6acb033ab117
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-12
+  net_payable     : ₹130.00
+  final_payable   : ₹130.00
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['e2d6d70c-430b-4473-86c4-5a342633ee18']
+      dispatch e2d6d70c-430b-4473-86c4-5a342633ee18 date=2026-06-16 inv_id=f671d11c-9bf6-49ae-a1c9-6acb033ab117 inv_no=RIV-INV-14SEP2026-005 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[20] invoice_number = RIV-INV-14SEP2026-012   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : fdeb7de9-ce2e-40f9-b207-b0d22449fb4d
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-23
+  net_payable     : ₹132.30
+  final_payable   : ₹132.30
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['f757f63e-44ce-4ccb-afd4-5cdde57bf98c']
+      dispatch f757f63e-44ce-4ccb-afd4-5cdde57bf98c date=2026-06-22 inv_id=fdeb7de9-ce2e-40f9-b207-b0d22449fb4d inv_no=RIV-INV-14SEP2026-012 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : a776bdab-982b-40b7-95f8-aef0ee26bcab
+  retailer_id     : 38d3ab3a-a0a3-40c5-b5ce-226c8fde97ea
+  retailer_name   : Riva Vegetables
+  invoice_date    : 2026-06-22
+  net_payable     : ₹132.30
+  final_payable   : ₹132.30
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : True  rev=0
+  created_at      : 2026-09-14
+  dispatch_ids    : ['a536098f-0070-4e64-86e2-fde1733fb052']
+      dispatch a536098f-0070-4e64-86e2-fde1733fb052 date=2026-06-22 inv_id=a776bdab-982b-40b7-95f8-aef0ee26bcab inv_no=RIV-INV-14SEP2026-012 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+------------------------------------------------------------------------------------------
+[21] invoice_number = TAM-INV-14AUG2026-004   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 5a120b2a-fc55-4dec-bcd4-d7e022dc33af
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Tamanna Mart
+  invoice_date    : 2026-08-14
+  net_payable     : ₹3260.00
+  final_payable   : ₹3540.00
+  paid_amount     : ₹3260.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-15
+  dispatch_ids    : ['99b8f8a8-b021-46d7-aa5c-033f61ba136e']
+      dispatch 99b8f8a8-b021-46d7-aa5c-033f61ba136e date=2026-08-14 inv_id=5a120b2a-fc55-4dec-bcd4-d7e022dc33af inv_no=TAM-INV-14AUG2026-004 <-- points at this id
+  payments (3)
+      pay 0585ee10-e1ea-45d0-a972-d39bd35af2bd amt=₹293.20 date=2026-08-31 inv_id=5a120b2a-fc55-4dec-bcd4-d7e022dc33af needs_relinking=False <-- points at this id
+      pay 0e67c252-52b4-4bbf-b9fb-72535b60ab41 amt=₹2966.80 date=2026-08-24 inv_id=5a120b2a-fc55-4dec-bcd4-d7e022dc33af needs_relinking=False <-- points at this id
+      pay b4111682-6d40-4a57-8f20-481a6affec16 amt=₹2075.20 date=2026-08-24 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (0)
+
+  id              : 38f99130-8c93-4d5f-94dd-2239d01fe398
+  retailer_id     : a400f104-b0da-475e-af07-dd6d0d8776e9
+  retailer_name   : Tamanna Mart
+  invoice_date    : 2026-08-13
+  net_payable     : ₹2003.20
+  final_payable   : ₹2512.80
+  paid_amount     : ₹2075.20
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-08-14
+  dispatch_ids    : ['5bf0912c-1d36-4024-a274-3c8abec42354', '98bb4faf-e0ba-432d-8eee-8eb47fe1d18b', '1d18cdc8-6992-4a20-bcdc-de14c10a1555', '08f69b80-640f-4a0c-bd81-d03b1d9fb397']
+      dispatch 5bf0912c-1d36-4024-a274-3c8abec42354 date=2026-08-13 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 inv_no=TAM-INV-14AUG2026-004 <-- points at this id
+      dispatch 98bb4faf-e0ba-432d-8eee-8eb47fe1d18b date=2026-08-13 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 inv_no=TAM-INV-14AUG2026-004 <-- points at this id
+      dispatch 1d18cdc8-6992-4a20-bcdc-de14c10a1555 date=2026-08-13 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 inv_no=TAM-INV-14AUG2026-004 <-- points at this id
+      dispatch 08f69b80-640f-4a0c-bd81-d03b1d9fb397 date=2026-08-13 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 inv_no=TAM-INV-14AUG2026-004 <-- points at this id
+  payments (3)
+      pay 0585ee10-e1ea-45d0-a972-d39bd35af2bd amt=₹293.20 date=2026-08-31 inv_id=5a120b2a-fc55-4dec-bcd4-d7e022dc33af needs_relinking=False <-- different id
+      pay 0e67c252-52b4-4bbf-b9fb-72535b60ab41 amt=₹2966.80 date=2026-08-24 inv_id=5a120b2a-fc55-4dec-bcd4-d7e022dc33af needs_relinking=False <-- different id
+      pay b4111682-6d40-4a57-8f20-481a6affec16 amt=₹2075.20 date=2026-08-24 inv_id=38f99130-8c93-4d5f-94dd-2239d01fe398 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (0)
+  credit_notes adjusted-into this invoice id (1)
+      CN CN-TAM-0049 amt=₹120.00 status=adjusted id=a36df9bd-7243-4cb0-9500-4852979dbd2c
+
+------------------------------------------------------------------------------------------
+[22] invoice_number = WEL-INV-02OCT2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : b195186a-51cf-4d92-92ca-14e2f3d5ba8a
+  retailer_id     : 823d9722-94b6-4c87-a8f0-c2ad32cbf8de
+  retailer_name   : Welcome Supermart Mhalunge
+  invoice_date    : 2026-10-02
+  net_payable     : ₹4163.20
+  final_payable   : ₹3692.80
+  paid_amount     : ₹3692.80
+  status          : paid
+  is_revised      : True  rev=0
+  created_at      : 2026-10-02
+  dispatch_ids    : ['8265a3b9-8400-441f-9769-acc039d0469a']
+      dispatch 8265a3b9-8400-441f-9769-acc039d0469a date=2026-10-02 inv_id=b195186a-51cf-4d92-92ca-14e2f3d5ba8a inv_no=WEL-INV-02OCT2026-002 <-- points at this id
+  payments (2)
+      pay b3986c61-0565-4dd9-a025-b94901e7cb59 amt=₹3692.80 date=2026-10-23 inv_id=b195186a-51cf-4d92-92ca-14e2f3d5ba8a needs_relinking=False <-- points at this id
+      pay e2091606-0e85-4851-89a1-db0fd6ebc216 amt=₹2592.00 date=2026-10-19 inv_id=d97061ac-f5c8-49ac-bdd3-67dd9cd63b16 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (43)
+      CN CN-WEL-1043 amt=₹56.00 src=- rev=- status=adjusted id=c78fce7d-f943-4824-bc07-dea802f43453
+      CN CN-WEL-1042 amt=₹28.00 src=- rev=- status=adjusted id=3e2c16b1-c5e2-4fcb-8d23-b89c08428d7a
+      CN CN-WEL-1040 amt=₹84.00 src=- rev=- status=adjusted id=84b6f0b8-a13e-4f50-9afb-eeb0d05038a4
+      CN CN-WEL-1034 amt=₹24.00 src=- rev=- status=adjusted id=02ad40b4-327d-43d5-bf74-8db7f029853e
+      CN CN-WEL-1025 amt=₹24.00 src=- rev=- status=adjusted id=b5d497a2-3e61-4ebc-8427-fabbe9298fa9
+      CN CN-WEL-1021 amt=₹24.00 src=- rev=- status=adjusted id=294ee643-dd81-43a1-815c-f547afacd9f1
+      CN CN-WEL-0998 amt=₹28.00 src=- rev=- status=adjusted id=02c531d4-7bf4-44e9-a889-8924f7f9d8f6
+      CN CN-WEL-0971 amt=₹16.00 src=- rev=- status=adjusted id=5ac64587-22fa-4645-93b2-deb39c971bee
+      CN CN-WEL-0970 amt=₹24.00 src=- rev=- status=adjusted id=2f07b50b-052e-4c0b-bb2d-35a755a3b321
+      CN CN-WEL-0952 amt=₹60.80 src=- rev=- status=adjusted id=08dc7899-95f6-4d9e-a4d0-49495f0adb0a
+      CN CN-WEL-0951 amt=₹20.00 src=- rev=- status=adjusted id=c7bd703e-c1ca-48ab-b1b0-b9835dc19370
+      CN CN-WEL-0947 amt=₹24.00 src=- rev=- status=adjusted id=2f1c0e58-a9e2-4ca6-9fef-72f74bd5ab55
+      CN CN-WEL-0928 amt=₹24.00 src=- rev=- status=adjusted id=3fc93734-ee41-4d94-9ece-ce7c299a4797
+      CN CN-WEL-0927 amt=₹40.00 src=- rev=- status=adjusted id=75f7f27e-0d33-4f61-ac16-9b8a542e5a7b
+      CN CN-WEL-0926 amt=₹28.00 src=- rev=- status=adjusted id=06aa449d-a40a-462d-b0b6-e3efa564989d
+      CN CN-WEL-0925 amt=₹24.00 src=- rev=- status=adjusted id=99844a7a-4b53-458d-8b76-4cc1babe64ee
+      CN CN-WEL-0920 amt=₹16.00 src=- rev=- status=adjusted id=ebf0eb8c-2576-4578-8750-fb38b7bf126e
+      CN CN-WEL-0918 amt=₹40.00 src=- rev=- status=adjusted id=bb73aa24-1354-48dd-b41c-d654d4bf1607
+      CN CN-WEL-0911 amt=₹204.00 src=- rev=- status=adjusted id=68e13ab6-d6dc-4785-8e0b-dea00ff9f51e
+      CN CN-WEL-0907 amt=₹60.00 src=- rev=- status=adjusted id=0d9ea565-9bf8-46bb-b0fd-115c3defeb3c
+      CN CN-WEL-0906 amt=₹28.00 src=- rev=- status=adjusted id=2a7517ca-9ff0-4f6d-8911-49bceb3c27b6
+      CN CN-WEL-0896 amt=₹48.00 src=- rev=- status=adjusted id=ca2303ed-ad08-4733-838f-7b7d1d52ba59
+      CN CN-WEL-0891 amt=₹56.00 src=- rev=- status=adjusted id=288e5ba2-ba59-48b9-aee4-d9f80a7b0f7a
+      CN CN-WEL-0887 amt=₹28.00 src=- rev=- status=adjusted id=482be443-cd14-495a-a32c-c2c79b4322a2
+      CN CN-WEL-0877 amt=₹56.00 src=- rev=- status=adjusted id=a804b210-278c-4cc7-b450-1341a46d4f15
+      CN CN-WEL-0874 amt=₹44.00 src=- rev=- status=adjusted id=a09cc2bd-f9d4-4515-9fa3-6cccf45beb72
+      CN CN-WEL-0871 amt=₹32.00 src=- rev=- status=adjusted id=b215d01b-5f90-47d2-bc9b-6fdddab2ea47
+      CN CN-WEL-0867 amt=₹56.00 src=- rev=- status=adjusted id=dde5f7cd-2184-432f-92e2-b3c34134942d
+      CN CN-WEL-0862 amt=₹14.40 src=- rev=- status=adjusted id=c31fab55-ee4b-43fb-8655-76b82995c046
+      CN CN-WEL-0855 amt=₹48.00 src=- rev=- status=adjusted id=75e7086f-1077-47f8-9ad2-19b17878f04a
+      CN CN-WEL-0853 amt=₹112.00 src=- rev=- status=adjusted id=c21d6488-a6d4-49a7-ac01-7682619bbdd8
+      CN CN-WEL-0826 amt=₹56.00 src=- rev=- status=adjusted id=73bf445d-4f86-414e-89e5-e19b7100b054
+      CN CN-WEL-0825 amt=₹32.00 src=- rev=- status=adjusted id=5d082d8d-c110-4898-99d0-7eeaf008fd66
+      CN CN-WEL-0819 amt=₹14.40 src=- rev=- status=adjusted id=d80fac20-fab5-4c6b-a3e2-84a0065d5f37
+      CN CN-WEL-0818 amt=₹16.00 src=- rev=- status=adjusted id=df946679-05f0-4f6f-9475-39e9226bcf58
+      CN CN-WEL-0815 amt=₹30.40 src=- rev=- status=adjusted id=5b9bc5af-c955-4a5b-8061-0f23baff09d8
+      CN CN-WEL-0813 amt=₹9.60 src=- rev=- status=adjusted id=30feef13-d283-447d-a496-a9fbefa77fcb
+      CN CN-WEL-0804 amt=₹22.40 src=- rev=- status=adjusted id=f68d7e58-207a-420f-8875-4d057f6296bb
+      CN CN-WEL-0803 amt=₹16.00 src=- rev=- status=adjusted id=49751a81-888f-4a0e-b02b-e72584e26997
+      CN CN-WEL-0800 amt=₹28.00 src=- rev=- status=adjusted id=56c9fbd4-f78a-417b-bde0-1df226636c3b
+      CN CN-WEL-0791 amt=₹128.00 src=- rev=- status=adjusted id=fc490155-a403-4206-af5b-6ee79f27800a
+      CN CN-WEL-0783 amt=₹9.60 src=- rev=- status=adjusted id=24cddc6d-42fd-45e9-ab2c-7b6576ad5cfb
+      CN CN-WEL-0781 amt=₹28.00 src=- rev=- status=adjusted id=12c8fdbb-bc9d-4bb1-9e52-f78c2aeb407b
+  credit_notes adjusted-into this invoice id (8)
+      CN CN-WEL-0759 amt=₹12.00 status=adjusted id=e19f274c-8c21-489d-baa6-14b56ac6c5e5
+      CN CN-WEL-0758 amt=₹16.00 status=adjusted id=b341f0e0-adec-4f75-a235-96cc36e0f360
+      CN CN-WEL-0757 amt=₹8.00 status=adjusted id=6625b750-961b-43cc-abeb-b868e2406137
+      CN CN-WEL-0756 amt=₹24.00 status=adjusted id=3c58ce3c-70a2-4660-b81e-75f0e612463b
+      CN CN-WEL-0755 amt=₹40.00 status=adjusted id=f470c941-634a-4f5e-91cf-b5386342c525
+      CN CN-WEL-0754 amt=₹230.40 status=adjusted id=bf9b6f57-efac-4798-8de1-68543d9308e6
+      CN CN-WEL-0753 amt=₹84.00 status=adjusted id=5856cf02-2e1f-47a6-9027-30c4b97fbe37
+      CN CN-WEL-0752 amt=₹56.00 status=adjusted id=a5d25c20-5f84-4eab-acbe-4a372125e25c
+
+  id              : d97061ac-f5c8-49ac-bdd3-67dd9cd63b16
+  retailer_id     : 7c3f746a-6259-411e-b3d4-ca1f7d451fd9
+  retailer_name   : Welcom SM, Rajaram Bridge
+  invoice_date    : 2026-10-02
+  net_payable     : ₹3253.60
+  final_payable   : ₹2592.00
+  paid_amount     : ₹2592.00
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-10-02
+  dispatch_ids    : ['a7403151-ac46-4d5c-a3df-94f11253bee1']
+      dispatch a7403151-ac46-4d5c-a3df-94f11253bee1 date=2026-10-02 inv_id=d97061ac-f5c8-49ac-bdd3-67dd9cd63b16 inv_no=WEL-INV-02OCT2026-002 <-- points at this id
+  payments (2)
+      pay b3986c61-0565-4dd9-a025-b94901e7cb59 amt=₹3692.80 date=2026-10-23 inv_id=b195186a-51cf-4d92-92ca-14e2f3d5ba8a needs_relinking=False <-- different id
+      pay e2091606-0e85-4851-89a1-db0fd6ebc216 amt=₹2592.00 date=2026-10-19 inv_id=d97061ac-f5c8-49ac-bdd3-67dd9cd63b16 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (43)
+      CN CN-WEL-1043 amt=₹56.00 src=- rev=- status=adjusted id=c78fce7d-f943-4824-bc07-dea802f43453
+      CN CN-WEL-1042 amt=₹28.00 src=- rev=- status=adjusted id=3e2c16b1-c5e2-4fcb-8d23-b89c08428d7a
+      CN CN-WEL-1040 amt=₹84.00 src=- rev=- status=adjusted id=84b6f0b8-a13e-4f50-9afb-eeb0d05038a4
+      CN CN-WEL-1034 amt=₹24.00 src=- rev=- status=adjusted id=02ad40b4-327d-43d5-bf74-8db7f029853e
+      CN CN-WEL-1025 amt=₹24.00 src=- rev=- status=adjusted id=b5d497a2-3e61-4ebc-8427-fabbe9298fa9
+      CN CN-WEL-1021 amt=₹24.00 src=- rev=- status=adjusted id=294ee643-dd81-43a1-815c-f547afacd9f1
+      CN CN-WEL-0998 amt=₹28.00 src=- rev=- status=adjusted id=02c531d4-7bf4-44e9-a889-8924f7f9d8f6
+      CN CN-WEL-0971 amt=₹16.00 src=- rev=- status=adjusted id=5ac64587-22fa-4645-93b2-deb39c971bee
+      CN CN-WEL-0970 amt=₹24.00 src=- rev=- status=adjusted id=2f07b50b-052e-4c0b-bb2d-35a755a3b321
+      CN CN-WEL-0952 amt=₹60.80 src=- rev=- status=adjusted id=08dc7899-95f6-4d9e-a4d0-49495f0adb0a
+      CN CN-WEL-0951 amt=₹20.00 src=- rev=- status=adjusted id=c7bd703e-c1ca-48ab-b1b0-b9835dc19370
+      CN CN-WEL-0947 amt=₹24.00 src=- rev=- status=adjusted id=2f1c0e58-a9e2-4ca6-9fef-72f74bd5ab55
+      CN CN-WEL-0928 amt=₹24.00 src=- rev=- status=adjusted id=3fc93734-ee41-4d94-9ece-ce7c299a4797
+      CN CN-WEL-0927 amt=₹40.00 src=- rev=- status=adjusted id=75f7f27e-0d33-4f61-ac16-9b8a542e5a7b
+      CN CN-WEL-0926 amt=₹28.00 src=- rev=- status=adjusted id=06aa449d-a40a-462d-b0b6-e3efa564989d
+      CN CN-WEL-0925 amt=₹24.00 src=- rev=- status=adjusted id=99844a7a-4b53-458d-8b76-4cc1babe64ee
+      CN CN-WEL-0920 amt=₹16.00 src=- rev=- status=adjusted id=ebf0eb8c-2576-4578-8750-fb38b7bf126e
+      CN CN-WEL-0918 amt=₹40.00 src=- rev=- status=adjusted id=bb73aa24-1354-48dd-b41c-d654d4bf1607
+      CN CN-WEL-0911 amt=₹204.00 src=- rev=- status=adjusted id=68e13ab6-d6dc-4785-8e0b-dea00ff9f51e
+      CN CN-WEL-0907 amt=₹60.00 src=- rev=- status=adjusted id=0d9ea565-9bf8-46bb-b0fd-115c3defeb3c
+      CN CN-WEL-0906 amt=₹28.00 src=- rev=- status=adjusted id=2a7517ca-9ff0-4f6d-8911-49bceb3c27b6
+      CN CN-WEL-0896 amt=₹48.00 src=- rev=- status=adjusted id=ca2303ed-ad08-4733-838f-7b7d1d52ba59
+      CN CN-WEL-0891 amt=₹56.00 src=- rev=- status=adjusted id=288e5ba2-ba59-48b9-aee4-d9f80a7b0f7a
+      CN CN-WEL-0887 amt=₹28.00 src=- rev=- status=adjusted id=482be443-cd14-495a-a32c-c2c79b4322a2
+      CN CN-WEL-0877 amt=₹56.00 src=- rev=- status=adjusted id=a804b210-278c-4cc7-b450-1341a46d4f15
+      CN CN-WEL-0874 amt=₹44.00 src=- rev=- status=adjusted id=a09cc2bd-f9d4-4515-9fa3-6cccf45beb72
+      CN CN-WEL-0871 amt=₹32.00 src=- rev=- status=adjusted id=b215d01b-5f90-47d2-bc9b-6fdddab2ea47
+      CN CN-WEL-0867 amt=₹56.00 src=- rev=- status=adjusted id=dde5f7cd-2184-432f-92e2-b3c34134942d
+      CN CN-WEL-0862 amt=₹14.40 src=- rev=- status=adjusted id=c31fab55-ee4b-43fb-8655-76b82995c046
+      CN CN-WEL-0855 amt=₹48.00 src=- rev=- status=adjusted id=75e7086f-1077-47f8-9ad2-19b17878f04a
+      CN CN-WEL-0853 amt=₹112.00 src=- rev=- status=adjusted id=c21d6488-a6d4-49a7-ac01-7682619bbdd8
+      CN CN-WEL-0826 amt=₹56.00 src=- rev=- status=adjusted id=73bf445d-4f86-414e-89e5-e19b7100b054
+      CN CN-WEL-0825 amt=₹32.00 src=- rev=- status=adjusted id=5d082d8d-c110-4898-99d0-7eeaf008fd66
+      CN CN-WEL-0819 amt=₹14.40 src=- rev=- status=adjusted id=d80fac20-fab5-4c6b-a3e2-84a0065d5f37
+      CN CN-WEL-0818 amt=₹16.00 src=- rev=- status=adjusted id=df946679-05f0-4f6f-9475-39e9226bcf58
+      CN CN-WEL-0815 amt=₹30.40 src=- rev=- status=adjusted id=5b9bc5af-c955-4a5b-8061-0f23baff09d8
+      CN CN-WEL-0813 amt=₹9.60 src=- rev=- status=adjusted id=30feef13-d283-447d-a496-a9fbefa77fcb
+      CN CN-WEL-0804 amt=₹22.40 src=- rev=- status=adjusted id=f68d7e58-207a-420f-8875-4d057f6296bb
+      CN CN-WEL-0803 amt=₹16.00 src=- rev=- status=adjusted id=49751a81-888f-4a0e-b02b-e72584e26997
+      CN CN-WEL-0800 amt=₹28.00 src=- rev=- status=adjusted id=56c9fbd4-f78a-417b-bde0-1df226636c3b
+      CN CN-WEL-0791 amt=₹128.00 src=- rev=- status=adjusted id=fc490155-a403-4206-af5b-6ee79f27800a
+      CN CN-WEL-0783 amt=₹9.60 src=- rev=- status=adjusted id=24cddc6d-42fd-45e9-ab2c-7b6576ad5cfb
+      CN CN-WEL-0781 amt=₹28.00 src=- rev=- status=adjusted id=12c8fdbb-bc9d-4bb1-9e52-f78c2aeb407b
+  credit_notes adjusted-into this invoice id (12)
+      CN CN-WEL-0764 amt=₹9.60 status=adjusted id=4eecc11c-73e3-4108-bb2f-f09c7d8899a8
+      CN CN-WEL-0763 amt=₹36.00 status=adjusted id=829abadf-386d-4100-a38d-96d7c34a188b
+      CN CN-WEL-0762 amt=₹144.00 status=adjusted id=7a242461-bb6c-4615-84cf-3e5e46169a46
+      CN CN-WEL-0761 amt=₹16.00 status=adjusted id=78f87efe-1b5c-4c23-ad75-543f354ba8dc
+      CN CN-WEL-0760 amt=₹32.00 status=adjusted id=b9cee947-fa66-4715-8e92-a385f653c4ee
+      CN CN-WEL-0751 amt=₹16.00 status=adjusted id=be4c93d8-34f4-4a9e-8ad5-7ff0db7732ce
+      CN CN-WEL-0750 amt=₹12.00 status=adjusted id=f3562b72-a4bc-4e1a-ace1-858b79840677
+      CN CN-WEL-0749 amt=₹24.00 status=adjusted id=455c2a99-2f69-4af3-a215-4fdae9c9a4b5
+      CN CN-WEL-0748 amt=₹20.00 status=adjusted id=c8a592dc-4342-45ec-a4d1-f63326fc3403
+      CN CN-WEL-0747 amt=₹16.00 status=adjusted id=db0606ec-8ea0-44a3-837c-71e07e909789
+      CN CN-WEL-0746 amt=₹224.00 status=adjusted id=82238caa-16e2-431f-9227-d85581c0cca3
+      CN CN-WEL-0745 amt=₹112.00 status=adjusted id=547f4103-426e-4bc5-815e-e4a1bb05b024
+
+------------------------------------------------------------------------------------------
+[23] invoice_number = WEL-INV-10OCT2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : 91f3cca1-dfad-453b-9eb6-e8ecd8d2013a
+  retailer_id     : 823d9722-94b6-4c87-a8f0-c2ad32cbf8de
+  retailer_name   : Welcome Supermart Mhalunge
+  invoice_date    : 2026-10-10
+  net_payable     : ₹3285.60
+  final_payable   : ₹2474.40
+  paid_amount     : ₹0.00
+  status          : partial
+  is_revised      : True  rev=0
+  created_at      : 2026-10-10
+  dispatch_ids    : ['33c599ef-b248-4123-ae8c-f0ddcfd398d9']
+      dispatch 33c599ef-b248-4123-ae8c-f0ddcfd398d9 date=2026-10-10 inv_id=91f3cca1-dfad-453b-9eb6-e8ecd8d2013a inv_no=WEL-INV-10OCT2026-002 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (25)
+      CN CN-WEL-1247 amt=₹36.00 src=- rev=- status=adjusted id=70f4e321-fed9-4279-b2da-d0a4889a3837
+      CN CN-WEL-1225 amt=₹112.00 src=- rev=- status=adjusted id=ab5bb379-6293-42a7-94af-e6591817d142
+      CN CN-WEL-1109 amt=₹80.00 src=- rev=- status=adjusted id=51ef52ac-babd-448b-851f-68e240fcae7c
+      CN CN-WEL-1107 amt=₹86.40 src=- rev=- status=adjusted id=845f7971-c219-4bfd-8d69-2be0d9836e64
+      CN CN-WEL-1083 amt=₹16.00 src=- rev=- status=adjusted id=0755b776-0fe7-4477-9f27-5b6babce01e6
+      CN CN-WEL-1080 amt=₹16.00 src=- rev=- status=adjusted id=d1c86daf-1dd6-4d78-8c53-7e4384093aa3
+      CN CN-WEL-1077 amt=₹24.00 src=- rev=- status=adjusted id=b07cfc62-d044-4099-82b8-2682cd77bf2a
+      CN CN-WEL-1071 amt=₹8.00 src=- rev=- status=adjusted id=63ce4a90-e14a-47b8-acfe-a22d0ee5aa9e
+      CN CN-WEL-1066 amt=₹20.00 src=- rev=- status=adjusted id=6fb794bc-f753-4fbc-8ece-6e29c6ee14cd
+      CN CN-WEL-1065 amt=₹28.80 src=- rev=- status=adjusted id=2ca4425a-8bf8-4482-868d-122d5f82e61b
+      CN CN-WEL-1062 amt=₹72.00 src=- rev=- status=adjusted id=140b8caf-34db-4f8e-b479-9dbc7a84192d
+      CN CN-WEL-1061 amt=₹14.40 src=- rev=- status=adjusted id=b30a3286-1be5-4761-8a73-d89d3c2377c0
+      CN CN-WEL-1059 amt=₹32.00 src=- rev=- status=adjusted id=b9fa62d4-0043-4837-8025-2f73663d6531
+      CN CN-WEL-1052 amt=₹16.00 src=- rev=- status=adjusted id=d52d6efd-83de-4c3a-93c1-0e2af02ad2dd
+      CN CN-WEL-1051 amt=₹8.00 src=- rev=- status=adjusted id=5c76cf03-81e3-45a9-8205-080515b5f826
+      CN CN-WEL-1045 amt=₹8.00 src=- rev=- status=adjusted id=408f2a19-63a4-46e9-9728-5b55e6b50aab
+      CN CN-WEL-1039 amt=₹16.00 src=- rev=- status=adjusted id=053503e7-e217-4c29-9eba-736b71f016a7
+      CN CN-WEL-1027 amt=₹20.00 src=- rev=- status=adjusted id=3b94ebb6-45ce-476b-ae65-d2aad31a0b72
+      CN CN-WEL-1026 amt=₹16.00 src=- rev=- status=adjusted id=df6caf56-d512-463f-a6ed-bdbb29bf3782
+      CN CN-WEL-1019 amt=₹38.40 src=- rev=- status=adjusted id=8745d244-e15d-4862-93f5-9b37d0fb19b8
+      CN CN-WEL-1018 amt=₹48.00 src=- rev=- status=adjusted id=0cafd09a-e9ae-4b3b-896b-851b89c54735
+      CN CN-WEL-1016 amt=₹28.80 src=- rev=- status=adjusted id=0c8afa7d-13e5-4e05-b7e2-022ef4e7118b
+      CN CN-WEL-1014 amt=₹32.00 src=- rev=- status=adjusted id=325ddede-41fa-4f4a-a9a6-1e770a9eae31
+      CN CN-WEL-1011 amt=₹28.80 src=- rev=- status=adjusted id=4adc510e-5dc4-4610-8dd8-4ce134078ac9
+      CN CN-WEL-1010 amt=₹14.40 src=- rev=- status=adjusted id=96854f65-1fe8-4315-87f4-410fab14c1f1
+  credit_notes adjusted-into this invoice id (22)
+      CN CN-WEL-0953 amt=₹16.00 status=adjusted id=b1037400-a8b5-4cc7-8451-9d41494048c9
+      CN CN-WEL-0952 amt=₹60.80 status=adjusted id=08dc7899-95f6-4d9e-a4d0-49495f0adb0a
+      CN CN-WEL-0951 amt=₹20.00 status=adjusted id=c7bd703e-c1ca-48ab-b1b0-b9835dc19370
+      CN CN-WEL-0950 amt=₹20.00 status=adjusted id=90c2ba24-f443-4a69-98b1-070a41f9949e
+      CN CN-WEL-0949 amt=₹128.00 status=adjusted id=f47c691a-1f8b-496d-ad43-d2f458521d1e
+      CN CN-WEL-0948 amt=₹16.00 status=adjusted id=5cd1137b-4637-4278-8f35-ddd670f79930
+      CN CN-WEL-0947 amt=₹24.00 status=adjusted id=2f1c0e58-a9e2-4ca6-9fef-72f74bd5ab55
+      CN CN-WEL-0946 amt=₹24.00 status=adjusted id=3e677e7b-e63d-40a8-b402-e97b6d3b98d0
+      CN CN-WEL-0945 amt=₹9.60 status=adjusted id=7a8c684a-97f7-4742-8527-2758dab9a71e
+      CN CN-WEL-0944 amt=₹8.00 status=adjusted id=22a936ec-c788-46ce-a219-79ab5e0c9d45
+      CN CN-WEL-0943 amt=₹24.00 status=adjusted id=816992a6-0b22-4620-9e6a-58251d0c0556
+      CN CN-WEL-0942 amt=₹22.40 status=adjusted id=39f4fde1-9005-4d4c-8f0c-1642527c441c
+      CN CN-WEL-0941 amt=₹36.00 status=adjusted id=1f769d3c-7605-4418-a85f-07c687588f6e
+      CN CN-WEL-0940 amt=₹12.00 status=adjusted id=7f3db64b-f77c-47cb-a574-1e270a9dfff2
+      CN CN-WEL-0939 amt=₹30.40 status=adjusted id=1cc94bd6-045d-4239-8557-19867efe1f41
+      CN CN-WEL-0938 amt=₹24.00 status=adjusted id=15f2ba66-66f8-4c62-9b6d-e4ba09baf66e
+      CN CN-WEL-0937 amt=₹84.00 status=adjusted id=4da1b59d-7f3e-47cc-a50a-6c5678c981f4
+      CN CN-WEL-0936 amt=₹144.00 status=adjusted id=7b804e21-4e7d-4758-9d74-2c54a7cacc5d
+      CN CN-WEL-0935 amt=₹16.00 status=adjusted id=a3129219-215d-4937-a0bf-02c090ce4f94
+      CN CN-WEL-0934 amt=₹48.00 status=adjusted id=6a759ee4-d0af-4f12-9b38-dd178ff915a2
+      CN CN-WEL-0933 amt=₹28.00 status=adjusted id=29e1918e-e7cf-48bf-a278-c1ab42f24351
+      CN CN-WEL-0932 amt=₹16.00 status=adjusted id=89e7b437-7c50-44ff-baa0-2af1a7485d34
+
+  id              : bbc6e0a9-e1ae-4ed5-b713-bfb0eb139165
+  retailer_id     : 7c3f746a-6259-411e-b3d4-ca1f7d451fd9
+  retailer_name   : Welcom SM, Rajaram Bridge
+  invoice_date    : 2026-10-10
+  net_payable     : ₹2109.60
+  final_payable   : ₹1811.20
+  paid_amount     : ₹0.00
+  status          : pending
+  is_revised      : False  rev=0
+  created_at      : 2026-10-10
+  dispatch_ids    : ['dbf60261-5f65-42c9-9cde-a0dfab0350c3']
+      dispatch dbf60261-5f65-42c9-9cde-a0dfab0350c3 date=2026-10-10 inv_id=bbc6e0a9-e1ae-4ed5-b713-bfb0eb139165 inv_no=WEL-INV-10OCT2026-002 <-- points at this id
+  payments (0)
+  credit_notes created-from this invoice (25)
+      CN CN-WEL-1247 amt=₹36.00 src=- rev=- status=adjusted id=70f4e321-fed9-4279-b2da-d0a4889a3837
+      CN CN-WEL-1225 amt=₹112.00 src=- rev=- status=adjusted id=ab5bb379-6293-42a7-94af-e6591817d142
+      CN CN-WEL-1109 amt=₹80.00 src=- rev=- status=adjusted id=51ef52ac-babd-448b-851f-68e240fcae7c
+      CN CN-WEL-1107 amt=₹86.40 src=- rev=- status=adjusted id=845f7971-c219-4bfd-8d69-2be0d9836e64
+      CN CN-WEL-1083 amt=₹16.00 src=- rev=- status=adjusted id=0755b776-0fe7-4477-9f27-5b6babce01e6
+      CN CN-WEL-1080 amt=₹16.00 src=- rev=- status=adjusted id=d1c86daf-1dd6-4d78-8c53-7e4384093aa3
+      CN CN-WEL-1077 amt=₹24.00 src=- rev=- status=adjusted id=b07cfc62-d044-4099-82b8-2682cd77bf2a
+      CN CN-WEL-1071 amt=₹8.00 src=- rev=- status=adjusted id=63ce4a90-e14a-47b8-acfe-a22d0ee5aa9e
+      CN CN-WEL-1066 amt=₹20.00 src=- rev=- status=adjusted id=6fb794bc-f753-4fbc-8ece-6e29c6ee14cd
+      CN CN-WEL-1065 amt=₹28.80 src=- rev=- status=adjusted id=2ca4425a-8bf8-4482-868d-122d5f82e61b
+      CN CN-WEL-1062 amt=₹72.00 src=- rev=- status=adjusted id=140b8caf-34db-4f8e-b479-9dbc7a84192d
+      CN CN-WEL-1061 amt=₹14.40 src=- rev=- status=adjusted id=b30a3286-1be5-4761-8a73-d89d3c2377c0
+      CN CN-WEL-1059 amt=₹32.00 src=- rev=- status=adjusted id=b9fa62d4-0043-4837-8025-2f73663d6531
+      CN CN-WEL-1052 amt=₹16.00 src=- rev=- status=adjusted id=d52d6efd-83de-4c3a-93c1-0e2af02ad2dd
+      CN CN-WEL-1051 amt=₹8.00 src=- rev=- status=adjusted id=5c76cf03-81e3-45a9-8205-080515b5f826
+      CN CN-WEL-1045 amt=₹8.00 src=- rev=- status=adjusted id=408f2a19-63a4-46e9-9728-5b55e6b50aab
+      CN CN-WEL-1039 amt=₹16.00 src=- rev=- status=adjusted id=053503e7-e217-4c29-9eba-736b71f016a7
+      CN CN-WEL-1027 amt=₹20.00 src=- rev=- status=adjusted id=3b94ebb6-45ce-476b-ae65-d2aad31a0b72
+      CN CN-WEL-1026 amt=₹16.00 src=- rev=- status=adjusted id=df6caf56-d512-463f-a6ed-bdbb29bf3782
+      CN CN-WEL-1019 amt=₹38.40 src=- rev=- status=adjusted id=8745d244-e15d-4862-93f5-9b37d0fb19b8
+      CN CN-WEL-1018 amt=₹48.00 src=- rev=- status=adjusted id=0cafd09a-e9ae-4b3b-896b-851b89c54735
+      CN CN-WEL-1016 amt=₹28.80 src=- rev=- status=adjusted id=0c8afa7d-13e5-4e05-b7e2-022ef4e7118b
+      CN CN-WEL-1014 amt=₹32.00 src=- rev=- status=adjusted id=325ddede-41fa-4f4a-a9a6-1e770a9eae31
+      CN CN-WEL-1011 amt=₹28.80 src=- rev=- status=adjusted id=4adc510e-5dc4-4610-8dd8-4ce134078ac9
+      CN CN-WEL-1010 amt=₹14.40 src=- rev=- status=adjusted id=96854f65-1fe8-4315-87f4-410fab14c1f1
+  credit_notes adjusted-into this invoice id (14)
+      CN CN-WEL-0967 amt=₹19.20 status=adjusted id=6eb38739-1721-438b-b6fb-f3d7cf014437
+      CN CN-WEL-0966 amt=₹8.00 status=adjusted id=2ea700fd-7b56-44d0-ac5c-77b56f856ab7
+      CN CN-WEL-0965 amt=₹8.00 status=adjusted id=100c1b8a-8afe-4843-aaa3-b05775b29c12
+      CN CN-WEL-0964 amt=₹28.00 status=adjusted id=41fe387d-6286-4740-8f1a-d0475dc71fe3
+      CN CN-WEL-0963 amt=₹28.00 status=adjusted id=e3a711ba-db27-4028-8229-33c30da4ec15
+      CN CN-WEL-0962 amt=₹20.00 status=adjusted id=6baee007-4dc6-4cd6-aa42-08ca0017563e
+      CN CN-WEL-0961 amt=₹16.00 status=adjusted id=b28ec3b0-45c2-4152-8f97-ad686075e985
+      CN CN-WEL-0960 amt=₹19.20 status=adjusted id=60e029db-7b8f-4504-8856-148b6b35e2eb
+      CN CN-WEL-0959 amt=₹32.00 status=adjusted id=5af88c55-1b37-47bf-addb-52c6dd185dcd
+      CN CN-WEL-0958 amt=₹56.00 status=adjusted id=3f95725c-c589-4d63-b00f-841e0dd4a9be
+      CN CN-WEL-0957 amt=₹22.40 status=adjusted id=ba3f06aa-45aa-4d24-8d23-5bdeb4b73cde
+      CN CN-WEL-0956 amt=₹9.60 status=adjusted id=eceada4b-00bf-43a3-85b6-e28a675db7be
+      CN CN-WEL-0955 amt=₹16.00 status=adjusted id=33681450-1864-46d6-b11a-78e99b33bf9c
+      CN CN-WEL-0954 amt=₹16.00 status=adjusted id=8120f652-63e1-47a8-a879-93e583f2e43c
+
+------------------------------------------------------------------------------------------
+[24] invoice_number = WEL-INV-28SEP2026-002   (2 copies)
+------------------------------------------------------------------------------------------
+
+  id              : f3dbe870-d729-4174-8ec2-d9fd24983e4e
+  retailer_id     : 823d9722-94b6-4c87-a8f0-c2ad32cbf8de
+  retailer_name   : Welcome Supermart Mhalunge
+  invoice_date    : 2026-09-28
+  net_payable     : ₹4630.40
+  final_payable   : ₹3205.60
+  paid_amount     : ₹3205.60
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-29
+  dispatch_ids    : ['8881be5d-29d8-4045-8017-ff64b1a1c005']
+      dispatch 8881be5d-29d8-4045-8017-ff64b1a1c005 date=2026-09-28 inv_id=f3dbe870-d729-4174-8ec2-d9fd24983e4e inv_no=WEL-INV-28SEP2026-002 <-- points at this id
+  payments (2)
+      pay dbfa3001-1db6-4d60-9b85-7eb4d5fb5a08 amt=₹3205.60 date=2026-10-19 inv_id=f3dbe870-d729-4174-8ec2-d9fd24983e4e needs_relinking=False <-- points at this id
+      pay e06a94c8-0c6f-4f13-ad3b-336e62d0da42 amt=₹2260.80 date=2026-10-19 inv_id=ff1ef58c-6f77-4482-af10-1979344abb70 needs_relinking=False <-- different id
+  credit_notes created-from this invoice (49)
+      CN CN-WEL-1033 amt=₹28.00 src=- rev=- status=adjusted id=a1d4df0e-1cc6-4b33-9ba5-3ed7a2f7b24b
+      CN CN-WEL-1022 amt=₹32.00 src=- rev=- status=adjusted id=72577f0a-6731-4fbb-842a-f8f4d4d97128
+      CN CN-WEL-0979 amt=₹20.00 src=- rev=- status=adjusted id=39cbc192-7acd-4454-b262-30c12ab7ccc0
+      CN CN-WEL-0942 amt=₹22.40 src=- rev=- status=adjusted id=39f4fde1-9005-4d4c-8f0c-1642527c441c
+      CN CN-WEL-0935 amt=₹16.00 src=- rev=- status=adjusted id=a3129219-215d-4937-a0bf-02c090ce4f94
+      CN CN-WEL-0931 amt=₹16.00 src=- rev=- status=adjusted id=cea20f90-c1e6-4a3b-a7b6-aa53fc977a87
+      CN CN-WEL-0929 amt=₹22.40 src=- rev=- status=adjusted id=d73ec049-4c4a-4a1b-a6bd-f8599931fb8f
+      CN CN-WEL-0919 amt=₹24.00 src=- rev=- status=adjusted id=7688d35c-fe32-48a2-adaf-0c06e3dcfef9
+      CN CN-WEL-0917 amt=₹40.00 src=- rev=- status=adjusted id=7559196e-22d0-4cf8-9758-d20a4cfb6484
+      CN CN-WEL-0910 amt=₹22.40 src=- rev=- status=adjusted id=7c91a3f6-8680-4020-9db6-a8b0f9c42a16
+      CN CN-WEL-0909 amt=₹30.40 src=- rev=- status=adjusted id=4c4d1ac8-a518-4447-9fc6-927c3f2f72b5
+      CN CN-WEL-0908 amt=₹20.00 src=- rev=- status=adjusted id=40aa7756-8547-4a9a-8097-2716227226c3
+      CN CN-WEL-0903 amt=₹19.20 src=- rev=- status=adjusted id=851233b1-ad05-4ee2-9ccd-3708e893fdb6
+      CN CN-WEL-0902 amt=₹24.00 src=- rev=- status=adjusted id=0c642b6d-ba60-47ec-b235-fa843fd5e513
+      CN CN-WEL-0899 amt=₹20.00 src=- rev=- status=adjusted id=a9156c66-96f8-4e2c-93c8-680c69d73d48
+      CN CN-WEL-0898 amt=₹86.40 src=- rev=- status=adjusted id=f9cdc989-5333-4a7f-987a-a297aeca5e15
+      CN CN-WEL-0892 amt=₹48.00 src=- rev=- status=adjusted id=4c2ad145-45e1-4619-8940-3115d317faa1
+      CN CN-WEL-0889 amt=₹16.00 src=- rev=- status=adjusted id=3a3c9252-9929-4f55-ba1b-f27517f6e9f3
+      CN CN-WEL-0885 amt=₹48.00 src=- rev=- status=adjusted id=29e304f1-32b8-4e74-b42e-9961703285e3
+      CN CN-WEL-0880 amt=₹84.00 src=- rev=- status=adjusted id=3b8d370c-dff4-471c-95a6-da93ee15ae44
+      CN CN-WEL-0878 amt=₹56.00 src=- rev=- status=adjusted id=122a9c02-fbcb-4990-a3b9-c25de3e74697
+      CN CN-WEL-0876 amt=₹88.00 src=- rev=- status=adjusted id=61158058-3a65-4595-9887-dd31eae395cb
+      CN CN-WEL-0873 amt=₹56.00 src=- rev=- status=adjusted id=27f73381-11aa-4023-9d0d-04b427fff9e6
+      CN CN-WEL-0869 amt=₹24.00 src=- rev=- status=adjusted id=93ea87c9-a9c0-4c97-adc2-26c6b3156bfc
+      CN CN-WEL-0850 amt=₹86.40 src=- rev=- status=adjusted id=1c704b79-95de-438b-9e09-5187d1146cb1
+      CN CN-WEL-0848 amt=₹16.00 src=- rev=- status=adjusted id=08536ddc-3829-49b6-a9d8-5fb5da70e2aa
+      CN CN-WEL-0847 amt=₹24.00 src=- rev=- status=adjusted id=606786be-8825-490e-b741-179dce2b7613
+      CN CN-WEL-0843 amt=₹16.00 src=- rev=- status=adjusted id=72018d4a-e1a1-4d1c-be28-ea48d6ada9d6
+      CN CN-WEL-0836 amt=₹56.00 src=- rev=- status=adjusted id=b4a533d5-c1e9-49d3-b338-c6723b7a8694
+      CN CN-WEL-0831 amt=₹28.00 src=- rev=- status=adjusted id=84928b11-d2b5-4d57-be55-bbb9422d6c67
+      CN CN-WEL-0824 amt=₹20.00 src=- rev=- status=adjusted id=3cf20f52-ac7d-4b73-aa73-6734c49139b5
+      CN CN-WEL-0814 amt=₹30.40 src=- rev=- status=adjusted id=f10f62b4-c3f1-4042-9096-27875fcbb8bb
+      CN CN-WEL-0808 amt=₹16.00 src=- rev=- status=adjusted id=66365a50-1730-40dc-b729-38d1930b062f
+      CN CN-WEL-0806 amt=₹22.40 src=- rev=- status=adjusted id=33b1e8e8-352d-4b2a-9164-2e4de685e68d
+      CN CN-WEL-0802 amt=₹16.00 src=- rev=- status=adjusted id=f239c94b-17fe-4e5d-a643-9ff4af21f42b
+      CN CN-WEL-0799 amt=₹12.00 src=- rev=- status=adjusted id=0527777b-8fc3-45d2-b2b1-d9338f365193
+      CN CN-WEL-0789 amt=₹16.00 src=- rev=- status=adjusted id=aa7207e1-79d2-40f0-9a4b-bdf30487e15d
+      CN CN-WEL-0780 amt=₹30.40 src=- rev=- status=adjusted id=f35ce60d-5050-432b-b0db-ea81f3c6680a
+      CN CN-WEL-0779 amt=₹57.60 src=- rev=- status=adjusted id=879fe583-bbf8-4878-943d-f7ecd31c6ce5
+      CN CN-WEL-0774 amt=₹56.00 src=- rev=- status=adjusted id=c732018b-b39e-41b7-9291-6c815c427dc0
+      CN CN-WEL-0772 amt=₹16.00 src=- rev=- status=adjusted id=5116e613-69a0-487c-b444-fb98ea83468d
+      CN CN-WEL-0771 amt=₹28.00 src=- rev=- status=adjusted id=cff636d8-efe4-4c6b-a8b0-6276a8be1a12
+      CN CN-WEL-0770 amt=₹144.00 src=- rev=- status=adjusted id=8f04a293-2d93-408c-8d06-109a3e375849
+      CN CN-WEL-0766 amt=₹9.60 src=- rev=- status=adjusted id=b895db31-1ae8-4401-9d7c-af38ba540493
+      CN CN-WEL-0760 amt=₹32.00 src=- rev=- status=adjusted id=b9cee947-fa66-4715-8e92-a385f653c4ee
+      CN CN-WEL-0758 amt=₹16.00 src=- rev=- status=adjusted id=b341f0e0-adec-4f75-a235-96cc36e0f360
+      CN CN-WEL-0754 amt=₹230.40 src=- rev=- status=adjusted id=bf9b6f57-efac-4798-8de1-68543d9308e6
+      CN CN-WEL-0752 amt=₹56.00 src=- rev=- status=adjusted id=a5d25c20-5f84-4eab-acbe-4a372125e25c
+      CN CN-WEL-0750 amt=₹12.00 src=- rev=- status=adjusted id=f3562b72-a4bc-4e1a-ace1-858b79840677
+  credit_notes adjusted-into this invoice id (39)
+      CN CN-WEL-0740 amt=₹30.40 status=adjusted id=beb4cada-4374-40a2-b754-02236354db8f
+      CN CN-WEL-0739 amt=₹136.00 status=adjusted id=5833fa9d-859e-49b9-aafd-c2871b681d92
+      CN CN-WEL-0738 amt=₹80.00 status=adjusted id=5dd70b87-a99e-4bd8-b35d-f7700f9806d4
+      CN CN-WEL-0737 amt=₹8.00 status=adjusted id=a35bccd6-277c-4794-8c5b-d376c6f7af5e
+      CN CN-WEL-0736 amt=₹12.00 status=adjusted id=7fca856d-0f4c-4d15-90c2-6c76d5acfa44
+      CN CN-WEL-0735 amt=₹104.00 status=adjusted id=66277654-3e91-4e97-bcaa-61801a006cdb
+      CN CN-WEL-0734 amt=₹12.00 status=adjusted id=a058694d-74da-4694-9e3d-40967c8223fd
+      CN CN-WEL-0733 amt=₹12.00 status=adjusted id=2796a7a3-27ae-4467-a23d-41a36ce9620c
+      CN CN-WEL-0732 amt=₹20.00 status=adjusted id=20cc3178-1d35-474a-84af-7de0c0cbe357
+      CN CN-WEL-0731 amt=₹56.00 status=adjusted id=3b2e0987-bce0-41bc-9596-6f72c29b895b
+      CN CN-WEL-0730 amt=₹40.00 status=adjusted id=b28daa54-5197-4225-8615-061df620693c
+      CN CN-WEL-0729 amt=₹224.00 status=adjusted id=6175519a-bf7f-45e9-8a7e-49b2e7dc0f36
+      CN CN-WEL-0728 amt=₹20.00 status=adjusted id=4e9e1886-fac2-4405-bd09-2c454ee3ccbd
+      CN CN-WEL-0727 amt=₹20.00 status=adjusted id=0695c7eb-ab24-4ca5-af82-51611693566d
+      CN CN-WEL-0726 amt=₹16.00 status=adjusted id=72ea1855-2ba6-464f-a495-431f3e9b55dd
+      CN CN-WEL-0725 amt=₹56.00 status=adjusted id=a4209501-39b6-40ad-a35a-a5d44860174c
+      CN CN-WEL-0724 amt=₹64.00 status=adjusted id=a50510a7-80a6-47fe-9a6c-3b2e48f52ea4
+      CN CN-WEL-0723 amt=₹32.00 status=adjusted id=c164590b-31e5-4710-84c8-25f7864bc3fe
+      CN CN-WEL-0722 amt=₹32.00 status=adjusted id=2f09eb57-668c-4cb2-8803-b6913d2a7095
+      CN CN-WEL-0721 amt=₹27.20 status=adjusted id=9f1ad4f1-c855-4349-84e7-d14980e5de9a
+      CN CN-WEL-0691 amt=₹24.00 status=adjusted id=64040c0f-f2c3-42d8-892d-6b52e0b38d10
+      CN CN-WEL-0690 amt=₹24.00 status=adjusted id=b9ec53a7-7e8f-48e3-a725-4e572c93ace4
+      CN CN-WEL-0689 amt=₹24.00 status=adjusted id=da7aaa1d-da50-4c0b-b0b4-434f68fa205f
+      CN CN-WEL-0688 amt=₹9.60 status=adjusted id=bd060f2c-9f1c-47df-93bc-8ea7dcb49bed
+      CN CN-WEL-0687 amt=₹9.60 status=adjusted id=09b23c57-d873-4287-be3a-a0237c40eabd
+      CN CN-WEL-0686 amt=₹20.00 status=adjusted id=6fa16fdd-4de2-4192-b23b-445e89f9aa23
+      CN CN-WEL-0685 amt=₹16.00 status=adjusted id=d1314c15-12d0-4b7b-b19d-6dcb10fda908
+      CN CN-WEL-0684 amt=₹16.00 status=adjusted id=a7aa2887-b998-4e5e-8722-91e7dcefe588
+      CN CN-WEL-0683 amt=₹16.00 status=adjusted id=398af04a-135a-459f-b530-ec6730984605
+      CN CN-WEL-0682 amt=₹16.00 status=adjusted id=c004c06b-c77b-4e98-857b-8bf21f8faddb
+      CN CN-WEL-0681 amt=₹20.00 status=adjusted id=f4e4cdc2-c4a1-4b4e-87fd-e32febb189ba
+      CN CN-WEL-0680 amt=₹20.00 status=adjusted id=c621805f-35d5-4e89-b864-d3a6daeadcbe
+      CN CN-WEL-0679 amt=₹20.00 status=adjusted id=c9f58af8-36f4-4252-bb8a-b2e378e95d7b
+      CN CN-WEL-0678 amt=₹20.00 status=adjusted id=9fa5c29d-c1b6-4da2-b269-7ad8af8549de
+      CN CN-WEL-0677 amt=₹28.00 status=adjusted id=58a6c5a6-fece-4080-8882-3a617625085d
+      CN CN-WEL-0676 amt=₹32.00 status=adjusted id=648ae4c6-a452-4246-bc7e-522ea9cca4ce
+      CN CN-WEL-0675 amt=₹64.00 status=adjusted id=155b000c-5f67-4488-9fa5-aad5079d3f27
+      CN CN-WEL-0674 amt=₹28.00 status=adjusted id=317b8676-6efb-4ba1-b134-f671411d017f
+      CN CN-WEL-0673 amt=₹16.00 status=adjusted id=88288022-c5e4-4526-8b45-95f98a4e28d3
+
+  id              : ff1ef58c-6f77-4482-af10-1979344abb70
+  retailer_id     : 7c3f746a-6259-411e-b3d4-ca1f7d451fd9
+  retailer_name   : Welcom SM, Rajaram Bridge
+  invoice_date    : 2026-09-28
+  net_payable     : ₹3534.40
+  final_payable   : ₹2260.80
+  paid_amount     : ₹2260.80
+  status          : paid
+  is_revised      : False  rev=0
+  created_at      : 2026-09-28
+  dispatch_ids    : ['9370bc84-5297-4d52-8c37-0c60eabba8e2']
+      dispatch 9370bc84-5297-4d52-8c37-0c60eabba8e2 date=2026-09-28 inv_id=ff1ef58c-6f77-4482-af10-1979344abb70 inv_no=WEL-INV-28SEP2026-002 <-- points at this id
+  payments (2)
+      pay dbfa3001-1db6-4d60-9b85-7eb4d5fb5a08 amt=₹3205.60 date=2026-10-19 inv_id=f3dbe870-d729-4174-8ec2-d9fd24983e4e needs_relinking=False <-- different id
+      pay e06a94c8-0c6f-4f13-ad3b-336e62d0da42 amt=₹2260.80 date=2026-10-19 inv_id=ff1ef58c-6f77-4482-af10-1979344abb70 needs_relinking=False <-- points at this id
+  credit_notes created-from this invoice (49)
+      CN CN-WEL-1033 amt=₹28.00 src=- rev=- status=adjusted id=a1d4df0e-1cc6-4b33-9ba5-3ed7a2f7b24b
+      CN CN-WEL-1022 amt=₹32.00 src=- rev=- status=adjusted id=72577f0a-6731-4fbb-842a-f8f4d4d97128
+      CN CN-WEL-0979 amt=₹20.00 src=- rev=- status=adjusted id=39cbc192-7acd-4454-b262-30c12ab7ccc0
+      CN CN-WEL-0942 amt=₹22.40 src=- rev=- status=adjusted id=39f4fde1-9005-4d4c-8f0c-1642527c441c
+      CN CN-WEL-0935 amt=₹16.00 src=- rev=- status=adjusted id=a3129219-215d-4937-a0bf-02c090ce4f94
+      CN CN-WEL-0931 amt=₹16.00 src=- rev=- status=adjusted id=cea20f90-c1e6-4a3b-a7b6-aa53fc977a87
+      CN CN-WEL-0929 amt=₹22.40 src=- rev=- status=adjusted id=d73ec049-4c4a-4a1b-a6bd-f8599931fb8f
+      CN CN-WEL-0919 amt=₹24.00 src=- rev=- status=adjusted id=7688d35c-fe32-48a2-adaf-0c06e3dcfef9
+      CN CN-WEL-0917 amt=₹40.00 src=- rev=- status=adjusted id=7559196e-22d0-4cf8-9758-d20a4cfb6484
+      CN CN-WEL-0910 amt=₹22.40 src=- rev=- status=adjusted id=7c91a3f6-8680-4020-9db6-a8b0f9c42a16
+      CN CN-WEL-0909 amt=₹30.40 src=- rev=- status=adjusted id=4c4d1ac8-a518-4447-9fc6-927c3f2f72b5
+      CN CN-WEL-0908 amt=₹20.00 src=- rev=- status=adjusted id=40aa7756-8547-4a9a-8097-2716227226c3
+      CN CN-WEL-0903 amt=₹19.20 src=- rev=- status=adjusted id=851233b1-ad05-4ee2-9ccd-3708e893fdb6
+      CN CN-WEL-0902 amt=₹24.00 src=- rev=- status=adjusted id=0c642b6d-ba60-47ec-b235-fa843fd5e513
+      CN CN-WEL-0899 amt=₹20.00 src=- rev=- status=adjusted id=a9156c66-96f8-4e2c-93c8-680c69d73d48
+      CN CN-WEL-0898 amt=₹86.40 src=- rev=- status=adjusted id=f9cdc989-5333-4a7f-987a-a297aeca5e15
+      CN CN-WEL-0892 amt=₹48.00 src=- rev=- status=adjusted id=4c2ad145-45e1-4619-8940-3115d317faa1
+      CN CN-WEL-0889 amt=₹16.00 src=- rev=- status=adjusted id=3a3c9252-9929-4f55-ba1b-f27517f6e9f3
+      CN CN-WEL-0885 amt=₹48.00 src=- rev=- status=adjusted id=29e304f1-32b8-4e74-b42e-9961703285e3
+      CN CN-WEL-0880 amt=₹84.00 src=- rev=- status=adjusted id=3b8d370c-dff4-471c-95a6-da93ee15ae44
+      CN CN-WEL-0878 amt=₹56.00 src=- rev=- status=adjusted id=122a9c02-fbcb-4990-a3b9-c25de3e74697
+      CN CN-WEL-0876 amt=₹88.00 src=- rev=- status=adjusted id=61158058-3a65-4595-9887-dd31eae395cb
+      CN CN-WEL-0873 amt=₹56.00 src=- rev=- status=adjusted id=27f73381-11aa-4023-9d0d-04b427fff9e6
+      CN CN-WEL-0869 amt=₹24.00 src=- rev=- status=adjusted id=93ea87c9-a9c0-4c97-adc2-26c6b3156bfc
+      CN CN-WEL-0850 amt=₹86.40 src=- rev=- status=adjusted id=1c704b79-95de-438b-9e09-5187d1146cb1
+      CN CN-WEL-0848 amt=₹16.00 src=- rev=- status=adjusted id=08536ddc-3829-49b6-a9d8-5fb5da70e2aa
+      CN CN-WEL-0847 amt=₹24.00 src=- rev=- status=adjusted id=606786be-8825-490e-b741-179dce2b7613
+      CN CN-WEL-0843 amt=₹16.00 src=- rev=- status=adjusted id=72018d4a-e1a1-4d1c-be28-ea48d6ada9d6
+      CN CN-WEL-0836 amt=₹56.00 src=- rev=- status=adjusted id=b4a533d5-c1e9-49d3-b338-c6723b7a8694
+      CN CN-WEL-0831 amt=₹28.00 src=- rev=- status=adjusted id=84928b11-d2b5-4d57-be55-bbb9422d6c67
+      CN CN-WEL-0824 amt=₹20.00 src=- rev=- status=adjusted id=3cf20f52-ac7d-4b73-aa73-6734c49139b5
+      CN CN-WEL-0814 amt=₹30.40 src=- rev=- status=adjusted id=f10f62b4-c3f1-4042-9096-27875fcbb8bb
+      CN CN-WEL-0808 amt=₹16.00 src=- rev=- status=adjusted id=66365a50-1730-40dc-b729-38d1930b062f
+      CN CN-WEL-0806 amt=₹22.40 src=- rev=- status=adjusted id=33b1e8e8-352d-4b2a-9164-2e4de685e68d
+      CN CN-WEL-0802 amt=₹16.00 src=- rev=- status=adjusted id=f239c94b-17fe-4e5d-a643-9ff4af21f42b
+      CN CN-WEL-0799 amt=₹12.00 src=- rev=- status=adjusted id=0527777b-8fc3-45d2-b2b1-d9338f365193
+      CN CN-WEL-0789 amt=₹16.00 src=- rev=- status=adjusted id=aa7207e1-79d2-40f0-9a4b-bdf30487e15d
+      CN CN-WEL-0780 amt=₹30.40 src=- rev=- status=adjusted id=f35ce60d-5050-432b-b0db-ea81f3c6680a
+      CN CN-WEL-0779 amt=₹57.60 src=- rev=- status=adjusted id=879fe583-bbf8-4878-943d-f7ecd31c6ce5
+      CN CN-WEL-0774 amt=₹56.00 src=- rev=- status=adjusted id=c732018b-b39e-41b7-9291-6c815c427dc0
+      CN CN-WEL-0772 amt=₹16.00 src=- rev=- status=adjusted id=5116e613-69a0-487c-b444-fb98ea83468d
+      CN CN-WEL-0771 amt=₹28.00 src=- rev=- status=adjusted id=cff636d8-efe4-4c6b-a8b0-6276a8be1a12
+      CN CN-WEL-0770 amt=₹144.00 src=- rev=- status=adjusted id=8f04a293-2d93-408c-8d06-109a3e375849
+      CN CN-WEL-0766 amt=₹9.60 src=- rev=- status=adjusted id=b895db31-1ae8-4401-9d7c-af38ba540493
+      CN CN-WEL-0760 amt=₹32.00 src=- rev=- status=adjusted id=b9cee947-fa66-4715-8e92-a385f653c4ee
+      CN CN-WEL-0758 amt=₹16.00 src=- rev=- status=adjusted id=b341f0e0-adec-4f75-a235-96cc36e0f360
+      CN CN-WEL-0754 amt=₹230.40 src=- rev=- status=adjusted id=bf9b6f57-efac-4798-8de1-68543d9308e6
+      CN CN-WEL-0752 amt=₹56.00 src=- rev=- status=adjusted id=a5d25c20-5f84-4eab-acbe-4a372125e25c
+      CN CN-WEL-0750 amt=₹12.00 src=- rev=- status=adjusted id=f3562b72-a4bc-4e1a-ace1-858b79840677
+  credit_notes adjusted-into this invoice id (29)
+      CN CN-WEL-0720 amt=₹24.00 status=adjusted id=944617a2-9b85-4f7a-ad3c-72720912ea64
+      CN CN-WEL-0719 amt=₹9.60 status=adjusted id=90a63735-c4d7-4644-8fd5-2358709c9e63
+      CN CN-WEL-0718 amt=₹44.00 status=adjusted id=5d9d07de-5191-488f-bf0d-65a2fddf14a1
+      CN CN-WEL-0717 amt=₹24.00 status=adjusted id=947bff44-f7f5-421a-93bf-95b52c21d943
+      CN CN-WEL-0716 amt=₹24.00 status=adjusted id=07eb650d-4cd5-4446-9d7f-14e6bd009448
+      CN CN-WEL-0715 amt=₹24.00 status=adjusted id=17d4adae-df90-4347-8a03-b3ec7a4f4528
+      CN CN-WEL-0714 amt=₹136.00 status=adjusted id=471779d5-3688-4d36-b08f-5f9688941b0e
+      CN CN-WEL-0713 amt=₹112.00 status=adjusted id=aff078a9-ee31-4526-8697-4ac4faee5619
+      CN CN-WEL-0712 amt=₹40.00 status=adjusted id=77d00495-a97f-4407-9af5-866fcd2f7aac
+      CN CN-WEL-0711 amt=₹88.00 status=adjusted id=d4639895-cc17-4340-bdf2-4fc97488a4e5
+      CN CN-WEL-0710 amt=₹68.00 status=adjusted id=9dfeed81-afb4-4c89-b8cb-da84647d594b
+      CN CN-WEL-0709 amt=₹44.00 status=adjusted id=394477c9-2eba-42ad-b37b-4a25b10a2de1
+      CN CN-WEL-0708 amt=₹84.00 status=adjusted id=e28d086a-2e28-40af-a8ff-ad74c6dd03f1
+      CN CN-WEL-0707 amt=₹60.00 status=adjusted id=84abffab-d260-44eb-8d95-7039c3d47ad1
+      CN CN-WEL-0706 amt=₹80.00 status=adjusted id=b46af2a1-3e12-4c7e-b540-2e2b9ada78a0
+      CN CN-WEL-0705 amt=₹28.00 status=adjusted id=f3fd2d08-f758-4b87-8a27-72a3ae321268
+      CN CN-WEL-0704 amt=₹20.00 status=adjusted id=9322ba5d-3e4e-4c6b-9f9c-a9a41c4698dd
+      CN CN-WEL-0703 amt=₹16.00 status=adjusted id=56a22a78-0b92-414b-a04f-cd439ab23781
+      CN CN-WEL-0702 amt=₹40.00 status=adjusted id=7aea7ca4-0860-4d61-8c95-dbb78d09e3e4
+      CN CN-WEL-0701 amt=₹20.00 status=adjusted id=befc5795-5549-4612-a0de-92918356d1aa
+      CN CN-WEL-0700 amt=₹48.00 status=adjusted id=7a68f822-d556-4d9a-9c1d-27d0426693bf
+      CN CN-WEL-0699 amt=₹68.00 status=adjusted id=6ffcd88b-8261-43c0-ba52-7da592fefa3c
+      CN CN-WEL-0698 amt=₹28.00 status=adjusted id=2c1467b9-5c35-4d41-9983-054b7a8fd633
+      CN CN-WEL-0697 amt=₹32.00 status=adjusted id=48fed1c3-1c1c-4de0-bc5b-07608e569e7a
+      CN CN-WEL-0696 amt=₹20.00 status=adjusted id=27030ef3-fdf2-4843-b6fe-126e49238686
+      CN CN-WEL-0695 amt=₹40.00 status=adjusted id=e2026ac6-32b8-4dda-936c-102291a6cc5e
+      CN CN-WEL-0694 amt=₹16.00 status=adjusted id=13ebeb45-582e-4164-8de3-3d93ba162c35
+      CN CN-WEL-0693 amt=₹16.00 status=adjusted id=4706c47c-fd8c-445f-bcd0-ae76da3b8f3a
+      CN CN-WEL-0692 amt=₹20.00 status=adjusted id=b4039dd1-0f6a-4ffb-8361-ade9afcadea4
+
+==========================================================================================
+CLEANUP PROPOSAL   invoice_number = JAY-INV-24OCT2026-001
+==========================================================================================
+  Found 3 copies of JAY-INV-24OCT2026-001.
+  KEEP   invoice.id = 769d7a04-e291-45a2-bf5b-590294e7aae2
+  DELETE ids       = ['7a50001b-b1e5-46e6-a2e5-de8bd6f1907c', '5c12f4a6-030a-4f3f-9cff-aa7cf3d4de20']
+  RE-LINK payment id=0348727e-0c3e-4425-a039-a39c74c22e0a (₹209.1) → invoice_id=769d7a04-e291-45a2-bf5b-590294e7aae2
+  RE-LINK dispatches ['0e3b0930-fc19-4f9c-a21c-773f59e36670'] → invoice_id=769d7a04-e291-45a2-bf5b-590294e7aae2, invoice_number=JAY-INV-24OCT2026-001
+
+  CN cleanup - extra CNs produced by the duplicate regenerate loop
+      KEEP   CN CN-JAY-0007 amt=₹98.6 id=5b30f325-1181-4db4-9936-7dfedc5e90f6 (earliest overpayment CN - leave untouched)
+      VOID 3 extras, reverse each on the invoice it was adjusted into:
+        • CN CN-JAY-0008 amt=₹98.6 status=adjusted id=b34fb163-fc09-44e9-afcc-c657d0b79285
+            created_at: 2026-10-29
+            REVERSE on invoice JAY-INV-01NOV2026-001 (id=509c3d92-eead-4503-9129-01ac339edad1): subtract ₹98.6 from total_credit_adjusted, restore CN pending by same amount
+            then set CN status='voided', pending_amount=0, add voided_at + void_reason
+        • CN CN-JAY-0009 amt=₹98.6 status=adjusted id=753d63b3-f206-4d1d-8627-63ce72002ed7
+            created_at: 2026-10-29
+            REVERSE on invoice JAY-INV-01NOV2026-001 (id=509c3d92-eead-4503-9129-01ac339edad1): subtract ₹98.6 from total_credit_adjusted, restore CN pending by same amount
+            then set CN status='voided', pending_amount=0, add voided_at + void_reason
+        • CN CN-JAY-0010 amt=₹98.6 status=adjusted id=0bdd7b39-4469-46d2-8617-b268e855df99
+            created_at: 2026-10-29
+            REVERSE on invoice JAY-INV-01NOV2026-001 (id=509c3d92-eead-4503-9129-01ac339edad1): subtract ₹98.6 from total_credit_adjusted, restore CN pending by same amount
+            then set CN status='voided', pending_amount=0, add voided_at + void_reason
+
+  NOTE: No writes performed. Re-run with the (future) --execute flag to apply.
+
+==========================================================================================
+END OF DRY-RUN
+==========================================================================================

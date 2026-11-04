@@ -390,6 +390,33 @@ credit-note lifecycle, payments, field team ops and forecasting.
 - `GET /api/retailer-invoices/earnings-summary` - retailer earnings view (aligned with Home page).
 
 ## Changelog — Feb 2026
+### Regenerate concurrency hardening + Attendance Present+0 validation + Duplicate Invoice Report
+**Regenerate race hardening** (`backend/routes/retailer_portal.py`):
+- Optimistic-concurrency CAS on `revision_number`: claim filter + final `update_one` both check the row's current revision. A concurrent request that got past the lock still fails the CAS → `409`.
+- New `expected_revision_number` body field. Frontend sends it; claim filter and final CAS both use it when present.
+- **Cooldown (2s)**: if the row's `last_revised_on` is within the last 2s, claim is released and 409 returned. Protects legacy callers that don't send `expected_revision_number`.
+- **Overpayment CN is cumulative per invoice_id** (not per revision). Formula: `remainder = paid − final_payable − Σ(prior overpayment CNs)`. Re-regenerating never over-credits.
+- CN insert moved to AFTER the final CAS succeeds, so a losing request can never orphan a CN.
+- Frontend uses a STABLE `Idempotency-Key = regen-<id>-rev<N>` so bursts coalesce via cache replay, and sends `expected_revision_number`.
+
+Verification (preview, 5-way parallel + cooldown + cumulative):
+- Scenario A (same idempotency key × 5): 5/5 — data always correct (rev=1, CN=1, ₹300). Extra 200s are byte-identical replays.
+- Scenario B (different idempotency keys × 5, strict): 5/5 — exactly 1×200 + 4×409.
+- Scenario C (no `expected_revision_number`, cooldown protects): 5/5 — rev=1, CN=1.
+- Scenario D (stale expected_rev after a prior rev bump): 409 as designed.
+- Scenario E (3 sequential regenerates on an overpaid invoice): cumulative CN stays at ₹300 (was 3×₹300 before fix).
+
+**Attendance Present+0 validation** (`routes/attendance.py`, `routes/labour.py`, `pages/admin/FixedExpenses.js`, `pages/admin/LaborCosts.js`):
+- `AttendanceRecord.working_hours` now `Optional[float] = None`.
+- Rule: `status='present' AND working_hours==0` → `400 "Present employees must have working hours > 0..."`. Blank/null → coerced to 9.
+- Mirrored in `/api/labour-attendance` + `/api/labour-attendance/bulk` for labourers.
+- Frontend validates inline and sends `null` for blank so backend applies the default.
+
+**Duplicate Invoice Report — admin page** (new):
+- Backend: `GET /api/admin/duplicate-invoices-report` (read-only; verified no writes). Returns `total_duplicate_numbers`, `total_extra_rows`, `generated_at`, `groups[]` with per-copy linked dispatches / payments / credit notes.
+- Frontend: new page at `/admin/duplicate-invoice-report` (`pages/admin/DuplicateInvoiceReport.js`). Sidebar entry added. Three summary tiles, expandable table per duplicate group. Preview DB currently shows **24 duplicate invoice numbers** / **30 extra rows**.
+
+## Changelog — Feb 2026
 ### Revise/Regenerate duplicate-invoice fix + atomic invoice counter
 `backend/routes/retailer_portal.py`:
 - `POST /api/retailer-invoices/{invoice_id}/regenerate` now **updates the invoice in place** — same `id`, same `invoice_number`, same linked payments/dispatches. No delete + insert. Each run bumps `revision_number` via `$inc` and appends to `revision_history` via `$push` inside a single atomic update.

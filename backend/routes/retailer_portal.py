@@ -7016,6 +7016,37 @@ async def regenerate_retailer_invoice(
             )
         raise HTTPException(status_code=409, detail="Invoice is already being revised, please wait and retry")
 
+    # Cooldown: reject near-concurrent duplicate revisions. If the row was
+    # revised within the last 2s, a follow-up click is almost certainly a
+    # double-tap, not a legitimate second revision - 409 it. This protects
+    # legacy callers who don't send expected_revision_number (scripts, old
+    # clients) and acts as a belt-and-braces for the frontend path too.
+    REVISE_COOLDOWN_SECS = 2.0
+    last_revised_str = claim.get("last_revised_on")
+    if last_revised_str:
+        try:
+            last_dt = datetime.fromisoformat(last_revised_str.replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - last_dt).total_seconds()
+            if age < REVISE_COOLDOWN_SECS:
+                # Release the lock we just claimed before returning.
+                await db.retailer_invoices.update_one(
+                    {"id": invoice_id},
+                    {"$set": {"revision_in_progress": False},
+                     "$unset": {"revision_lock_at": "", "revision_lock_by": ""}},
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Invoice was just revised {age:.1f}s ago. "
+                        "Please wait a moment and refresh before revising again."
+                    ),
+                )
+        except (TypeError, ValueError):
+            # Unparseable timestamp - treat as no cooldown in force.
+            pass
+
     # From here on, any error path MUST release the lock.
     original_invoice = claim  # pre-lock snapshot (what we need for rollback + diff)
 
@@ -7324,25 +7355,24 @@ async def regenerate_retailer_invoice(
         total_relinked_payments = sum((p.get("amount", 0) or 0) for p in combined_payments)
         new_paid_amount = total_relinked_payments
 
-        # -- STEP 8: Overpayment CN - cumulative across all revisions of this
-        # invoice. We never issue more than the true excess, so firing
-        # Regenerate repeatedly on an already-overpaid invoice does NOT keep
-        # minting additional ₹N credit notes.
-        overpayment_cn = None
+        # -- STEP 8: Compute the overpayment CN we SHOULD create (do not
+        # insert yet - we only materialise it after the final CAS succeeds,
+        # otherwise a lost race would orphan an un-revised CN).
+        # Cumulative per invoice: remainder = paid - final_payable - Σ prior overpay CNs.
+        overpayment_cn = None  # will be set after STEP 9 if we actually insert
+        pending_overpayment_cn_doc = None  # staged doc, inserted post-CAS
+        reused_overpayment_cn = None  # existing CN for this (invoice_id, rev) if any
+
         if new_paid_amount > final_payable + 0.01:
-            # Sum of overpayment CNs already attached to this invoice id
             prior_cns = await db.retailer_credit_notes.find(
                 {"source": "overpayment_on_regeneration", "original_invoice_id": invoice_id},
                 {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1, "revision_number": 1},
             ).to_list(1000)
             prior_overpay_sum = sum(float(c.get("amount", 0) or 0) for c in prior_cns)
 
-            # Only create a CN for the remainder.
             true_excess = new_paid_amount - final_payable
             remaining_excess = round(true_excess - prior_overpay_sum, 2)
 
-            # Also keep the per-revision dedupe so a caller cannot mint a
-            # second CN for the same revision via a retry.
             existing_cn_this_rev = next(
                 (c for c in prior_cns if int(c.get("revision_number", -1) or -1) == new_revision_number),
                 None,
@@ -7351,47 +7381,23 @@ async def regenerate_retailer_invoice(
             if existing_cn_this_rev is not None:
                 logger.info(
                     f"Overpayment CN already exists for invoice {invoice_number} rev {new_revision_number}: "
-                    f"{existing_cn_this_rev.get('credit_note_number')} - skipping create"
+                    f"{existing_cn_this_rev.get('credit_note_number')} - reusing"
                 )
-                overpayment_cn = existing_cn_this_rev
+                reused_overpayment_cn = existing_cn_this_rev
             elif remaining_excess > 0.01:
                 shop_name = retailer.get("company_name") or retailer.get("name") or "RET"
                 retailer_prefix = ''.join(c for c in shop_name[:3] if c.isalnum()).upper()
                 if len(retailer_prefix) < 3:
                     retailer_prefix = (retailer_prefix + "XXX")[:3]
-
-                overpayment_cn_number = await get_next_credit_note_number(db, retailer_prefix)
-                overpayment_cn_id = str(uuid.uuid4())
-                overpayment_cn = {
-                    "id": overpayment_cn_id,
-                    "credit_note_number": overpayment_cn_number,
+                # Stage - number is still reserved on insert (STEP 9b).
+                pending_overpayment_cn_doc = {
+                    "_cn_prefix": retailer_prefix,  # stripped before insert
+                    "amount": round(remaining_excess, 2),
                     "retailer_id": retailer_id,
                     "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
-                    "amount": round(remaining_excess, 2),
-                    "adjusted_amount": 0,
-                    "pending_amount": round(remaining_excess, 2),
-                    "status": "pending",
-                    "source": "overpayment_on_regeneration",
-                    "original_invoice_id": invoice_id,
-                    "original_invoice_number": invoice_number,
-                    "revision_number": new_revision_number,
-                    "notes": (
-                        f"Auto-generated due to overpayment after invoice regeneration. "
-                        f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}, "
-                        f"Prior overpayment CNs: ₹{round(prior_overpay_sum, 2)}, "
-                        f"Remainder credited: ₹{round(remaining_excess, 2)}"
-                    ),
-                    "adjusted_in_invoices": [],
-                    "adjusted_against_invoices": [],
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "created_by": current_user.get("user_id"),
+                    "true_excess": true_excess,
+                    "prior_overpay_sum": prior_overpay_sum,
                 }
-                await db.retailer_credit_notes.insert_one(overpayment_cn)
-                logger.info(
-                    f"Created overpayment CN {overpayment_cn_number} for ₹{remaining_excess} "
-                    f"on invoice {invoice_number} rev {new_revision_number} "
-                    f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum})"
-                )
             else:
                 logger.info(
                     f"Overpayment already fully credited for invoice {invoice_number} "
@@ -7454,6 +7460,49 @@ async def regenerate_retailer_invoice(
                     f"Invoice revision race detected (expected revision "
                     f"{current_revision_number} was no longer current). Refresh and retry."
                 ),
+            )
+
+        # -- STEP 9b: Insert the overpayment CN now that the invoice update
+        # has committed. Doing this AFTER the CAS ensures a losing request
+        # never orphans a CN for a revision that didn't actually happen.
+        if reused_overpayment_cn is not None:
+            overpayment_cn = reused_overpayment_cn
+        elif pending_overpayment_cn_doc is not None:
+            retailer_prefix = pending_overpayment_cn_doc.pop("_cn_prefix")
+            overpayment_cn_number = await get_next_credit_note_number(db, retailer_prefix)
+            overpayment_cn_id = str(uuid.uuid4())
+            true_excess = pending_overpayment_cn_doc["true_excess"]
+            prior_overpay_sum = pending_overpayment_cn_doc["prior_overpay_sum"]
+            amt = pending_overpayment_cn_doc["amount"]
+            overpayment_cn = {
+                "id": overpayment_cn_id,
+                "credit_note_number": overpayment_cn_number,
+                "retailer_id": pending_overpayment_cn_doc["retailer_id"],
+                "retailer_name": pending_overpayment_cn_doc["retailer_name"],
+                "amount": amt,
+                "adjusted_amount": 0,
+                "pending_amount": amt,
+                "status": "pending",
+                "source": "overpayment_on_regeneration",
+                "original_invoice_id": invoice_id,
+                "original_invoice_number": invoice_number,
+                "revision_number": new_revision_number,
+                "notes": (
+                    f"Auto-generated due to overpayment after invoice regeneration. "
+                    f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}, "
+                    f"Prior overpayment CNs: ₹{round(prior_overpay_sum, 2)}, "
+                    f"Remainder credited: ₹{amt}"
+                ),
+                "adjusted_in_invoices": [],
+                "adjusted_against_invoices": [],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_by": current_user.get("user_id"),
+            }
+            await db.retailer_credit_notes.insert_one(overpayment_cn)
+            logger.info(
+                f"Created overpayment CN {overpayment_cn_number} for ₹{amt} "
+                f"on invoice {invoice_number} rev {new_revision_number} "
+                f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum})"
             )
 
         # Dispatches already point at invoice_id / invoice_number (unchanged),

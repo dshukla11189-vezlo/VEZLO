@@ -1,0 +1,43 @@
+{
+  "summary": "Re-tested the Revise/Regenerate concurrency fix. The DATA is now always correct: in every burst run (12 same-key, 12+30 different-key, 8 extra same-key, 5 legacy) the invoice had exactly 1 overpayment CN of Rs 300, and the cumulative-CN fix works (3 sequential regenerates gave rev=3 and 1 CN of Rs 300). Different-key adversarial burst (b): 42/42 PASS (1x200 + 4x409, rev=1). CAS stale expected_revision_number gives 409 'already been revised': PASS. Sequential idempotency replay gives byte-identical 200s: PASS. Same-key burst (a) does NOT meet the requested 1x200+4x409 HTTP contract: 6/12 runs failed, returning 2-4 HTTP 200s. rev stayed 1 and CN count stayed 1, and the extra 200s were byte-identical cached replays (verified in 8/8 extra runs). The legacy path with no expected_revision_number in the body (iteration_81's test) still produces 2-4 revisions in 3/5 runs. CNs stay at 1 there thanks to the cumulative logic. Regression checks all pass: payroll cross-month 400 and same-month 200, attendance Present+0 400 and blank->9.0, labour bulk Present+0 400, duplicate report shape and read-only (24 groups, 30 extra rows), staff 403. Frontend smoke: duplicate report page renders with tiles 24 / 30 / generated_at.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate (scenario a: same Idempotency-Key x5, expected_revision_number=0)", "issue": "Fails the requested 1x200+4x409 contract in 6/12 runs (50%). Failed runs (UTC t0 on 2026-11-04): run0 06:29:22.337 codes=[200,409,200,200,409]; run1 06:29:22.727 [409,200,200,200,200]; run2 06:29:23.129 [200,409,409,409,200]; run3 06:29:23.535 [200,409,200,409,409]; run5 06:29:24.279 [200,409,409,200,200]; run11 06:29:26.416 [409,409,409,200,200]. Every failed run had rev=1, cn_count=1, cn=300, lock=False. RCA: STEP 0 returns the cached response whenever regenerate_idempotency.status=='done', so requests that arrive after the winner finishes get a 200 replay. Requests that arrive while the winner is in progress get 409. This is standard idempotency behaviour with no data corruption, so the spec or test may be what needs to change. If the strict 1x200+4x409 contract is really needed, return 409 or a flagged replay to concurrent same-key callers. Otherwise, update the acceptance criteria to: all 200s byte-identical, rev=1, 1 CN.", "priority": "HIGH"},
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate (no expected_revision_number in body)", "issue": "Legacy callers without expected_revision_number still create multiple revisions in a 5-parallel burst with different keys: 3/5 runs gave rev=2,3,4 with 2-4 HTTP 200s. CN count stayed 1 thanks to the cumulative fix. RCA: the claim filter only adds the revision_number check when expected_rev is provided. When the lock is released, the next request claims the row and its final CAS uses its own freshly read current_revision_number, so it succeeds. Both frontend callers send expected_revision_number, so the UI is protected, but direct API callers and scripts are not. Fix: make expected_revision_number mandatory (400 if missing), or reject a claim when revision_lock_at or last_revised_on is very recent.", "priority": "MEDIUM"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "The idempotency cache keys only on (key, invoice_id) and has no request-body fingerprint. The frontend uses the same key format regen-<id>-rev<N> for both the Regenerate button and the Edit/Update dialog. If a stale UI (currentRev still N) submits edited items after a Regenerate at rev N already completed, it gets the cached Regenerate response as a 200 and the edits are silently dropped. Store a hash of the body and return 422 on mismatch, or use distinct prefixes for update and regenerate."},
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "There is no stale-lock recovery: claim requires revision_in_progress != True and never checks revision_lock_at age. If a worker crashes mid-regenerate, the invoice stays locked forever with 409 'already being revised'."},
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "Error paths are not transactional. If the STEP 9 CAS fails (409 race detected), any overpayment CN inserted in STEP 8 and the CN resets from STEP 3 are not rolled back, leaving an orphan CN. _release_lock also unconditionally clears revision_in_progress, even if another request now owns the lock."},
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "Cumulative CN only adds credit and never reverses it. If a later revision raises final_payable (for example to 700 while paid stays 800), the already-issued Rs 300 CN remains, so the retailer is over-credited by Rs 200."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/admin/duplicate-invoice-report at 1920x1080", "issues": ["After login and navigation the sidebar drawer is shown open as an overlay and covers the first summary tile ('total duplicate numbers') and the invoice-number column. Content should be offset by the sidebar width on desktop, or the drawer should start closed."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_regen_concurrency_stress.py", "/app/backend/tests/test_regen_concurrency_and_validations.py", "/app/test_reports/pytest/iter82_stress.xml"],
+  "action_items": [
+    "Decide the contract for same-key bursts. Either return 409 to concurrent same-key callers instead of the cached 200 so the result is strictly 1x200+4x409, or accept replay semantics (which are data-safe) and update the test's acceptance criteria.",
+    "Make expected_revision_number mandatory on /regenerate, or otherwise close the legacy race (rev bumps to 2-4 without it).",
+    "Add a request-body fingerprint to the idempotency cache, or use separate key prefixes for update and regenerate, so edits can't be silently dropped.",
+    "Add stale-lock TTL recovery based on revision_lock_at.",
+    "Roll back or avoid inserting the overpayment CN when the final CAS fails, and scope _release_lock to the lock owner.",
+    "Fix the duplicate-report page layout so the sidebar doesn't overlay content on desktop."
+  ],
+  "critical_code_review_comments": [
+    "retailer_portal.py is about 12.5k lines and regenerate_retailer_invoice alone is about 700 lines. Split it into a service module.",
+    "STEP 0 cache replay plus the STEP 1 claim are not atomic with each other. Use a single upsert with $setOnInsert on regenerate_idempotency (unique index on key + invoice_id) to make same-key arbitration deterministic.",
+    "Add a unique index on regenerate_idempotency (key, invoice_id) and a TTL index on created_at."
+  ],
+  "updated_files": ["/app/backend/tests/test_regen_concurrency_stress.py"],
+  "success_rate": {"backend": "Data integrity 100% across all runs. HTTP contract: scenario (b) 42/42; scenario (a) 6/12; legacy path without expected_rev 2/5; cumulative CN, CAS, replay and validations all pass", "frontend": "100% (smoke only)"},
+  "seed_data_creation": "Each run seeded its own sandbox (users, retailer_dispatches, retailer_invoices and retailer_payments with test_marker CONCURRENT_REGEN_TEST, invoice numbers ZZZ-INV-01JAN2000-*). Each was deleted by id afterwards, along with its CNs and idempotency rows. Verified 0 leftovers.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_regen_concurrency_stress.py -p no:xdist -o addopts='' -s. TestBurstSameKey asserts the strict 1x200+4x409 contract and currently fails about 50% because of cached-200 replays; if main agent accepts replay semantics, change that assertion to 'all 200 bodies identical'. Admin login body uses 'identifier'.",
+  "rca of the issue": "Same-key burst: requests arriving after the winner sets idempotency status=done get the cached response as a 200 (STEP 0), so the 200 count ranges from 1 to 5 depending on timing. Legacy (no expected_rev) burst: claim_filter has no revision_number constraint, and once the lock is released a later request re-reads the bumped rev and its CAS passes, so it creates another revision."
+}

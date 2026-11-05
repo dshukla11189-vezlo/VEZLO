@@ -185,12 +185,27 @@ async def get_next_invoice_number(db_instance, prefix: str, date_token: str) -> 
 # ============================================================================
 @router.get("/admin/duplicate-invoices-report")
 async def duplicate_invoices_report(current_user: dict = Depends(get_current_user)):
-    """Return every ``invoice_number`` in ``retailer_invoices`` that appears
-    more than once, together with its ids, dates, dispatches, payments and
-    credit notes.
+    """Return every (``retailer_id``, ``invoice_number``) pair in
+    ``retailer_invoices`` that appears more than once. Grouping by
+    ``retailer_id + invoice_number`` is correct because two different
+    retailers happening to share an invoice_number are a number clash, not
+    a true duplicate.
 
-    READ-ONLY. This endpoint only queries the database and does not
-    insert / update / delete anything.
+    For each group the response includes a classification derived from the
+    distinct ``dispatch_ids`` present across the copies:
+
+      * ``true_duplicate`` - every copy points at the same (non-empty)
+        dispatch_ids set. These are the rows produced by the delete+insert
+        regenerate bug.
+      * ``number_clash`` - the copies point at different dispatches, so the
+        invoice_number was reused across unrelated shipments.
+
+    Per-copy fields (``payments``, ``credit_notes_created_from``) are
+    filtered strictly by ``invoice_id`` so one copy's data never leaks onto
+    another copy. ``last_revised_on`` and ``revision_number`` are read
+    directly from the invoice document.
+
+    READ-ONLY. No inserts, updates or deletes are performed.
     """
     if not _can_edit_backdated_invoice(current_user):
         raise HTTPException(status_code=403, detail="Admin only")
@@ -198,21 +213,23 @@ async def duplicate_invoices_report(current_user: dict = Depends(get_current_use
     pipeline = [
         {"$match": {"invoice_number": {"$ne": None}}},
         {"$group": {
-            "_id": "$invoice_number",
+            "_id": {"invoice_number": "$invoice_number", "retailer_id": "$retailer_id"},
             "count": {"$sum": 1},
             "ids": {"$push": "$id"},
         }},
         {"$match": {"count": {"$gt": 1}}},
-        {"$sort": {"_id": 1}},
+        {"$sort": {"_id.invoice_number": 1}},
     ]
     dup_rows = await db.retailer_invoices.aggregate(pipeline).to_list(None)
 
     groups = []
-    total_extra_rows = 0  # sum of (count - 1) across all duplicate groups
+    total_true_duplicates = 0
+    total_number_clashes = 0
+
     for dup in dup_rows:
-        inv_num = dup["_id"]
+        inv_num = dup["_id"]["invoice_number"]
+        retailer_id = dup["_id"].get("retailer_id")
         inv_ids = dup.get("ids", []) or []
-        total_extra_rows += max(0, dup.get("count", 0) - 1)
 
         copies = []
         for inv_id in inv_ids:
@@ -226,25 +243,24 @@ async def duplicate_invoices_report(current_user: dict = Depends(get_current_use
                 {"_id": 0, "id": 1, "invoice_number": 1, "invoice_id": 1, "dispatch_date": 1},
             ).to_list(None) if dispatch_ids else []
 
+            # Payments: STRICT - only payments that actually point at this
+            # copy's id. Payments matching by invoice_number alone would
+            # over-attribute across copies.
             payments = await db.retailer_payments.find(
-                {"$or": [
-                    {"invoice_id": inv_id},
-                    {"invoice_number": inv_num},
-                ]},
+                {"invoice_id": inv_id},
                 {"_id": 0, "id": 1, "amount": 1, "payment_date": 1,
                  "invoice_id": 1, "invoice_number": 1, "needs_relinking": 1},
             ).to_list(None)
 
+            # Credit notes created FROM this copy - strict by id, not number.
             cns_created_from = await db.retailer_credit_notes.find(
-                {"$or": [
-                    {"original_invoice_id": inv_id},
-                    {"original_invoice_number": inv_num},
-                ]},
+                {"original_invoice_id": inv_id},
                 {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1,
                  "status": 1, "source": 1, "revision_number": 1,
                  "adjusted_amount": 1, "pending_amount": 1, "created_at": 1},
             ).to_list(None)
 
+            # Credit notes adjusted INTO this copy - already specific to id.
             cns_adjusted_in = await db.retailer_credit_notes.find(
                 {"adjusted_in_invoices.invoice_id": inv_id},
                 {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1,
@@ -257,6 +273,8 @@ async def duplicate_invoices_report(current_user: dict = Depends(get_current_use
                 "retailer_name": inv.get("retailer_name"),
                 "invoice_date": (inv.get("invoice_date") or "")[:10],
                 "created_at": inv.get("created_at"),
+                "last_revised_on": inv.get("last_revised_on"),
+                "last_revised_by_name": inv.get("last_revised_by_name"),
                 "net_payable": inv.get("net_payable", 0) or 0,
                 "final_payable": inv.get("final_payable", 0) or 0,
                 "paid_amount": inv.get("paid_amount", 0) or 0,
@@ -270,16 +288,40 @@ async def duplicate_invoices_report(current_user: dict = Depends(get_current_use
                 "credit_notes_adjusted_in": cns_adjusted_in,
             })
 
+        if not copies:
+            continue
+
+        # Classify: identical non-empty dispatch_ids across every copy =>
+        # "true duplicate"; everything else => "number clash".
+        dispatch_sets = [frozenset(c.get("dispatch_ids") or []) for c in copies]
+        unique_dispatch_sets = {s for s in dispatch_sets}
+        distinct_dispatch_ids = set().union(*dispatch_sets) if dispatch_sets else set()
+        all_same = len(unique_dispatch_sets) == 1 and len(dispatch_sets[0]) > 0
+
+        if all_same:
+            classification = "true_duplicate"
+            classification_label = "True duplicate (same dispatch)"
+            total_true_duplicates += 1
+        else:
+            classification = "number_clash"
+            classification_label = "Number clash (different dispatches)"
+            total_number_clashes += 1
+
         groups.append({
             "invoice_number": inv_num,
+            "retailer_id": retailer_id,
             "count": dup.get("count", 0),
+            "distinct_dispatch_count": len(distinct_dispatch_ids),
+            "classification": classification,
+            "classification_label": classification_label,
             "copies": copies,
         })
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "total_duplicate_numbers": len(groups),
-        "total_extra_rows": total_extra_rows,
+        "total_duplicate_groups": len(groups),
+        "total_true_duplicates": total_true_duplicates,
+        "total_number_clashes": total_number_clashes,
         "groups": groups,
     }
 

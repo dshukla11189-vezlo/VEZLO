@@ -83,27 +83,35 @@ export default function DuplicateInvoiceReport() {
 
           {!loading && !error && report && (
             <>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <Card className="p-4">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">Duplicate invoice numbers</p>
-                  <p className="text-3xl font-bold text-amber-700" data-testid="total-duplicate-numbers">
-                    {report.total_duplicate_numbers}
+                  <p className="text-xs text-gray-500 uppercase tracking-wide">Duplicate groups</p>
+                  <p className="text-3xl font-bold text-amber-700" data-testid="total-duplicate-groups">
+                    {report.total_duplicate_groups}
                   </p>
+                  <p className="text-[11px] text-gray-500 mt-1">grouped by retailer + invoice_number</p>
                 </Card>
                 <Card className="p-4">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">Extra rows to remove</p>
-                  <p className="text-3xl font-bold text-red-700" data-testid="total-extra-rows">
-                    {report.total_extra_rows}
+                  <p className="text-xs text-gray-500 uppercase tracking-wide">True duplicates</p>
+                  <p className="text-3xl font-bold text-red-700" data-testid="total-true-duplicates">
+                    {report.total_true_duplicates}
                   </p>
-                  <p className="text-[11px] text-gray-500 mt-1">Σ (count − 1) across all groups</p>
+                  <p className="text-[11px] text-gray-500 mt-1">same dispatch across copies</p>
                 </Card>
                 <Card className="p-4">
-                  <p className="text-xs text-gray-500 uppercase tracking-wide">Generated at</p>
-                  <p className="text-sm font-medium mt-1" data-testid="generated-at">
-                    {report.generated_at ? new Date(report.generated_at).toLocaleString() : '—'}
+                  <p className="text-xs text-gray-500 uppercase tracking-wide">Number clashes</p>
+                  <p className="text-3xl font-bold text-blue-700" data-testid="total-number-clashes">
+                    {report.total_number_clashes}
                   </p>
+                  <p className="text-[11px] text-gray-500 mt-1">different dispatches - not true duplicates</p>
                 </Card>
               </div>
+              <p className="text-[11px] text-gray-400">
+                Generated at{' '}
+                <span data-testid="generated-at">
+                  {report.generated_at ? new Date(report.generated_at).toLocaleString() : '—'}
+                </span>
+              </p>
 
               {report.groups.length === 0 ? (
                 <Card className="p-10 text-center text-green-700 bg-green-50 border-green-200">
@@ -115,15 +123,16 @@ export default function DuplicateInvoiceReport() {
                       sticky via `max-h` + `overflow-y-auto` on the wrapper and
                       `position: sticky; top: 0` on <thead>. */}
                   <div className="overflow-x-auto overflow-y-auto max-h-[70vh]">
-                    <table className="text-sm" style={{ tableLayout: 'fixed', minWidth: '960px', width: '100%' }}>
+                    <table className="text-sm" style={{ tableLayout: 'fixed', minWidth: '1100px', width: '100%' }}>
                       <colgroup>
-                        <col style={{ width: '220px' }} />{/* Invoice Number */}
-                        <col style={{ width: '220px' }} />{/* Retailer */}
-                        <col style={{ width: '120px' }} />{/* Invoice Date */}
-                        <col style={{ width: '80px' }} />{/* Copies */}
-                        <col style={{ width: '180px' }} />{/* Total Paid Across Copies */}
-                        <col style={{ width: '150px' }} />{/* Net Payable (First) */}
-                        <col style={{ width: '110px' }} />{/* Details */}
+                        <col style={{ width: '210px' }} />{/* Invoice Number */}
+                        <col style={{ width: '200px' }} />{/* Retailer */}
+                        <col style={{ width: '110px' }} />{/* Invoice Date */}
+                        <col style={{ width: '70px' }} />{/* Copies */}
+                        <col style={{ width: '220px' }} />{/* Type */}
+                        <col style={{ width: '150px' }} />{/* Total Paid */}
+                        <col style={{ width: '130px' }} />{/* Net Payable (First) */}
+                        <col style={{ width: '100px' }} />{/* Details */}
                       </colgroup>
                       <thead className="bg-gray-100 text-gray-600 text-[11px] uppercase tracking-wide sticky top-0 z-10 shadow-sm">
                         <tr>
@@ -131,6 +140,7 @@ export default function DuplicateInvoiceReport() {
                           <th className="p-3 text-left font-semibold">Retailer</th>
                           <th className="p-3 text-left font-semibold">Invoice Date</th>
                           <th className="p-3 text-center font-semibold">Copies</th>
+                          <th className="p-3 text-left font-semibold">Type</th>
                           <th className="p-3 text-right font-semibold">Total Paid<br/>Across Copies</th>
                           <th className="p-3 text-right font-semibold">Net Payable<br/>(First)</th>
                           <th className="p-3 text-center font-semibold">Details</th>
@@ -138,10 +148,14 @@ export default function DuplicateInvoiceReport() {
                       </thead>
                       <tbody>
                         {report.groups.map((g) => {
-                          const isOpen = !!expanded[g.invoice_number];
+                          const groupKey = `${g.retailer_id || 'no-ret'}__${g.invoice_number}`;
+                          const isOpen = !!expanded[groupKey];
                           const retailer = g.copies[0]?.retailer_name || '—';
                           const invoiceDate = g.copies[0]?.invoice_date || '—';
-                          // Sum unique payment amounts across all copies (dedupe by payment id).
+                          // Total paid across copies: sum unique payment ids
+                          // (payments are already filtered strictly per copy, but
+                          // if any payment id somehow appears in multiple copies
+                          // we don't double-count).
                           const uniquePayIds = new Set();
                           let totalPaidPayments = 0;
                           g.copies.forEach(c => c.payments.forEach(p => {
@@ -150,11 +164,12 @@ export default function DuplicateInvoiceReport() {
                               totalPaidPayments += p.amount || 0;
                             }
                           }));
+                          const isTrue = g.classification === 'true_duplicate';
                           return (
-                            <React.Fragment key={g.invoice_number}>
+                            <React.Fragment key={groupKey}>
                               <tr
                                 className="border-t cursor-pointer hover:bg-gray-50"
-                                onClick={() => toggle(g.invoice_number)}
+                                onClick={() => toggle(groupKey)}
                                 data-testid={`dup-group-row-${g.invoice_number}`}
                               >
                                 <td className="p-3 font-mono text-[12px] text-[#14532D] truncate" title={g.invoice_number}>
@@ -171,6 +186,22 @@ export default function DuplicateInvoiceReport() {
                                     {g.count}
                                   </span>
                                 </td>
+                                <td className="p-3">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                      isTrue
+                                        ? 'bg-red-100 text-red-800'
+                                        : 'bg-blue-100 text-blue-800'
+                                    }`}
+                                    title={`${g.distinct_dispatch_count} distinct dispatch${g.distinct_dispatch_count === 1 ? '' : 'es'}`}
+                                  >
+                                    {isTrue ? '● ' : '◆ '}
+                                    {g.classification_label}
+                                  </span>
+                                  <span className="ml-1 text-[10px] text-gray-500">
+                                    ({g.distinct_dispatch_count} dispatch{g.distinct_dispatch_count === 1 ? '' : 'es'})
+                                  </span>
+                                </td>
                                 <td className="p-3 text-right tabular-nums">
                                   {fmtMoney(totalPaidPayments)}
                                 </td>
@@ -180,7 +211,7 @@ export default function DuplicateInvoiceReport() {
                                 <td className="p-3 text-center">
                                   <button
                                     type="button"
-                                    onClick={(e) => { e.stopPropagation(); toggle(g.invoice_number); }}
+                                    onClick={(e) => { e.stopPropagation(); toggle(groupKey); }}
                                     className="inline-flex items-center gap-1 text-xs font-medium text-[#14532D] hover:underline"
                                     data-testid={`details-toggle-${g.invoice_number}`}
                                   >
@@ -191,66 +222,118 @@ export default function DuplicateInvoiceReport() {
                               </tr>
                               {isOpen && (
                                 <tr className="bg-gray-50">
-                                  <td colSpan={7} className="p-0">
+                                  <td colSpan={8} className="p-0">
                                     <div className="p-4" data-testid={`dup-group-detail-${g.invoice_number}`}>
                                       <table className="w-full text-xs" style={{ tableLayout: 'fixed' }}>
                                         <colgroup>
-                                          <col style={{ width: '300px' }} />{/* Invoice ID */}
-                                          <col style={{ width: '170px' }} />{/* Revised Date */}
-                                          <col style={{ width: '130px' }} />{/* Paid Amount */}
-                                          <col />{/* Linked Credit Notes */}
+                                          <col style={{ width: '270px' }} />{/* Invoice ID */}
+                                          <col style={{ width: '70px' }} />{/* Rev */}
+                                          <col style={{ width: '170px' }} />{/* Last Revised */}
+                                          <col style={{ width: '120px' }} />{/* Paid */}
+                                          <col />{/* Payments + Credit Notes */}
                                         </colgroup>
                                         <thead className="bg-white text-[10px] uppercase tracking-wide text-gray-500 border-b">
                                           <tr>
                                             <th className="p-2 text-left font-semibold">Invoice ID</th>
-                                            <th className="p-2 text-left font-semibold">Revised Date</th>
+                                            <th className="p-2 text-center font-semibold">Rev</th>
+                                            <th className="p-2 text-left font-semibold">Last Revised On</th>
                                             <th className="p-2 text-right font-semibold">Paid Amount</th>
-                                            <th className="p-2 text-left font-semibold">Linked Credit Notes</th>
+                                            <th className="p-2 text-left font-semibold">This Copy&apos;s Payments &amp; Credit Notes</th>
                                           </tr>
                                         </thead>
                                         <tbody>
                                           {g.copies.map((c) => {
-                                            const revisedDate = c.created_at
-                                              ? new Date(c.created_at).toLocaleDateString(undefined, {
+                                            const lastRev = c.last_revised_on;
+                                            const lastRevFmt = lastRev
+                                              ? new Date(lastRev).toLocaleString(undefined, {
                                                   day: '2-digit', month: 'short', year: 'numeric',
+                                                  hour: '2-digit', minute: '2-digit',
                                                 })
-                                              : '—';
-                                            const cns = [
-                                              ...c.credit_notes_created_from.map((cn) => ({ ...cn, _kind: 'from' })),
-                                              ...c.credit_notes_adjusted_in.map((cn) => ({ ...cn, _kind: 'adj' })),
-                                            ];
+                                              : <span className="text-gray-400 italic">never revised</span>;
+                                            const cnsFrom = c.credit_notes_created_from || [];
+                                            const cnsIn = c.credit_notes_adjusted_in || [];
+                                            const pays = c.payments || [];
                                             return (
-                                              <tr key={c.id} className="border-b last:border-b-0 bg-white">
+                                              <tr key={c.id} className="border-b last:border-b-0 bg-white align-top">
                                                 <td className="p-2 font-mono text-[11px] text-gray-700 break-all" title={c.id}>
                                                   {c.id}
                                                 </td>
-                                                <td className="p-2 text-gray-700 whitespace-nowrap">
-                                                  {revisedDate}
-                                                  {c.revision_number != null && (
-                                                    <span className="ml-1 text-[10px] text-gray-400">(rev {c.revision_number})</span>
+                                                <td className="p-2 text-center">
+                                                  <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-800 text-[10px] font-medium">
+                                                    {c.revision_number ?? 0}
+                                                  </span>
+                                                </td>
+                                                <td className="p-2 text-gray-700 whitespace-nowrap text-[11px]">
+                                                  {lastRevFmt}
+                                                  {c.last_revised_by_name && (
+                                                    <div className="text-[10px] text-gray-400 truncate" title={c.last_revised_by_name}>
+                                                      by {c.last_revised_by_name}
+                                                    </div>
                                                   )}
                                                 </td>
                                                 <td className="p-2 text-right tabular-nums">
                                                   {fmtMoney(c.paid_amount)}
                                                 </td>
-                                                <td className="p-2">
-                                                  {cns.length === 0 && <span className="text-gray-400">none</span>}
-                                                  <div className="flex flex-wrap gap-1">
-                                                    {cns.map((cn) => (
-                                                      <span
-                                                        key={`${cn._kind}-${cn.id}`}
-                                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono ${
-                                                          cn._kind === 'from'
-                                                            ? 'bg-amber-50 border-amber-200 text-amber-800'
-                                                            : 'bg-blue-50 border-blue-200 text-blue-800'
-                                                        }`}
-                                                        title={`${cn._kind === 'from' ? 'Created from this copy' : 'Adjusted into this copy'} · amount ${fmtMoney(cn.amount)} · status ${cn.status || '—'}`}
-                                                      >
-                                                        {cn.credit_note_number}
-                                                        <span className="opacity-70">{fmtMoney(cn.amount)}</span>
+                                                <td className="p-2 space-y-1">
+                                                  {pays.length === 0 && cnsFrom.length === 0 && cnsIn.length === 0 && (
+                                                    <span className="text-gray-400">no linked payments or credit notes</span>
+                                                  )}
+                                                  {pays.length > 0 && (
+                                                    <div>
+                                                      <span className="text-[10px] uppercase tracking-wide text-gray-500 mr-2">
+                                                        Payments ({pays.length}):
                                                       </span>
-                                                    ))}
-                                                  </div>
+                                                      <div className="inline-flex flex-wrap gap-1 align-middle">
+                                                        {pays.map((p) => (
+                                                          <span
+                                                            key={p.id}
+                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-green-50 border-green-200 text-green-800 text-[10px] font-mono"
+                                                            title={`payment id ${p.id} · paid on ${p.payment_date?.slice(0, 10) || '—'}`}
+                                                          >
+                                                            {fmtMoney(p.amount)}
+                                                          </span>
+                                                        ))}
+                                                      </div>
+                                                    </div>
+                                                  )}
+                                                  {cnsFrom.length > 0 && (
+                                                    <div>
+                                                      <span className="text-[10px] uppercase tracking-wide text-gray-500 mr-2">
+                                                        CN created from this copy ({cnsFrom.length}):
+                                                      </span>
+                                                      <div className="inline-flex flex-wrap gap-1 align-middle">
+                                                        {cnsFrom.map((cn) => (
+                                                          <span
+                                                            key={cn.id}
+                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-amber-50 border-amber-200 text-amber-800 text-[10px] font-mono"
+                                                            title={`amount ${fmtMoney(cn.amount)} · status ${cn.status || '—'} · source ${cn.source || '—'}`}
+                                                          >
+                                                            {cn.credit_note_number}
+                                                            <span className="opacity-70">{fmtMoney(cn.amount)}</span>
+                                                          </span>
+                                                        ))}
+                                                      </div>
+                                                    </div>
+                                                  )}
+                                                  {cnsIn.length > 0 && (
+                                                    <div>
+                                                      <span className="text-[10px] uppercase tracking-wide text-gray-500 mr-2">
+                                                        CN adjusted into this copy ({cnsIn.length}):
+                                                      </span>
+                                                      <div className="inline-flex flex-wrap gap-1 align-middle">
+                                                        {cnsIn.map((cn) => (
+                                                          <span
+                                                            key={cn.id}
+                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-blue-50 border-blue-200 text-blue-800 text-[10px] font-mono"
+                                                            title={`amount ${fmtMoney(cn.amount)} · status ${cn.status || '—'}`}
+                                                          >
+                                                            {cn.credit_note_number}
+                                                            <span className="opacity-70">{fmtMoney(cn.amount)}</span>
+                                                          </span>
+                                                        ))}
+                                                      </div>
+                                                    </div>
+                                                  )}
                                                 </td>
                                               </tr>
                                             );

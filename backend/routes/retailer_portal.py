@@ -7029,11 +7029,12 @@ async def regenerate_retailer_invoice(
     claim_filter = {"id": invoice_id, "revision_in_progress": {"$ne": True}}
     if expected_rev is not None:
         # Legacy invoices predate this field. Treat a missing revision_number
-        # as 0 so Edit still works on invoices created before the
-        # regenerate-in-place change.
+        # (or an explicit null) as 0 so Edit still works on invoices created
+        # before the regenerate-in-place change.
         if expected_rev == 0:
             claim_filter["$or"] = [
                 {"revision_number": 0},
+                {"revision_number": None},
                 {"revision_number": {"$exists": False}},
             ]
         else:
@@ -7496,10 +7497,11 @@ async def regenerate_retailer_invoice(
             # already bumped it (should be impossible given the lock, but
             # belt-and-braces for ingress jitter), this match fails and we
             # fall through to the raised 409 below. Legacy invoices missing
-            # the field are treated as rev=0.
+            # the field (or with explicit null) are treated as rev=0.
             (
                 {"id": invoice_id, "$or": [
                     {"revision_number": 0},
+                    {"revision_number": None},
                     {"revision_number": {"$exists": False}},
                 ]}
                 if current_revision_number == 0

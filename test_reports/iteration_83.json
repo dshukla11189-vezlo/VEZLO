@@ -1,0 +1,35 @@
+{
+  "summary": "EDIT REGRESSION FIX VERIFIED. POST /api/retailer-invoices/{id}/regenerate on LEGACY invoices (no revision_number field; 1731/1732 in preview DB) now returns 200 instead of 409. Backend: 11/11 pytest pass (legacy edit rev missing->1, 2nd edit expected=1 -> rev 2, stale expected=0 -> 409 'already been revised', double-click same Idempotency-Key -> two 200s byte-identical bodies and rev +1 only, 5x parallel same-key burst on sandbox legacy invoice run 5 times -> always rev=1, exactly 1 overpayment CN of 300, lock released, never 'revision race detected'; legacy invoice WITHOUT expected_revision_number -> 200 (the old 'revision race detected' path); nonexistent invoice -> 404). Frontend: admin -> /admin/retailer-orders -> Invoices tab -> Edit on legacy DAI-INV-03NOV2026-001 -> changed remarks -> Save & Regenerate -> HTTP 200 (key regen-<id>-rev0), toast 'Invoice DAI-INV-03NOV2026-001 updated successfully! • Pending balance: ₹624.75', modal closed; re-opened modal: button enabled ('Save & Regenerate'), remarks persisted; second UI edit used fresh key regen-<id>-rev1 and returned 200 (restored remarks to ''). Code check: setEditSubmitting(false) is in finally block (RetailerOrders.js line 8739-8741).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "Claim/CAS $or covers revision_number==0 and missing field, but NOT revision_number: null (int(None or 0)=0 in code, so a null doc would still 409). 0 such docs today; safer filter is {revision_number: {$in: [0, null]}} which matches 0, null and missing."},
+      {"endpoint": "POST /api/retailer-invoices/{id}/regenerate", "issue": "Under a same-key 5x burst, losers receive 409 ('Revision is already in progress for this invoice' / 'Invoice is already being revised') rather than waiting for the cached replay; only requests arriving after completion get 200 replays. Data integrity is correct (1 bump, 1 CN); just noting the UX of the 409 toasts if a client retries concurrently."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Invoices table / Edit modal", "issues": ["Edit Invoice row button (title='Edit Invoice') and remarks input (placeholder 'Optional remarks') have no data-testid", "Toast shows Pending balance ₹624.75 while row shows ₹625 (rounding display inconsistency, cosmetic)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_edit_legacy_invoice_regression.py", "/app/backend/tests/find_safe_legacy_invoice.py", "/app/test_reports/pytest/pytest_iter83.xml"],
+  "action_items": [
+    "Optional: change legacy filter to {revision_number: {$in: [0, None]}} in both claim_filter and final CAS update_one to also cover explicit nulls",
+    "Optional: add data-testid to Edit Invoice row button and edit-modal remarks input"
+  ],
+  "critical_code_review_comments": [
+    "Fix is correct and consistent: claim_filter (line ~7034) and final CAS (line ~7500) both branch on rev==0 with $or [0, $exists:false]; $inc on missing field yields 1 as expected.",
+    "handleUpdateInvoice: setEditSubmitting(false) is in finally; idempotency key derives from editingInvoice.revision_number which GET /api/retailer-invoices returns, so re-opened modal uses fresh key (verified rev0 -> rev1 in UI).",
+    "Note: frontend Edit always sends flattened selected_items (rejected_qty=0, supplied_qty=quantity) so an edit of remarks alone on an invoice with legacy rejected_qty>0 would rewrite item rejection data - pre-existing behaviour, not part of this fix.",
+    "RetailerOrders.js is ~24.5k lines and retailer_portal.py ~12.6k lines - far over maintainability limits."
+  ],
+  "updated_files": ["/app/backend/tests/test_edit_legacy_invoice_regression.py", "/app/backend/tests/find_safe_legacy_invoice.py"],
+  "success_rate": {"backend": "100% (11/11)", "frontend": "100%"},
+  "seed_data_creation": "Sandbox docs with test_marker='EDIT_REGRESSION_TEST' (users, retailer_dispatches, retailer_invoices WITHOUT revision_number, retailer_payments, plus generated CNs and idempotency rows) seeded per test and deleted by id; verified 0 remain. REAL DATA SIDE EFFECTS (requested by E1, unavoidable): TAM-INV-03NOV2026-001 (id 5638ded7-...) now revision_number=3, is_revised=true, 3 revision_history entries, paid_amount None->0, remarks restored to ''; totals unchanged (4568). DAI-INV-03NOV2026-001 (id e988b455-...) via UI now revision_number=2, is_revised=true, paid_amount None->0, remarks restored to ''; totals unchanged (624.75).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: cd /app/backend && python -m pytest tests/test_edit_legacy_invoice_regression.py -v -s. TestLegacyEditFlow requires a legacy invoice without revision_number: TAM invoice is now rev 3, so set EDIT_TEST_INVOICE_ID env to a fresh one picked by tests/find_safe_legacy_invoice.py (no payments/CNs, totals==recompute). Backend has 2s revise cooldown; tests sleep 2.6s between sequential edits. No pytest.ini exists in /app/backend (no xdist).",
+  "rca of the issue": "Mongo filter {revision_number: 0} does not match documents lacking the field; legacy invoices had none, so claim failed (409 'already being revised') or final CAS failed (409 'revision race detected'). Fix with $or [0, $exists:false] verified working on real legacy invoices, sandbox legacy docs, and via UI."
+}

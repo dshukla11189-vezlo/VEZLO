@@ -7028,7 +7028,16 @@ async def regenerate_retailer_invoice(
     now_iso = datetime.now(timezone.utc).isoformat()
     claim_filter = {"id": invoice_id, "revision_in_progress": {"$ne": True}}
     if expected_rev is not None:
-        claim_filter["revision_number"] = expected_rev
+        # Legacy invoices predate this field. Treat a missing revision_number
+        # as 0 so Edit still works on invoices created before the
+        # regenerate-in-place change.
+        if expected_rev == 0:
+            claim_filter["$or"] = [
+                {"revision_number": 0},
+                {"revision_number": {"$exists": False}},
+            ]
+        else:
+            claim_filter["revision_number"] = expected_rev
     claim = await db.retailer_invoices.find_one_and_update(
         claim_filter,
         {"$set": {
@@ -7486,8 +7495,16 @@ async def regenerate_retailer_invoice(
             # Compare-and-set on revision_number: if another request has
             # already bumped it (should be impossible given the lock, but
             # belt-and-braces for ingress jitter), this match fails and we
-            # fall through to the raised 409 below.
-            {"id": invoice_id, "revision_number": current_revision_number},
+            # fall through to the raised 409 below. Legacy invoices missing
+            # the field are treated as rev=0.
+            (
+                {"id": invoice_id, "$or": [
+                    {"revision_number": 0},
+                    {"revision_number": {"$exists": False}},
+                ]}
+                if current_revision_number == 0
+                else {"id": invoice_id, "revision_number": current_revision_number}
+            ),
             {
                 "$set": update_set,
                 "$push": {"revision_history": revision_stamp},

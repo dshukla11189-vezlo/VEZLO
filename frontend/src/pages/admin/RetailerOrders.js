@@ -332,6 +332,23 @@ export default function RetailerOrders() {
   const [zeroOrdersDate, setZeroOrdersDate] = useState('');
   const [zeroOrdersCount, setZeroOrdersCount] = useState(0);
   const [expandedZeroIndentZones, setExpandedZeroIndentZones] = useState({}); // Track expanded zones
+
+  // Zone-wise grouping for the Indents / Dispatches / Invoices tabs.
+  // Keys are zone names; values are booleans ("true" = collapsed). Each tab
+  // owns its own collapsed map so expanding Pune Central in Indents does not
+  // leak into Dispatches. All zones are expanded by default.
+  const [indentZoneCollapsed, setIndentZoneCollapsed] = useState({});
+  const [dispatchZoneCollapsed, setDispatchZoneCollapsed] = useState({});
+  const [invoiceZoneCollapsed, setInvoiceZoneCollapsed] = useState({});
+
+  const ZONE_ORDER = ['Pune Central', 'Pune East', 'Pune South', 'Pune West'];
+  const ZONE_BG = {
+    'Pune Central': 'bg-blue-100 border-blue-300',
+    'Pune East': 'bg-green-100 border-green-300',
+    'Pune South': 'bg-yellow-100 border-yellow-300',
+    'Pune West': 'bg-purple-100 border-purple-300',
+    'Unassigned': 'bg-gray-100 border-gray-300',
+  };
   
   // Pending payments modal (retailers with >2 pending invoices)
   const [showPendingPaymentsModal, setShowPendingPaymentsModal] = useState(false);
@@ -1281,6 +1298,35 @@ export default function RetailerOrders() {
     byZone.forEach(g => g.retailers.sort((a, b) => b.pending_amount - a.pending_amount));
     return Array.from(byZone.values()).sort((a, b) => b.total_pending - a.total_pending);
   }, [pendingByRetailerRows]);
+
+  // retailer_id -> zone lookup, used by the zone-grouped list renderers on the
+  // Indents / Dispatches / Invoices tabs.
+  const retailerZoneMap = useMemo(() => {
+    const m = new Map();
+    (retailers || []).forEach(r => m.set(r.id, r.zone || 'Unassigned'));
+    return m;
+  }, [retailers]);
+
+  // Generic "group this flat list by zone" helper. Preserves the input order
+  // inside each zone (so date-sort / search-sort upstream is kept). Zones are
+  // returned in the Route Plan canonical order (Central, East, South, West)
+  // with anything else appended alphabetically.
+  const groupByZone = useCallback((items) => {
+    const byZone = new Map();
+    (items || []).forEach(item => {
+      const zone = retailerZoneMap.get(item.retailer_id) || 'Unassigned';
+      if (!byZone.has(zone)) byZone.set(zone, []);
+      byZone.get(zone).push(item);
+    });
+    return Array.from(byZone.entries()).sort(([a], [b]) => {
+      const ai = ZONE_ORDER.indexOf(a);
+      const bi = ZONE_ORDER.indexOf(b);
+      if (ai === -1 && bi === -1) return a.localeCompare(b);
+      if (ai === -1) return 1;
+      if (bi === -1) return -1;
+      return ai - bi;
+    });
+  }, [retailerZoneMap]);
 
   // Load retailer statement/ledger
   const loadStatement = useCallback(async (retailerId, startDate, endDate) => {
@@ -13964,7 +14010,27 @@ export default function RetailerOrders() {
                   <tbody>
                     {filteredIndents.length === 0 ? (
                       <tr><td colSpan={8} className="p-8 text-center text-gray-400">{(indentDateFrom || indentDateTo) ? `No indents for selected date range` : 'No indents found'}</td></tr>
-                    ) : filteredIndents.map((indent, indentIdx) => (
+                    ) : (() => {
+                      const groups = groupByZone(filteredIndents);
+                      let runningIdx = 0;
+                      const rows = [];
+                      groups.forEach(([zone, items]) => {
+                        const isCollapsed = !!indentZoneCollapsed[zone];
+                        rows.push(
+                          <tr key={`zone-hdr-indent-${zone}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setIndentZoneCollapsed(p => ({ ...p, [zone]: !p[zone] }))} data-testid={`zone-header-indent-${zone}`}>
+                            <td colSpan={8} className="px-4 py-2.5">
+                              <div className="flex items-center gap-3">
+                                {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                <h3 className="text-base font-bold text-gray-900">{zone}</h3>
+                                <span className="text-sm text-gray-700 font-medium">{items.length} indent{items.length === 1 ? '' : 's'}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                        items.forEach((indent) => {
+                          const indentIdx = runningIdx++;
+                          if (isCollapsed) return;
+                          rows.push((
                       <React.Fragment key={indent.id}>
                         <tr className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => toggleIndentExpand(indent)}>
                           <td className="p-3 text-center text-gray-500">{indentIdx + 1}</td>
@@ -14601,7 +14667,11 @@ export default function RetailerOrders() {
                           </tr>
                         )}
                       </React.Fragment>
-                    ))}
+                          ));
+                        });
+                      });
+                      return rows;
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -14743,7 +14813,27 @@ export default function RetailerOrders() {
                   <tbody>
                     {filteredDispatches.length === 0 ? (
                       <tr><td colSpan={11} className="p-8 text-center text-gray-400">{(dispatchDateFrom || dispatchDateTo) ? `No dispatches for selected date range` : 'No dispatches found'}</td></tr>
-                    ) : filteredDispatches.map((dispatch, dispatchIdx) => (
+                    ) : (() => {
+                      const groups = groupByZone(filteredDispatches);
+                      let runningIdx = 0;
+                      const rows = [];
+                      groups.forEach(([zone, items]) => {
+                        const isCollapsed = !!dispatchZoneCollapsed[zone];
+                        rows.push(
+                          <tr key={`zone-hdr-dispatch-${zone}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setDispatchZoneCollapsed(p => ({ ...p, [zone]: !p[zone] }))} data-testid={`zone-header-dispatch-${zone}`}>
+                            <td colSpan={11} className="px-4 py-2.5">
+                              <div className="flex items-center gap-3">
+                                {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                <h3 className="text-base font-bold text-gray-900">{zone}</h3>
+                                <span className="text-sm text-gray-700 font-medium">{items.length} dispatch{items.length === 1 ? '' : 'es'}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                        items.forEach((dispatch) => {
+                          const dispatchIdx = runningIdx++;
+                          if (isCollapsed) return;
+                          rows.push((
                       <React.Fragment key={dispatch.id}>
                         <tr className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedDispatchId(expandedDispatchId === dispatch.id ? null : dispatch.id)}>
                           <td className="p-3 text-center text-gray-500">{dispatchIdx + 1}</td>
@@ -15005,7 +15095,11 @@ export default function RetailerOrders() {
                           </tr>
                         )}
                       </React.Fragment>
-                    ))}
+                          ));
+                        });
+                      });
+                      return rows;
+                    })()}
                   </tbody>
                   {filteredDispatches.length > 0 && (
                     <tfoot className="bg-gray-100 font-semibold">
@@ -15360,7 +15454,26 @@ export default function RetailerOrders() {
                   <tbody>
                     {filteredInvoices.length === 0 ? (
                       <tr><td colSpan={11} className="p-8 text-center text-gray-400">No invoices found</td></tr>
-                    ) : filteredInvoices.map((invoice, invoiceIdx) => {
+                    ) : (() => {
+                      const groups = groupByZone(filteredInvoices);
+                      let runningIdx = 0;
+                      const rows = [];
+                      groups.forEach(([zone, items]) => {
+                        const isCollapsed = !!invoiceZoneCollapsed[zone];
+                        rows.push(
+                          <tr key={`zone-hdr-invoice-${zone}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zone]: !p[zone] }))} data-testid={`zone-header-invoice-${zone}`}>
+                            <td colSpan={11} className="px-4 py-2.5">
+                              <div className="flex items-center gap-3">
+                                {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                <h3 className="text-base font-bold text-gray-900">{zone}</h3>
+                                <span className="text-sm text-gray-700 font-medium">{items.length} invoice{items.length === 1 ? '' : 's'}</span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                        items.forEach((invoice) => {
+                          const invoiceIdx = runningIdx++;
+                          if (isCollapsed) return;
                       // Check if this invoice's retailer is 100% upfront
                       const retailer = retailers.find(r => r.id === invoice.retailer_id);
                       const isUpfront100 = retailer?.upfront_collection_percentage === 100;
@@ -15406,7 +15519,7 @@ export default function RetailerOrders() {
                         status = 'pending';
                       }
                       
-                      return (
+                      rows.push(
                         <React.Fragment key={invoice.id}>
                           <tr className={`border-b hover:bg-gray-50 cursor-pointer ${status === 'paid' ? 'bg-green-50/30' : ''}`} onClick={() => toggleInvoiceExpand(invoice.id)}>
                             <td className="p-3 text-center text-gray-500">{invoiceIdx + 1}</td>
@@ -16005,7 +16118,10 @@ export default function RetailerOrders() {
                           )}
                         </React.Fragment>
                       );
-                    })}
+                        });
+                      });
+                      return rows;
+                    })()}
                   </tbody>
                   {filteredInvoices.length > 0 && (
                     <tfoot className="bg-gray-100 font-semibold">

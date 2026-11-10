@@ -1,5 +1,10 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 10, 2026)
+- **RetailerOrders: Zone grouping now live on Indents, Dispatches AND Invoices tabs (admin + staff)** — all three list views roll up retailers by zone with collapse/expand headers, matching the Route Plan ordering (Pune Central → East → South → West, then alphabetical). Verified end-to-end on preview (Oct 30 - Nov 2 range: 60 indents / 61 dispatches / 60 invoices split across 6 zone headers for admin AND for staff Vanita Chopade). State kept per-tab (`indentZoneCollapsed`, `dispatchZoneCollapsed`, `invoiceZoneCollapsed`).
+- **Data drift noticed (not fixed)**: at least one retailer carries `zone="Pune South "` with a trailing space, so Pune South shows up TWICE in each list. A targeted `db.retailers.update_many({zone: {$regex: "^\\s+|\\s+$"}}, ...)` trim would collapse them. Flagged for admin — not run live yet to avoid blind DB writes.
+
+
 ## Product
 Quick Commerce operations platform for a fresh produce supplier.
 Handles retailer indents, dispatch planning, invoicing, QC/rejection recon,

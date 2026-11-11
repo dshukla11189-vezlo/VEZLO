@@ -1,5 +1,8 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 11, 2026)
+- **RetailerOrders: date-first, zone-within-date grouping on Indents, Dispatches AND Invoices tabs** — when a date range spans multiple days, all three list views now split rows under a dark-slate **date header** (newest-first) and nest the zone groups underneath. Single-day ranges still render a date header per the user's explicit request. Added `groupByDateThenZone(items, dateField)` helper reusing `groupByZone` internally; date collapse state kept per tab (`indentDateCollapsed`, `dispatchDateCollapsed`, `invoiceDateCollapsed`), zone collapse keys are now `${date}::${zone}` so expand state is scoped to the right date. Verified end-to-end on preview Oct 28 → Nov 4 range: date headers (04 Nov 3 indents, 03 Nov 26 indents, 30 Oct 34 indents, 29 Oct 2 indents) each exposing their zone sub-groups; same pattern confirmed on Invoices tab.
+
 ## Recent (Nov 10, 2026)
 - **RetailerOrders: Zone grouping now live on Indents, Dispatches AND Invoices tabs (admin + staff)** — all three list views roll up retailers by zone with collapse/expand headers, matching the Route Plan ordering (Pune Central → East → South → West, then alphabetical). Verified end-to-end on preview (Oct 30 - Nov 2 range: 60 indents / 61 dispatches / 60 invoices split across 6 zone headers for admin AND for staff Vanita Chopade). State kept per-tab (`indentZoneCollapsed`, `dispatchZoneCollapsed`, `invoiceZoneCollapsed`).
 - **Data drift noticed (not fixed)**: at least one retailer carries `zone="Pune South "` with a trailing space, so Pune South shows up TWICE in each list. A targeted `db.retailers.update_many({zone: {$regex: "^\\s+|\\s+$"}}, ...)` trim would collapse them. Flagged for admin — not run live yet to avoid blind DB writes.

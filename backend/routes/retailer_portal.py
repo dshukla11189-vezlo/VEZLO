@@ -3343,17 +3343,24 @@ async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
     """Pure computation: what would a bulk payment of `amount` look like for
     this retailer right now? Returns the oldest-first allocation plan plus
     the overflow that would land in advances. Does NOT touch the DB.
+
+    Receivable formula matches the UI + single-invoice Pay modal:
+        pending_due = (net_payable - total_credit_adjusted) - paid_amount
+    Some legacy rows have a stale `final_payable` that doesn't reflect the
+    latest credit-note adjustments, so we never trust it directly.
     """
-    # Always load the pending snapshot - callers rely on total_pending even
-    # when amount is 0 (used to render the modal header).
+    import math as _math
+    if amount is None or not _math.isfinite(amount):
+        raise HTTPException(status_code=400, detail="amount must be a finite number")
+
     cursor = db.retailer_invoices.find(
         {
             "retailer_id": retailer_id,
             "status": {"$in": ["pending", "partial"]},
         },
         {"_id": 0, "id": 1, "invoice_number": 1, "invoice_date": 1,
-         "final_payable": 1, "paid_amount": 1, "total_credit_adjusted": 1,
-         "created_at": 1}
+         "final_payable": 1, "net_payable": 1, "paid_amount": 1,
+         "total_credit_adjusted": 1, "created_at": 1}
     ).sort([("invoice_date", 1), ("created_at", 1)])
     invoices = await cursor.to_list(1000)
 
@@ -3361,20 +3368,28 @@ async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
     allocations = []
     remaining = max(float(amount or 0), 0)
     for inv in invoices:
-        final_payable = float(inv.get("final_payable") or 0)
+        net_payable = float(inv.get("net_payable") or 0)
+        credit_adj = float(inv.get("total_credit_adjusted") or 0)
         already_paid = float(inv.get("paid_amount") or 0)
-        pending_due = round(max(final_payable - already_paid, 0), 2)
+        # Effective receivable = the smaller of (net_payable - CN - paid) and
+        # (final_payable - paid). Using min() protects against either field
+        # being stale in opposite directions.
+        receivable_net = round(max(net_payable - credit_adj - already_paid, 0), 2)
+        receivable_final = round(max(float(inv.get("final_payable") or 0) - already_paid, 0), 2)
+        pending_due = round(min(receivable_net, receivable_final) if receivable_final > 0 else receivable_net, 2)
         if pending_due <= 0.009:
             continue
+        # Cap for the allocated row too, to keep paid_amount <= receivable
+        effective_cap = round(max(net_payable - credit_adj, 0), 2)
         total_pending += pending_due
         allocated = round(min(remaining, pending_due), 2) if remaining > 0.009 else 0
-        new_paid = round(already_paid + allocated, 2)
-        new_status = "paid" if new_paid >= final_payable - 0.01 else ("partial" if new_paid > 0 else "pending")
+        new_paid = round(min(already_paid + allocated, effective_cap), 2)
+        new_status = "paid" if new_paid >= effective_cap - 0.01 else ("partial" if new_paid > 0 else "pending")
         allocations.append({
             "invoice_id": inv["id"],
             "invoice_number": inv.get("invoice_number"),
             "invoice_date": (inv.get("invoice_date") or "")[:10],
-            "final_payable": round(final_payable, 2),
+            "final_payable": round(effective_cap, 2),
             "previously_paid": round(already_paid, 2),
             "pending_due": pending_due,
             "allocated": allocated,
@@ -3391,7 +3406,7 @@ async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
         "total_allocated": total_allocated,
         "overflow": overflow,
         "total_pending": round(total_pending, 2),
-        "pending_invoice_count": len(allocations),  # count of invoices with real pending_due
+        "pending_invoice_count": len(allocations),
     }
 
 

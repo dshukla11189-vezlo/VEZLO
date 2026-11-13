@@ -10565,11 +10565,18 @@ export default function RetailerOrders() {
   };
 
   const handleDeletePayment = async (paymentId) => {
+    // Route BULK allocations to the convert-to-advance prompt
+    const payment = payments.find(p => p.id === paymentId);
+    const reloadAfter = async () => { loadPayments(); loadInvoices(); };
+    if (payment && payment.is_bulk) {
+      requestDeleteBulkAllocation(payment, reloadAfter);
+      return;
+    }
     if (!window.confirm('Are you sure you want to delete this payment?')) return;
     try {
       await api.delete(`/api/retailer-payments/${paymentId}`);
       toast.success('Payment deleted');
-      loadPayments();
+      await reloadAfter();
     } catch (error) {
       toast.error('Failed to delete payment');
     }
@@ -10781,17 +10788,24 @@ export default function RetailerOrders() {
 
   // Delete a payment from history
   const handleDeletePaymentFromHistory = async (paymentId) => {
-    if (!window.confirm('Are you sure you want to delete this payment? This will update the invoice status.')) return;
-    try {
-      await api.delete(`/api/retailer-payments/${paymentId}`);
-      toast.success('Payment deleted successfully');
-      // Reload payment history
+    const payment = invoicePaymentHistory.find(p => p.id === paymentId);
+    const reloadAfter = async () => {
       if (selectedInvoiceForHistory) {
         const response = await api.get(`/api/retailer-invoices/${selectedInvoiceForHistory.id}/payments`);
         setInvoicePaymentHistory(response.data);
       }
       loadInvoices();
-      loadPayments();
+      if (typeof loadPayments === 'function') loadPayments();
+    };
+    if (payment && payment.is_bulk) {
+      requestDeleteBulkAllocation(payment, reloadAfter);
+      return;
+    }
+    if (!window.confirm('Are you sure you want to delete this payment? This will update the invoice status.')) return;
+    try {
+      await api.delete(`/api/retailer-payments/${paymentId}`);
+      toast.success('Payment deleted successfully');
+      await reloadAfter();
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to delete payment');
     }
@@ -23360,6 +23374,14 @@ export default function RetailerOrders() {
                             <div>
                               <span className="text-lg font-bold text-green-700">{formatCurrency(payment.amount)}</span>
                               <span className="ml-2 px-2 py-0.5 text-xs rounded-full bg-green-100 text-green-800 uppercase">{payment.payment_mode}</span>
+                              {payment.is_bulk && (
+                                <span
+                                  className="ml-2 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-100 text-emerald-700 border border-emerald-200"
+                                  title={`Bulk ref: ${payment.bulk_payment_id || ''}`}
+                                >
+                                  BULK
+                                </span>
+                              )}
                             </div>
                             <div className="flex gap-1">
                               <Button 

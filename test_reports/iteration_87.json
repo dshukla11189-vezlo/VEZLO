@@ -1,0 +1,46 @@
+{
+  "summary": "I tested the bulk retailer payment flow end to end. Backend: 37/37 pytests pass, made up of 11 bulk tests, 6 new extra bulk/advance tests, 12 variable-expense tests and 8 fixed-expense tests. Frontend checks run through Playwright all worked: the Bulk Payment button is disabled until a retailer is picked and turns green once one is; the modal header shows Total Pending, Open Invoices and Advance Available; the live preview lists invoices oldest first; the overflow banner appears; the non-cash reference check works; commit closes the modal and shows a toast; the BULK chip and its bulk ref title appear in the Edit Invoice payment history; the delete prompt works, with 'Convert to Advance' creating an advance and 'Delete only' creating none. One HIGH business-logic bug: bulk allocation uses the stored invoice final_payable, but the Invoices table and the single-invoice Pay modal use net_payable - total_credit_adjusted. So bulk payments over-pay invoices, and the UI then shows 'Excess Paid'.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/retailer-payments/bulk-preview and /bulk (_compute_bulk_allocation)", "issue": "pending_due = stored final_payable - paid_amount. The Invoices tab, the Pay modal (openInvoicePaymentModal: getEffectiveNetPayable - total_credit_adjusted - paid) and the single POST /retailer-payments (status set from net_payable) all use a different receivable. Reproduced on Welcom SM, Rajaram Bridge: WEL-INV-08OCT2026-002 has final_payable 2450.4 but a UI receivable of 2330 (after CN). Bulk allocated 2450.4, so the row showed '₹120 excess / Excess Paid'. For this retailer, bulk Total Pending is ₹26,700.8 vs ₹20,508.8 on the UI basis, and all 13 pending invoices mismatch. Welcome Supermart Mhalunge: ₹33,373.6 vs ₹27,928 (9 of 12 mismatch). Users will over-allocate cash and under-record advances.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/retailer-payments/bulk-preview, /bulk", "issue": "amount='inf' or 'nan' returns 500, because float() accepts them and the JSON response can't serialize the result. Reject them with 400 using math.isfinite. No DB writes were observed."},
+      {"endpoint": "POST /api/retailer-payments/bulk", "issue": "Not idempotent or atomic. Two concurrent submits (double click or retry) compute the same plan and both insert payment rows, while invoice paid_amount is $set to the same absolute value. The result is payments summing to more than paid_amount. Add a guard such as an idempotency key, a conditional update on paid_amount, or $inc."},
+      {"endpoint": "DELETE /api/retailer-payments/{id}", "issue": "Problem in the existing recalculation that the new bulk delete now triggers much more often. It recomputes total_credit_adjusted from adj.get('amount'), but credit_note_adjustments rows store 'adjusted_amount', so the sum is always 0. It also overwrites net_payable, rejection_amount and final_payable with its own rejection calculation (the log showed rejection=471 while the GET list shows 588)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Payment History modal (View button) - handleDeletePaymentFromHistory", "issue": "Deleting a BULK allocation here skips the 'Delete only / Convert to Advance' prompt and uses window.confirm. The same is true for handleDeletePayment (Payment Audit list). Only the Edit Invoice modal routes is_bulk rows to the prompt. This modal also does not render the BULK chip.", "selector": "button calling handleDeletePaymentFromHistory (~line 23378)", "priority": "MEDIUM"},
+      {"component": "Bulk Payment button tooltip", "issue": "title='Select a retailer first' is set, but the shadcn Button applies disabled:pointer-events-none, so the native tooltip never shows on hover while disabled. Wrap the button in a span that carries the title, or use a shadcn Tooltip.", "selector": "[data-testid='bulk-payment-btn']", "priority": "LOW"},
+      {"component": "Bulk modal amount input", "issue": "Every keystroke fires bulk-preview with no debounce and no stale-response guard, so out-of-order responses can leave a preview for an older amount on screen.", "selector": "[data-testid='bulk-amount-input']", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Bulk commit -> Invoices table", "issue": "The receivable basis mismatch (see backend critical) makes fully allocated invoices show 'Excess Paid' right after a bulk payment.", "affected_selectors": ["[data-testid='submit-bulk-payment-btn']"]}
+    ],
+    "design_issues": [
+      {"screen": "Bulk Record Payment modal", "issues": ["Payment Date uses the native browser date input instead of the shadcn Calendar/Popover", "Payment Mode uses a native <select> rather than shadcn Select", "Amounts are shown without fixed decimals (e.g. ₹29,151.2, ₹2,450.4); use 2 decimals", "Overflow banner and preview table have no data-testid (add bulk-overflow-banner, bulk-preview-table)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_retailer_bulk_payment.py", "/app/backend/tests/test_retailer_bulk_payment_extra.py", "/app/test_reports/pytest/pytest_iteration_87.xml"],
+  "action_items": [
+    "HIGH: Make _compute_bulk_allocation use the same receivable formula as the Invoices table and Pay modal (effective net_payable - total_credit_adjusted - paid_amount, including the 100%-upfront gross-commission rule), or make every path use one consistent final_payable. Then re-verify that a full bulk payment leaves invoices 'Paid' and not 'Excess Paid'.",
+    "Route BULK deletions in the Payment History modal (handleDeletePaymentFromHistory) and the Payment Audit list (handleDeletePayment) through requestDeleteBulkAllocation, and show the BULK chip in the Payment History modal.",
+    "Reject non-finite amounts (inf/nan) with 400 on bulk-preview and bulk.",
+    "Add a double-submit or concurrency guard for POST /retailer-payments/bulk.",
+    "Make the disabled Bulk Payment button tooltip visible (wrap it in a span or use a Tooltip), and debounce the preview fetch."
+  ],
+  "critical_code_review_comments": [
+    "The new bulk payment code is in retailer_portal.py (13k lines) and RetailerOrders.js (25k lines). Both are far over the 700-line guideline; extract the bulk/advance routes and the BulkPaymentModal component.",
+    "retailer_advances.remaining_amount is never consumed anywhere. 'Advance Available' is display-only, and nothing applies advances to future invoices yet.",
+    "DELETE /retailer-payments recompute bug: it reads 'amount' instead of 'adjusted_amount' from credit_note_adjustments."
+  ],
+  "updated_files": ["/app/backend/tests/test_retailer_bulk_payment_extra.py"],
+  "success_rate": {"backend": "100% (37/37 pytests), but with 1 HIGH logic bug that the existing tests don't assert", "frontend": "~90% (all requested flows work; prompt is missing in the Payment History modal; tooltip not visible)"},
+  "seed_data_creation": "None. The UI test created a bulk payment of ₹2460.4 (cash, remarks TEST_UI_bulk) for Welcom SM, Rajaram Bridge (7c3f746a-...), split into 2 allocations. Both were deleted through the UI (one 'Convert to Advance', one 'Delete only'). The resulting advance 782aeb29-... was deleted through the API. Both invoices (WEL-INV-08OCT2026-002, WEL-INV-10OCT2026-002) are back to pending with paid 0. The pytests clean up their own rows.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login uses {identifier,password}. In the Invoices tab, pick a retailer in the input[placeholder='All Retailers'] (search 'Rajaram' gives 'Welcom SM, Rajaram Bridge', which has 13-14 pending invoices). Selecting a dropdown option needs dispatch_event('mousedown'). The From/To date inputs are siblings of [data-testid='bulk-payment-btn']. The Edit Invoice button is button[title='Edit Invoice'] and payment delete is button[title='Delete Payment']. The browser clock shows Nov 2026. After the fix, retest that full allocation sets status 'paid' without 'Excess Paid' in the UI row.",
+  "rca of the issue": "Bulk over-allocation. _compute_bulk_allocation reads the stored final_payable. For many invoices, final_payable is stale relative to rejections recorded later, and it does not account for total_credit_adjusted the way the UI does. The UI computes receivable as net_payable - total_credit_adjusted. Repro: preview the bulk payment for Welcom SM, Rajaram Bridge with amount = the first invoice's pending_due, then commit. The Invoices row for WEL-INV-08OCT2026-002 shows '₹120 excess / Excess Paid'. Fix: centralise one receivable helper and use it in bulk, in single payment and in the UI."
+}

@@ -1,0 +1,39 @@
+{
+  "summary": "Final retest of Bulk Retailer Payment (iter_89). Backend: all 37 pytests pass. The receivable fix works. For Welcom SM, Rajaram Bridge, bulk-preview(10000) shows WEL-INV-08OCT2026-002 with pending_due=2330.4, effective_cap=2330.4 and allocated=2330.4. I checked all 14 open invoices: each bulk pending_due equals the Invoices table Pending column (2330/1811/1998/1883/1622/2384/3524/1676/2250/2219/1796/1272/1405/1738). Total Pending 27,909.6 also matches the By Outlet chip. The inf/nan guard returns 400 'amount must be a finite number' for \"inf\", NaN, \"nan\", \"-inf\" and Infinity. UI bulk commit: entering 2330.4 gave a preview of 08OCT, Pending 2330.4, Allocated 2330.4, Paid, and the commit succeeded. BUT the 08OCT row then shows Paid ₹2,330, '₹0 excess' and 'Excess Paid' with View and CN buttons, NOT Paid. The cause is a frontend floating-point comparison. The DB is correct (status paid, paid_amount 2330.4). Payment Audit delete is fixed: deleting the BULK row opens the bulk-delete-prompt with no native window.confirm. Convert to Advance created a retailer_advances row (2330.4, source allocation_deleted, reference_number TEST_iter89), and 08OCT went back to exactly its pre-test state (pending, paid 0, remaining 2450.4). I then deleted the test advance by its id.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/retailer-payments/bulk", "issue": "Still not idempotent: a double submit creates duplicate allocations (carried over)."},
+      {"endpoint": "_compute_bulk_allocation", "issue": "This is now the 3rd copy of the effective-net rule (frontend getEffectiveNetPayable, inline table-row calc, backend helper). The stored remaining_amount and net_payable are still the old values (08OCT remaining_amount=2450.4 while the real receivable is 2330.4), so any other consumer of remaining_amount will disagree."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Invoices table row status (RetailerOrders.js ~line 15814-15816)", "issue": "After a bulk fully covers the invoice, the row shows 'Excess Paid' / '₹0 excess' instead of 'Paid'. isExcessPaid = paidAmount > actualReceivable has no tolerance. In JS, 2827.2 - 496.8 = 2330.3999999999996, so a paid amount of 2330.4 counts as excess. Fix: isExcessPaid = paidAmount - actualReceivable > 0.01 && actualReceivable > 0 (and the same for excessAmount), or round actualReceivable to 2 dp. This also hits the single-invoice Pay flow whenever the exact amount is paid.", "selector": "tr containing WEL-INV-08OCT2026-002", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Payment Audit modal header", "issues": ["Shows '- Sunil Dandge' (the owner name) instead of the shop name 'Welcom SM, Rajaram Bridge', which is confusing when checking a retailer."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_retailer_bulk_payment.py", "/app/backend/tests/test_retailer_bulk_payment_extra.py", "/app/backend/tests/test_variable_expense_payments.py", "/app/backend/tests/test_fixed_expense_payments.py", "/app/test_reports/pytest/pytest_iter89.xml"],
+  "action_items": [
+    "Add a 0.01 tolerance to isExcessPaid and excessAmount in the Invoices table row (RetailerOrders.js ~15816), or round actualReceivable to 2 dp. This is the last blocker for 'bulk fully covers 08OCT, row shows Paid'.",
+    "The inline table-row calc at ~15798 (isUpfront100 = upfront_collection_percentage === 100) ignores the model_changed_at pre-changeover rule that getEffectiveNetPayable and the backend now apply. Switch it to getEffectiveNetPayable so retailers with model_changed_at don't disagree with bulk on older invoices.",
+    "Pre-existing data: WEL-INV-04OCT2026-002 and WEL-INV-06OCT2026-002 have DB status 'paid', but the UI computes ₹303 and ₹83 pending (Partial, with a Pay button), because the effective net exceeds the stored net. Bulk skips them because it filters on status pending/partial. Decide whether to re-open these or treat the UI pending as stale.",
+    "Optional: make POST /bulk idempotent (client-generated bulk id)."
+  ],
+  "critical_code_review_comments": [
+    "RetailerOrders.js is far over 700 lines (25k+). The effective-net logic is duplicated inline in the table row instead of calling getEffectiveNetPayable.",
+    "The backend helper uses retailer.upfront_collection_percentage == 100. The API returns 100.0, which compares fine in both Python and JS.",
+    "handleDeletePaymentFromEditModal (8920) and handleDeletePaymentFromHistory (10804) still call requestDeleteBulkAllocation. Verified by code inspection only, not re-run in the UI this iteration (they passed in iter_88)."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (37/37 pytests + curl checks)", "frontend": "~85% (preview/pending parity and Payment Audit BULK prompt pass; post-commit row status shows Excess Paid)"},
+  "test_credentials": "admin@freshflow.com / admin123 (login field 'identifier')",
+  "seed_data_creation": "One bulk payment of 2330.4 (ref TEST_iter89) was created through the UI and then reversed via Payment Audit Convert to Advance. The resulting advance 78c5863d-... was deleted by its id. 08OCT is back to pending / paid 0 / remaining 2450.4, and the retailer has 0 advances (same as baseline).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Retailer 7c3f746a-6259-411e-b3d4-ca1f7d451fd9 shows as 'Welcom SM, Rajaram Bridge' (with comma). Invoices filter: set the From/To dates (default is the last 2 days), focus the input with placeholder 'All Retailers', fill 'Rajaram', dispatch mousedown on div.cursor-pointer whose text is exactly the name, then click Apply. Payment Audit uses the other picker [data-testid=invoice-create-retailer-search] / invoice-create-retailer-option-<id>. The page is very slow (478 invoices), so use a 60s timeout and avoid press_sequentially. Once the isExcessPaid tolerance is fixed, only re-check that a bulk of 2330.4 makes the 08OCT row show 'Paid'.",
+  "rca of the issue": "Excess Paid after a full bulk: in the table row, actualReceivable = (gross - gross*comm/100) - total_credit_adjusted = 2827.2 - 496.8 = 2330.3999999999996 in IEEE-754. The backend rounds and stores paid_amount = 2330.4, so the strict paidAmount > actualReceivable is true. Repro: bulk 2330.4 for Rajaram, then look at the 08OCT row. Fix: compare with a 0.01 tolerance, as the pending checks right below it already do."
+}

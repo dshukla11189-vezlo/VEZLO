@@ -15811,9 +15811,11 @@ export default function RetailerOrders() {
                       // Calculate actual pending: net_payable - credit_notes - paid
                       const actualReceivable = netPayable - creditAdjusted;
                       const pendingAmount = actualReceivable - paidAmount;
-                      // For excess calculation
-                      const excessAmount = paidAmount > actualReceivable && actualReceivable > 0 ? paidAmount - actualReceivable : 0;
-                      const isExcessPaid = paidAmount > actualReceivable && actualReceivable > 0;
+                      // For excess calculation - use a 0.01 tolerance to avoid IEEE-754
+                      // drift (e.g. 2827.2 - 496.8 = 2330.3999... vs stored paid 2330.4)
+                      // making an exactly-paid invoice look like "Excess Paid".
+                      const excessAmount = paidAmount - actualReceivable > 0.01 && actualReceivable > 0 ? paidAmount - actualReceivable : 0;
+                      const isExcessPaid = paidAmount - actualReceivable > 0.01 && actualReceivable > 0;
                       
                       // Calculate status dynamically based on actual amounts (not stored status)
                       // This ensures status reflects reality after CN adjustments

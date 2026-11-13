@@ -1052,6 +1052,18 @@ async def startup_event():
             await db.retailer_invoices.create_index("invoice_date")
             await db.retailer_invoices.create_index("retailer_id")
             await db.retailer_invoices.create_index("status")
+            # Double-submit protection (ticket #307976): one dispatch can sit on at most one invoice.
+            try:
+                await db.retailer_invoices.create_index(
+                    "dispatch_ids", unique=True, name="uniq_dispatch_ids_on_invoice",
+                    partialFilterExpression={"dispatch_ids.0": {"$exists": True}},
+                )
+            except Exception as e:
+                logger.warning(f"Unique index on retailer_invoices.dispatch_ids not created: {e}")
+            try:
+                await db.dispatch_idempotency.create_index("created_at", expireAfterSeconds=86400)
+            except Exception as e:
+                logger.warning(f"TTL index on dispatch_idempotency not created: {e}")
             
             # QC collections
             await db.qc_indents.create_index("indent_date")

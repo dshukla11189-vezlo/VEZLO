@@ -8268,9 +8268,42 @@ export default function RetailerOrders() {
       );
     }
 
+    // Dispatch Remaining (ticket #309758): the Dispatch Plan holds the day's TOTAL planned qty, not
+    // an increment. For an order that already has dispatches, only pre-fill what is still short:
+    // min(remaining, planned - already dispatched). Saving the form unedited then cannot re-send
+    // items that already went out. The server enforces the same limit (409).
+    let followUpRows = formItems;
+    try {
+      const remRes = await api.get(`/api/retailer-indents/${indent.id}/remaining`);
+      if (remRes?.data?.has_dispatches) {
+        const byProduct = {};
+        (remRes.data.products || []).forEach(p => { byProduct[p.product_id] = p; });
+        const planTotals = {};
+        formItems.forEach(r => {
+          if (r.from_plan) planTotals[r.product_id] = (planTotals[r.product_id] || 0) + (parseFloat(r.supplied_qty) || 0);
+        });
+        const budget = {};
+        Object.keys(planTotals).forEach(pid => {
+          const p = byProduct[pid];
+          budget[pid] = p ? Math.max(0, Math.min(p.remaining, planTotals[pid] - p.dispatched)) : 0;
+        });
+        followUpRows = formItems.map(r => {
+          if (!r.from_plan) return r;
+          const want = parseFloat(r.supplied_qty) || 0;
+          const give = Math.min(want, budget[r.product_id] || 0);
+          budget[r.product_id] = Math.max(0, (budget[r.product_id] || 0) - give);
+          const p = byProduct[r.product_id];
+          const doneNow = p ? (p.dispatched + give) >= p.ordered : false;
+          return { ...r, supplied_qty: give > 0 ? give : '', total_value: give * (r.mrp || 0), marked_done: doneNow && give > 0 };
+        });
+      }
+    } catch (remErr) {
+      console.debug('Could not load remaining quantities; using plan pre-fill', remErr?.response?.status);
+    }
+
     setDispatchForm({
       dispatch_date: dispatchDate,
-      items: formItems,
+      items: followUpRows,
       remarks: '',
       transport_charges: 0
     });
@@ -8360,7 +8393,24 @@ export default function RetailerOrders() {
     return ordered.filter(p => String(p.name || '').toLowerCase().includes(q));
   };
 
-  const handleCreateOrUpdateDispatch = async (e, options = {}) => {
+  // ---- Double-click protection for saving a dispatch (support ticket #307976) ----
+  // `dispatchSubmitLockRef` is a ref (not state) so a second click that lands before React
+  // re-renders is still blocked. `dispatchIdemRef` keeps ONE Idempotency-Key per order until the
+  // save succeeds, so a retry of the same save can never create a second dispatch.
+  const dispatchSubmitLockRef = useRef(false);
+  const [dispatchSaving, setDispatchSaving] = useState(false);
+  const dispatchIdemRef = useRef(null);
+  const getDispatchIdemKey = (indentId) => {
+    if (!dispatchIdemRef.current || dispatchIdemRef.current.indentId !== indentId) {
+      const rnd = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      dispatchIdemRef.current = { indentId, key: `${indentId}:${rnd}` };
+    }
+    return dispatchIdemRef.current.key;
+  };
+
+  const submitDispatchForm = async (e, options = {}) => {
     e.preventDefault();
     // When withInvoice=true, immediately generate an invoice for this new dispatch.
     // Not allowed on edits (existing dispatch might already have an invoice).
@@ -8417,7 +8467,8 @@ export default function RetailerOrders() {
           remarks: dispatchForm.remarks,
           transport_charges: dispatchForm.transport_charges || 0,
           allow_date_mismatch: allowDateMismatch
-        });
+        }, { headers: { 'Idempotency-Key': getDispatchIdemKey(selectedIndent.id) } });
+        dispatchIdemRef.current = null;
         newDispatchId = dispatchRes?.data?.id || null;
         if (!withInvoice) toast.success('Dispatch created successfully');
         
@@ -8490,6 +8541,19 @@ export default function RetailerOrders() {
       if (withInvoice) refreshRetailerRows(affectedRetailerId, 'invoices');
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to save dispatch');
+    }
+  };
+
+  const handleCreateOrUpdateDispatch = async (e, options = {}) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (dispatchSubmitLockRef.current) return; // a save is already running: ignore extra clicks
+    dispatchSubmitLockRef.current = true;
+    setDispatchSaving(true);
+    try {
+      await submitDispatchForm(e, options);
+    } finally {
+      dispatchSubmitLockRef.current = false;
+      setDispatchSaving(false);
     }
   };
 
@@ -21553,14 +21617,16 @@ export default function RetailerOrders() {
                     type="submit"
                     className="flex-1 bg-[#14532D]"
                     data-testid="create-dispatch-btn"
+                    disabled={dispatchSaving}
                   >
-                    {editingDispatch ? 'Update Dispatch' : 'Create Dispatch'}
+                    {dispatchSaving ? 'Saving...' : (editingDispatch ? 'Update Dispatch' : 'Create Dispatch')}
                   </Button>
                   {!editingDispatch && (
                     <Button
                       type="button"
                       className="flex-1 bg-emerald-700 hover:bg-emerald-800"
                       data-testid="create-dispatch-and-invoice-btn"
+                      disabled={dispatchSaving}
                       onClick={(e) => {
                         // Reuse the same submit handler with the withInvoice flag so
                         // both flows share a single validation + creation code path.
@@ -21571,7 +21637,7 @@ export default function RetailerOrders() {
                         );
                       }}
                     >
-                      Create Dispatch & Generate Invoice
+                      {dispatchSaving ? 'Saving...' : 'Create Dispatch & Generate Invoice'}
                     </Button>
                   )}
                 </div>

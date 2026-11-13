@@ -30,6 +30,7 @@ from dependencies import (
     MARATHI_PRODUCT_NAMES,
 )
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from utils.retailer_catalogue_cleanup import scrub_catalogue_payload
 from models import (
     RetailerIndent,
@@ -183,6 +184,65 @@ async def get_next_invoice_number(db_instance, prefix: str, date_token: str) -> 
 # ============================================================================
 # DUPLICATE INVOICE REPORT (read-only; makes NO writes)
 # ============================================================================
+def find_same_order_rapid_invoice_pairs(invoices, dispatch_indent, window_seconds=60):
+    """Pairs of invoices of the SAME retailer, created less than `window_seconds` apart, with the
+    SAME invoice date, whose dispatches belong to the SAME order (indent). These are the signature of a double submit of
+    "Create Dispatch & Generate Invoice": different invoice numbers, so the number-based check
+    cannot see them. `dispatch_indent` maps dispatch id -> indent id. Pure function, read-only."""
+    def _ts(v):
+        try:
+            t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except Exception:
+            return None
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+    by_retailer = defaultdict(list)
+    for inv in invoices:
+        t = _ts(inv.get("created_at"))
+        if t is not None:
+            by_retailer[inv.get("retailer_id")].append((t, inv))
+
+    def _slim(inv):
+        return {
+            "id": inv.get("id"),
+            "invoice_number": inv.get("invoice_number"),
+            "created_at": inv.get("created_at"),
+            "invoice_date": str(inv.get("invoice_date") or "")[:10],
+            "net_payable": inv.get("net_payable", 0) or 0,
+            "final_payable": inv.get("final_payable", 0) or 0,
+            "paid_amount": inv.get("paid_amount", 0) or 0,
+            "status": inv.get("status"),
+            "dispatch_ids": inv.get("dispatch_ids") or [],
+        }
+
+    pairs = []
+    for rid, rows in by_retailer.items():
+        rows.sort(key=lambda r: r[0])
+        for i in range(len(rows)):
+            for j in range(i + 1, len(rows)):
+                gap = (rows[j][0] - rows[i][0]).total_seconds()
+                if gap >= window_seconds:
+                    break
+                a, b = rows[i][1], rows[j][1]
+                # a double click gives both invoices the same invoice date; a bulk back-dated
+                # entry (different invoice dates) is not a double submit
+                if str(a.get("invoice_date") or "")[:10] != str(b.get("invoice_date") or "")[:10]:
+                    continue
+                ia = {dispatch_indent.get(d) for d in (a.get("dispatch_ids") or [])} - {None}
+                ib = {dispatch_indent.get(d) for d in (b.get("dispatch_ids") or [])} - {None}
+                shared = ia & ib
+                if shared:
+                    pairs.append({
+                        "retailer_id": rid,
+                        "retailer_name": a.get("retailer_name") or b.get("retailer_name"),
+                        "indent_id": sorted(shared)[0],
+                        "gap_seconds": round(gap, 3),
+                        "invoices": [_slim(a), _slim(b)],
+                    })
+    pairs.sort(key=lambda p: p["invoices"][0].get("created_at") or "", reverse=True)
+    return pairs
+
+
 @router.get("/admin/duplicate-invoices-report")
 async def duplicate_invoices_report(current_user: dict = Depends(get_current_user)):
     """Return every (``retailer_id``, ``invoice_number``) pair in
@@ -317,8 +377,23 @@ async def duplicate_invoices_report(current_user: dict = Depends(get_current_use
             "copies": copies,
         })
 
+    # Same order, invoices created within 60 s of each other (different numbers, so not in `groups`)
+    all_invoices = await db.retailer_invoices.find(
+        {"created_at": {"$ne": None}},
+        {"_id": 0, "id": 1, "retailer_id": 1, "retailer_name": 1, "invoice_number": 1, "created_at": 1,
+         "invoice_date": 1, "dispatch_ids": 1, "net_payable": 1, "final_payable": 1, "paid_amount": 1,
+         "status": 1},
+    ).to_list(None)
+    dispatch_indent = {
+        d["id"]: d.get("indent_id")
+        async for d in db.retailer_dispatches.find({}, {"_id": 0, "id": 1, "indent_id": 1})
+    }
+    rapid_pairs = find_same_order_rapid_invoice_pairs(all_invoices, dispatch_indent, 60)
+
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "same_order_rapid_pairs": rapid_pairs,
+        "total_same_order_rapid_pairs": len(rapid_pairs),
         "total_duplicate_groups": len(groups),
         "total_true_duplicates": total_true_duplicates,
         "total_number_clashes": total_number_clashes,
@@ -1264,8 +1339,182 @@ async def get_retailer_dispatches(
     await overlay_canonical_variant_names(dispatches)
     return dispatches
 
+# ---- Double-submit protection for dispatch creation (support ticket #307976) ----------------
+# A fast double click on "Create Dispatch & Generate Invoice" used to create two dispatches and
+# two invoices for the same order. Three layers now stop that:
+#   1. the page disables the buttons while a save runs (frontend);
+#   2. every request carries an Idempotency-Key; a repeat of the same key replays the first
+#      response (or gets 409 while the first is still running) instead of creating a second row;
+#   3. even without a key, an IDENTICAL dispatch (same order, same lines and quantities) created
+#      within DISPATCH_DEDUP_WINDOW_SECONDS of an existing one is refused with 409.
+# Quantities above the ordered quantity are NOT blocked: staff legitimately supply extra.
+DISPATCH_DEDUP_WINDOW_SECONDS = 120
+_DISPATCH_INDENT_LOCKS = defaultdict(asyncio.Lock)
+
+
+def _dispatch_item_signature(items) -> tuple:
+    """Order-independent fingerprint of a dispatch: (product_id, variant_id, supplied_qty) per line."""
+    sig = []
+    for it in items or []:
+        vid = it.get("variant_id") or it.get("indent_variant_id") or ""
+        sig.append((str(it.get("product_id") or ""), str(vid), float(it.get("supplied_qty") or 0)))
+    return tuple(sorted(sig))
+
+
+async def _reject_recent_identical_dispatch(input: RetailerDispatchCreate):
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=DISPATCH_DEDUP_WINDOW_SECONDS)).isoformat()
+    recent = await db.retailer_dispatches.find(
+        {"indent_id": input.indent_id, "created_at": {"$gte": cutoff}},
+        {"_id": 0, "id": 1, "items": 1},
+    ).to_list(20)
+    if not recent:
+        return
+    new_sig = _dispatch_item_signature([i.model_dump() for i in input.items])
+    for d in recent:
+        if _dispatch_item_signature(d.get("items")) == new_sig:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "An identical dispatch for this order was created a moment ago, so this one was not "
+                    "saved again. Please check the Dispatches tab. If you really need a second identical "
+                    "dispatch, wait two minutes and try again."
+                ),
+            )
+
+
+# ---- Follow-up dispatches may only send what is still short (support ticket #309758) ---------
+# A first dispatch can include extra quantity and substitutions, as before. Once an order has a
+# dispatch, any later dispatch ("Dispatch Remaining") may only contain products that are still
+# short, and no more than the remaining quantity. The check is per PRODUCT (ordered minus all
+# supplied so far, in any variant), so variant substitutions in the first dispatch still count.
+# Without this check, saving a form pre-filled with the day's full Dispatch Plan quantity re-sent
+# items that had already gone out (Bagwan, 12 Nov).
+_QTY_EPS = 1e-6
+
+
+def _order_remaining_by_product(indent: dict, dispatches: list) -> dict:
+    prods = {}
+    for it in indent.get("items", []) or []:
+        pid = it.get("product_id")
+        if not pid:
+            continue
+        p = prods.setdefault(pid, {"product_id": pid, "product_name": it.get("product_name") or "",
+                                   "ordered": 0.0, "open_ordered": 0.0, "dispatched": 0.0})
+        qty = float(it.get("quantity") or 0)
+        p["ordered"] += qty
+        if not it.get("marked_done"):
+            p["open_ordered"] += qty
+    for d in dispatches:
+        for it in d.get("items", []) or []:
+            pid = it.get("product_id")
+            if pid in prods:
+                prods[pid]["dispatched"] += float(it.get("supplied_qty") or 0)
+    for p in prods.values():
+        p["remaining"] = max(0.0, min(p["ordered"] - p["dispatched"], p["open_ordered"]))
+    return prods
+
+
+async def _enforce_followup_dispatch_limits(input: RetailerDispatchCreate):
+    existing = await db.retailer_dispatches.find({"indent_id": input.indent_id}, {"_id": 0}).to_list(200)
+    if not existing:
+        return  # first dispatch: unchanged rules (extra qty and substitutions allowed)
+    indent = await db.retailer_indents.find_one({"id": input.indent_id}, {"_id": 0})
+    if not indent:
+        return  # the normal 404 happens later
+    prods = _order_remaining_by_product(indent, existing)
+    new_totals, names = {}, {}
+    for it in input.items:
+        q = float(it.supplied_qty or 0)
+        if q <= 0:
+            continue
+        new_totals[it.product_id] = new_totals.get(it.product_id, 0.0) + q
+        names[it.product_id] = it.product_name
+    problems = []
+    for pid, q in new_totals.items():
+        p = prods.get(pid)
+        label = (p or {}).get("product_name") or names.get(pid) or pid
+        if p is None:
+            problems.append(f"{label}: not on this order")
+        elif p["remaining"] <= _QTY_EPS:
+            problems.append(f"{label}: already fully supplied")
+        elif q > p["remaining"] + _QTY_EPS:
+            rem = round(p["remaining"], 2)
+            problems.append(f"{label}: only {rem:g} remaining, you entered {round(q, 2):g}")
+    if problems:
+        shown = "; ".join(problems[:8]) + (f"; and {len(problems) - 8} more" if len(problems) > 8 else "")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This order already has a dispatch. A later dispatch can only include items that are "
+                "still short, up to the remaining quantity, so nothing is sent twice. "
+                f"Please correct: {shown}."
+            ),
+        )
+
+
+@router.get("/retailer-indents/{indent_id}/remaining")
+async def get_retailer_indent_remaining(indent_id: str, current_user: dict = Depends(get_current_user)):
+    """Per-product ordered / dispatched / remaining for an order (used by Dispatch Remaining)."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can view this")
+    indent = await db.retailer_indents.find_one({"id": indent_id}, {"_id": 0})
+    if not indent:
+        raise HTTPException(status_code=404, detail="Indent not found")
+    existing = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(200)
+    prods = _order_remaining_by_product(indent, existing)
+    return {
+        "indent_id": indent_id,
+        "has_dispatches": bool(existing),
+        "products": [
+            {"product_id": p["product_id"], "product_name": p["product_name"],
+             "ordered": p["ordered"], "dispatched": p["dispatched"], "remaining": p["remaining"]}
+            for p in prods.values()
+        ],
+    }
+
+
 @router.post("/retailer-dispatches")
-async def create_retailer_dispatch(input: RetailerDispatchCreate, current_user: dict = Depends(get_current_user)):
+async def create_retailer_dispatch(
+    input: RetailerDispatchCreate,
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+):
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can create dispatches")
+
+    claim_id = None
+    if idempotency_key:
+        claim_id = f"{current_user.get('user_id')}:{idempotency_key}"[:200]
+        try:
+            await db.dispatch_idempotency.insert_one(
+                {"_id": claim_id, "status": "in_progress", "created_at": datetime.now(timezone.utc)}
+            )
+        except DuplicateKeyError:
+            cached = await db.dispatch_idempotency.find_one({"_id": claim_id})
+            if cached and cached.get("response"):
+                return cached["response"]  # same click repeated: replay the first answer
+            raise HTTPException(
+                status_code=409,
+                detail="This dispatch is already being saved. Please wait a moment and check the Dispatches tab.",
+            )
+
+    try:
+        async with _DISPATCH_INDENT_LOCKS[input.indent_id]:
+            await _reject_recent_identical_dispatch(input)  # friendly message for a double click
+            await _enforce_followup_dispatch_limits(input)  # later dispatches: only what is still short
+            result = await _create_retailer_dispatch_impl(input, current_user)
+    except BaseException:
+        if claim_id:
+            await db.dispatch_idempotency.delete_one({"_id": claim_id})  # a failed save may be retried
+        raise
+    if claim_id:
+        await db.dispatch_idempotency.update_one(
+            {"_id": claim_id}, {"$set": {"status": "done", "response": result}}
+        )
+    return result
+
+
+async def _create_retailer_dispatch_impl(input: RetailerDispatchCreate, current_user: dict):
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Only admin/staff can create dispatches")
     
@@ -6719,6 +6968,14 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
         doc["created_at"] = invoice.created_at.isoformat()
     
         await db.retailer_invoices.insert_one(doc)
+    except DuplicateKeyError:
+        await db.retailer_dispatches.update_many(
+            {"id": {"$in": input.dispatch_ids}, "invoice_id": invoice.id}, _undo
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="One of these dispatches is already on another invoice. Please refresh and check the invoice list.",
+        )
     except Exception:
         await db.retailer_dispatches.update_many(
             {"id": {"$in": input.dispatch_ids}, "invoice_id": invoice.id}, _undo

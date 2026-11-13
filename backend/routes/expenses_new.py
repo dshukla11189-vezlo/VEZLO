@@ -76,6 +76,11 @@ async def create_variable_expense(expense: dict, current_user: dict = Depends(ge
     expense["id"] = str(uuid.uuid4())
     expense["created_at"] = datetime.now(timezone.utc).isoformat()
     expense["created_by"] = current_user["email"]
+    # New expenses opt IN to the payment-history flow: their status, paid_amount
+    # and pending_amount are recomputed from the variable_expense_payments
+    # collection. Legacy rows carry `payment_status_locked=True` so their
+    # displayed status is never auto-changed.
+    expense.setdefault("payment_status_locked", False)
     
     # Set settlement_status based on paid_by and payment_status
     is_employee_paid = expense.get("paid_by_type") == "employee" or \
@@ -221,6 +226,286 @@ async def fix_settlement_status_for_pending(current_user: dict = Depends(get_cur
         "message": f"Fixed {result.modified_count} expenses (settlement_status: settled -> pending_reimbursement)",
         "fixed_count": result.modified_count
     }
+
+# ============================================================================
+# SECTION: VARIABLE EXPENSE PAYMENTS (Procurement-style payment history)
+# ============================================================================
+# Each variable expense can carry multiple payment events in the
+# `variable_expense_payments` collection. These endpoints mirror the
+# Procurement payment pattern so the UX stays consistent.
+#
+# Status preservation (CRITICAL):
+#   Every expense created before this feature was shipped is flagged with
+#   `payment_status_locked=True`. When locked, the parent expense's
+#   payment_status / paid_amount / pending_amount are NEVER recomputed from
+#   the payment records. Staff can retro-record payment details for audit
+#   purposes without disturbing the displayed status. Only expenses created
+#   AFTER this feature (which carry `payment_status_locked=False`) have
+#   their status derived from the payment records.
+
+
+def _recompute_expense_totals_from_payments(payment_records: list, expense: dict) -> dict:
+    """Return the fields to $set on a variable expense based on its payment
+    records. For locked expenses only the display-level 'last payment'
+    helper fields are returned - payment_status / paid_amount / pending_amount
+    are left untouched so historical rows keep their displayed status.
+    """
+    latest = max(payment_records, key=lambda p: p.get("created_at", "")) if payment_records else None
+
+    updates = {}
+    if latest:
+        updates["payment_date"] = latest.get("payment_date")
+        updates["payment_mode"] = latest.get("payment_mode")
+        updates["payment_reference"] = latest.get("reference_number")
+        updates["last_payment_date"] = latest.get("payment_date")
+        updates["last_payment_amount"] = latest.get("amount")
+        updates["last_payment_mode"] = latest.get("payment_mode")
+        updates["last_payment_reference"] = latest.get("reference_number")
+
+    if expense.get("payment_status_locked"):
+        # Historical row - never touch the headline status or amounts.
+        return updates
+
+    # Unlocked (new) expense -> recompute from payments.
+    total_paid = round(sum(p.get("amount", 0) for p in payment_records), 2)
+    amount = expense.get("amount", 0)
+    pending = round(amount - total_paid, 2)
+
+    if total_paid >= amount and amount > 0:
+        new_status = "paid"
+    elif total_paid > 0:
+        new_status = "partially_paid"
+    else:
+        new_status = "pending"
+
+    updates["paid_amount"] = total_paid
+    updates["pending_amount"] = pending
+    updates["payment_status"] = new_status
+
+    # Keep is_settled in sync for company-paid expenses so legacy consumers
+    # of that field don't drift.
+    paid_by_type = expense.get("paid_by_type", "company")
+    if paid_by_type == "company":
+        updates["is_settled"] = new_status == "paid"
+    return updates
+
+
+@router.post("/expenses/variable/lock-legacy-payment-status")
+async def lock_legacy_variable_expense_payment_status(current_user: dict = Depends(get_current_user)):
+    """One-shot migration: lock payment_status on every variable expense that
+    doesn't yet have the lock flag. Safe to run repeatedly; only touches docs
+    without the flag. Use this in production right after deploying the
+    payment-history feature.
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    result = await db.variable_expenses.update_many(
+        {"payment_status_locked": {"$exists": False}},
+        {"$set": {"payment_status_locked": True}}
+    )
+    return {
+        "message": f"Locked payment_status on {result.modified_count} legacy expenses",
+        "locked_count": result.modified_count
+    }
+
+
+@router.get("/expenses/variable/{expense_id}/payments")
+async def list_variable_expense_payments(expense_id: str, current_user: dict = Depends(get_current_user)):
+    """List all payment events recorded for a variable expense."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    payments = await db.variable_expense_payments.find(
+        {"expense_id": expense_id},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(200)
+    return payments
+
+
+@router.post("/expenses/variable/{expense_id}/payments")
+async def create_variable_expense_payment(
+    expense_id: str,
+    payment_data: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Record a new payment event for a variable expense."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    expense = await db.variable_expenses.find_one({"id": expense_id}, {"_id": 0})
+    if not expense:
+        raise HTTPException(status_code=404, detail="Expense not found")
+
+    try:
+        amount = float(payment_data.get("amount", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Amount must be a number")
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Payment amount must be positive")
+
+    payment_mode = payment_data.get("payment_mode", "Cash")
+    reference_number = (payment_data.get("reference_number") or "").strip()
+    if payment_mode.lower() != "cash" and not reference_number:
+        raise HTTPException(
+            status_code=400,
+            detail="Transaction reference is required for non-cash payments",
+        )
+
+    # Resolve paid_by for employee-paid events
+    paid_by_type = payment_data.get("paid_by_type", "company")
+    paid_by_employee_id = payment_data.get("paid_by_employee_id")
+    paid_by = payment_data.get("paid_by", "Company")
+    if paid_by_type == "employee" and paid_by_employee_id:
+        user = await db.users.find_one({"id": paid_by_employee_id}, {"_id": 0})
+        if user:
+            paid_by = user.get("name") or user.get("email") or paid_by
+
+    payment_id = str(uuid.uuid4())
+    payment_doc = {
+        "id": payment_id,
+        "expense_id": expense_id,
+        "amount": round(amount, 2),
+        "payment_date": payment_data.get("payment_date")
+            or datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "payment_mode": payment_mode,
+        "reference_number": reference_number,
+        "remarks": payment_data.get("remarks", ""),
+        "paid_by_type": paid_by_type,
+        "paid_by": paid_by,
+        "paid_by_employee_id": paid_by_employee_id,
+        "settlement_status": "pending_reimbursement" if paid_by_type == "employee" else "settled",
+        "recorded_by": current_user.get("user_id") or current_user.get("email"),
+        "recorded_by_name": current_user.get("name") or current_user.get("email"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": None,
+    }
+    await db.variable_expense_payments.insert_one(payment_doc.copy())
+    if "_id" in payment_doc:
+        del payment_doc["_id"]
+
+    all_payments = await db.variable_expense_payments.find(
+        {"expense_id": expense_id}, {"_id": 0}
+    ).to_list(200)
+    updates = _recompute_expense_totals_from_payments(all_payments, expense)
+    if updates:
+        await db.variable_expenses.update_one({"id": expense_id}, {"$set": updates})
+
+    return {"id": payment_id, "message": "Payment recorded", "payment": payment_doc}
+
+
+@router.put("/expenses/variable-payments/{payment_id}")
+async def update_variable_expense_payment(
+    payment_id: str,
+    payment_data: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Edit an existing variable expense payment."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    original = await db.variable_expense_payments.find_one({"id": payment_id}, {"_id": 0})
+    if not original:
+        raise HTTPException(status_code=404, detail="Payment not found")
+
+    expense = await db.variable_expenses.find_one({"id": original["expense_id"]}, {"_id": 0})
+    if not expense:
+        raise HTTPException(status_code=404, detail="Parent expense not found")
+
+    updates: dict = {}
+    if "amount" in payment_data:
+        try:
+            amt = float(payment_data["amount"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Amount must be a number")
+        if amt <= 0:
+            raise HTTPException(status_code=400, detail="Amount must be positive")
+        updates["amount"] = round(amt, 2)
+
+    for field in ("payment_date", "payment_mode", "remarks"):
+        if field in payment_data:
+            updates[field] = payment_data[field]
+
+    if "reference_number" in payment_data:
+        updates["reference_number"] = (payment_data.get("reference_number") or "").strip()
+
+    new_mode = updates.get("payment_mode", original.get("payment_mode", "Cash"))
+    new_ref = updates.get("reference_number", original.get("reference_number", "") or "")
+    if new_mode.lower() != "cash" and not new_ref:
+        raise HTTPException(
+            status_code=400,
+            detail="Transaction reference is required for non-cash payments",
+        )
+
+    if "paid_by_type" in payment_data:
+        updates["paid_by_type"] = payment_data["paid_by_type"]
+    if "paid_by_employee_id" in payment_data:
+        updates["paid_by_employee_id"] = payment_data["paid_by_employee_id"]
+        if payment_data.get("paid_by_type") == "employee" and payment_data["paid_by_employee_id"]:
+            user = await db.users.find_one({"id": payment_data["paid_by_employee_id"]}, {"_id": 0})
+            if user:
+                updates["paid_by"] = user.get("name") or user.get("email")
+        elif payment_data.get("paid_by_type") == "company":
+            updates["paid_by"] = "Company"
+
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    await db.variable_expense_payments.update_one({"id": payment_id}, {"$set": updates})
+
+    all_payments = await db.variable_expense_payments.find(
+        {"expense_id": original["expense_id"]}, {"_id": 0}
+    ).to_list(200)
+    exp_updates = _recompute_expense_totals_from_payments(all_payments, expense)
+    if exp_updates:
+        await db.variable_expenses.update_one({"id": original["expense_id"]}, {"$set": exp_updates})
+
+    return {"id": payment_id, "message": "Payment updated"}
+
+
+@router.delete("/expenses/variable-payments/{payment_id}")
+async def delete_variable_expense_payment(
+    payment_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Delete a variable expense payment and recompute the parent expense."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    original = await db.variable_expense_payments.find_one({"id": payment_id}, {"_id": 0})
+    if not original:
+        raise HTTPException(status_code=404, detail="Payment not found")
+
+    expense = await db.variable_expenses.find_one({"id": original["expense_id"]}, {"_id": 0})
+
+    await db.variable_expense_payments.delete_one({"id": payment_id})
+
+    if expense:
+        all_payments = await db.variable_expense_payments.find(
+            {"expense_id": original["expense_id"]}, {"_id": 0}
+        ).to_list(200)
+        exp_updates = _recompute_expense_totals_from_payments(all_payments, expense)
+        if not all_payments and not expense.get("payment_status_locked"):
+            # Unlocked expense with no payments left - reset to pending.
+            exp_updates.update({
+                "paid_amount": 0,
+                "pending_amount": expense.get("amount", 0),
+                "payment_status": "pending",
+                "payment_date": None,
+                "payment_mode": None,
+                "payment_reference": None,
+                "last_payment_date": None,
+                "last_payment_amount": None,
+                "last_payment_mode": None,
+                "last_payment_reference": None,
+                "is_settled": False,
+            })
+        if exp_updates:
+            await db.variable_expenses.update_one(
+                {"id": original["expense_id"]}, {"$set": exp_updates}
+            )
+
+    return {"id": payment_id, "message": "Payment deleted"}
+
 
 # ============================================================================
 # SECTION: FIXED EXPENSES ROUTES (Lines ~3208-3370)

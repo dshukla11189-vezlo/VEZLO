@@ -145,6 +145,26 @@ export default function VariableExpenses() {
   const [vendorForm, setVendorForm] = useState({ name: '', contact: '', phone: '', notes: '' });
   const [showVendorManagement, setShowVendorManagement] = useState(false);
 
+  // Record Payment Modal state (Procurement-style payment history with multiple
+  // payments per expense + edit/delete). For historical "locked" expenses the
+  // backend does NOT recompute the parent payment_status - entries here are
+  // audit-only.
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [paymentExpense, setPaymentExpense] = useState(null);
+  const [expensePayments, setExpensePayments] = useState([]);
+  const [loadingPayments, setLoadingPayments] = useState(false);
+  const [paymentForm, setPaymentForm] = useState({
+    amount: '',
+    payment_date: new Date().toISOString().split('T')[0],
+    payment_mode: 'Cash',
+    reference_number: '',
+    remarks: '',
+    paid_by_type: 'company',
+    paid_by_employee_id: '',
+  });
+  const [showEditPaymentDialog, setShowEditPaymentDialog] = useState(false);
+  const [editingPayment, setEditingPayment] = useState(null);
+
   const loadExpenses = useCallback(async () => {
     setLoading(true);
     try {
@@ -492,6 +512,136 @@ export default function VariableExpenses() {
   const handleViewPayment = (expense) => {
     setViewingExpense(expense);
     setShowViewPaymentModal(true);
+    // Also pull payment history so the View modal can display it.
+    loadExpensePayments(expense.id);
+  };
+
+  // ============================================================================
+  // Record Payment (payment-history) flow - Procurement-style
+  // ============================================================================
+  const loadExpensePayments = useCallback(async (expenseId) => {
+    if (!expenseId) return;
+    setLoadingPayments(true);
+    try {
+      const res = await api.get(`/api/expenses/variable/${expenseId}/payments`);
+      setExpensePayments(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Failed to load payments', err);
+      setExpensePayments([]);
+    } finally {
+      setLoadingPayments(false);
+    }
+  }, []);
+
+  const openPaymentModal = (expense) => {
+    setPaymentExpense(expense);
+    // For unlocked (new) expenses, prefill the remaining balance; for locked
+    // historical ones, leave blank so staff types the real retro amount.
+    const prefillAmount = expense.payment_status_locked
+      ? ''
+      : Math.max((expense.amount || 0) - (expense.paid_amount || 0), 0) || '';
+    setPaymentForm({
+      amount: prefillAmount,
+      payment_date: new Date().toISOString().split('T')[0],
+      payment_mode: 'Cash',
+      reference_number: '',
+      remarks: '',
+      paid_by_type: expense.paid_by_type || 'company',
+      paid_by_employee_id: expense.paid_by_employee_id || '',
+    });
+    setShowPaymentModal(true);
+    loadExpensePayments(expense.id);
+  };
+
+  const submitPayment = async (e) => {
+    e.preventDefault();
+    const amt = parseFloat(paymentForm.amount);
+    if (!amt || amt <= 0) {
+      toast.error('Please enter a valid payment amount');
+      return;
+    }
+    if (paymentForm.payment_mode !== 'Cash' && !paymentForm.reference_number?.trim()) {
+      toast.error('Transaction reference is required for non-cash payments');
+      return;
+    }
+    try {
+      await api.post(`/api/expenses/variable/${paymentExpense.id}/payments`, {
+        amount: amt,
+        payment_date: paymentForm.payment_date,
+        payment_mode: paymentForm.payment_mode,
+        reference_number: paymentForm.reference_number || '',
+        remarks: paymentForm.remarks || '',
+        paid_by_type: paymentForm.paid_by_type,
+        paid_by_employee_id: paymentForm.paid_by_employee_id || null,
+      });
+      toast.success('Payment recorded');
+      await loadExpensePayments(paymentExpense.id);
+      await loadExpenses();
+      // Reset just the entry fields so staff can add the next one if needed.
+      setPaymentForm(prev => ({
+        ...prev,
+        amount: '',
+        reference_number: '',
+        remarks: '',
+      }));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to record payment');
+    }
+  };
+
+  const openEditPayment = (payment) => {
+    setEditingPayment({
+      ...payment,
+      amount: payment.amount?.toString() ?? '',
+      payment_date: payment.payment_date || '',
+      payment_mode: payment.payment_mode || 'Cash',
+      reference_number: payment.reference_number || '',
+      remarks: payment.remarks || '',
+    });
+    setShowEditPaymentDialog(true);
+  };
+
+  const saveEditPayment = async (e) => {
+    e.preventDefault();
+    const amt = parseFloat(editingPayment.amount);
+    if (!amt || amt <= 0) {
+      toast.error('Enter a valid amount');
+      return;
+    }
+    if (editingPayment.payment_mode !== 'Cash' && !editingPayment.reference_number?.trim()) {
+      toast.error('Transaction reference required for non-cash payments');
+      return;
+    }
+    try {
+      await api.put(`/api/expenses/variable-payments/${editingPayment.id}`, {
+        amount: amt,
+        payment_date: editingPayment.payment_date,
+        payment_mode: editingPayment.payment_mode,
+        reference_number: editingPayment.reference_number || '',
+        remarks: editingPayment.remarks || '',
+      });
+      toast.success('Payment updated');
+      setShowEditPaymentDialog(false);
+      setEditingPayment(null);
+      if (paymentExpense) await loadExpensePayments(paymentExpense.id);
+      if (viewingExpense) await loadExpensePayments(viewingExpense.id);
+      await loadExpenses();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update payment');
+    }
+  };
+
+  const deletePayment = async (paymentId) => {
+    if (!window.confirm('Delete this payment entry? This cannot be undone.')) return;
+    try {
+      await api.delete(`/api/expenses/variable-payments/${paymentId}`);
+      toast.success('Payment deleted');
+      if (paymentExpense) await loadExpensePayments(paymentExpense.id);
+      if (viewingExpense) await loadExpensePayments(viewingExpense.id);
+      await loadExpenses();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete payment');
+    }
   };
 
   // Open reimbursement modal for a single expense
@@ -1393,6 +1543,20 @@ export default function VariableExpenses() {
                           </td>
                           <td className="p-2 text-center">
                             <div className="flex items-center justify-center gap-1">
+                              {/* Record Payment button - visible for pending/partial
+                                  OR historical locked rows so staff can retro-fill */}
+                              {(expense.payment_status !== 'paid' || expense.payment_status_locked) && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 w-6 p-0"
+                                  onClick={() => openPaymentModal(expense)}
+                                  title={expense.payment_status_locked ? 'Add Payment Details (historical)' : 'Record Payment'}
+                                  data-testid={`record-payment-btn-${expense.id}`}
+                                >
+                                  <IndianRupee size={12} className="text-green-600" />
+                                </Button>
+                              )}
                               {/* View button for ALL expenses */}
                               <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleViewPayment(expense)} title="View Details">
                                 <Eye size={12} className="text-blue-600" />
@@ -2190,6 +2354,56 @@ export default function VariableExpenses() {
                     <p className="text-sm text-gray-600">Payment Date: {viewingExpense.payment_date?.split('T')[0]}</p>
                   )}
                 </div>
+
+                {/* Payment History (list of recorded payments + add-another button) */}
+                <div className="bg-gray-50 border border-gray-200 rounded-lg p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-sm font-semibold text-gray-800 flex items-center gap-2">
+                      <Receipt size={14} /> Payment History
+                      {expensePayments.length > 0 && (
+                        <span className="text-xs text-gray-500 font-normal">({expensePayments.length})</span>
+                      )}
+                    </h4>
+                    {(viewingExpense.payment_status !== 'paid' || viewingExpense.payment_status_locked) && (
+                      <Button
+                        size="sm"
+                        className="h-7 bg-green-600 hover:bg-green-700 text-white"
+                        onClick={() => { setShowViewPaymentModal(false); openPaymentModal(viewingExpense); }}
+                        data-testid="view-add-payment-btn"
+                      >
+                        <Plus size={12} className="mr-1" /> Add Payment
+                      </Button>
+                    )}
+                  </div>
+                  {loadingPayments ? (
+                    <div className="text-xs text-gray-500 text-center py-3">Loading...</div>
+                  ) : expensePayments.length === 0 ? (
+                    <div className="text-xs text-gray-400 text-center py-3">No payments recorded yet.</div>
+                  ) : (
+                    <div className="bg-white rounded border overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-100 text-gray-500">
+                          <tr>
+                            <th className="p-1.5 text-left font-medium">Date</th>
+                            <th className="p-1.5 text-right font-medium">Amount</th>
+                            <th className="p-1.5 text-left font-medium">Mode</th>
+                            <th className="p-1.5 text-left font-medium">Reference</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {expensePayments.map(p => (
+                            <tr key={p.id} className="border-t">
+                              <td className="p-1.5">{p.payment_date}</td>
+                              <td className="p-1.5 text-right font-medium text-green-700">₹{(p.amount || 0).toLocaleString()}</td>
+                              <td className="p-1.5">{p.payment_mode}</td>
+                              <td className="p-1.5 text-blue-700">{p.reference_number || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
                 
                 {/* Settlement/Reimbursement Section - Only for employee paid */}
                 {viewingExpense.paid_by_type === 'employee' && (
@@ -2371,6 +2585,269 @@ export default function VariableExpenses() {
             </div>
           </div>
         )}
+
+        {/* ------------------------------------------------------------------
+            Record Payment Modal (Procurement-style payment history)
+            Multiple payments per expense; locked historical rows keep their
+            parent status untouched - new payments here are audit-only.
+           ------------------------------------------------------------------ */}
+        {showPaymentModal && paymentExpense && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="record-payment-modal">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+              <div className="p-4 border-b bg-green-50 flex-shrink-0">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <h3 className="text-lg font-semibold flex items-center gap-2">
+                      <IndianRupee size={20} className="text-green-600" />
+                      Record Payment
+                    </h3>
+                    <p className="text-sm text-gray-600 mt-1">
+                      {paymentExpense.category} · {paymentExpense.description || '-'}
+                    </p>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => setShowPaymentModal(false)} data-testid="close-payment-modal">
+                    <X size={18} />
+                  </Button>
+                </div>
+                <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Amount</div>
+                    <div className="font-semibold">₹{(paymentExpense.amount || 0).toLocaleString()}</div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Already Paid</div>
+                    <div className="font-semibold text-green-700">₹{(paymentExpense.paid_amount || 0).toLocaleString()}</div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Pending</div>
+                    <div className="font-semibold text-orange-700">
+                      ₹{Math.max((paymentExpense.amount || 0) - (paymentExpense.paid_amount || 0), 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Status</div>
+                    <div className={`font-semibold ${
+                      paymentExpense.payment_status === 'paid' ? 'text-green-700' :
+                      paymentExpense.payment_status === 'partially_paid' ? 'text-yellow-700' : 'text-orange-700'
+                    }`}>
+                      {paymentExpense.payment_status === 'paid' ? 'Paid'
+                        : paymentExpense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending'}
+                    </div>
+                  </div>
+                </div>
+                {paymentExpense.payment_status_locked && (
+                  <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs text-amber-800 flex gap-2 items-start">
+                    <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+                    <div>
+                      <strong>Historical expense.</strong> Status is locked — payment
+                      entries you add here are for record-keeping only and
+                      will not change the displayed status.
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 overflow-y-auto flex-1">
+                {/* New payment form */}
+                <form onSubmit={submitPayment} className="space-y-3" data-testid="record-payment-form">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Amount *</label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">₹</span>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          value={paymentForm.amount}
+                          onChange={(e) => setPaymentForm(p => ({ ...p, amount: e.target.value }))}
+                          className="pl-7"
+                          placeholder="0.00"
+                          data-testid="payment-amount-input"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Date *</label>
+                      <Input
+                        type="date"
+                        value={paymentForm.payment_date}
+                        onChange={(e) => setPaymentForm(p => ({ ...p, payment_date: e.target.value }))}
+                        data-testid="payment-date-input"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Mode *</label>
+                      <Select
+                        value={paymentForm.payment_mode}
+                        onValueChange={(v) => setPaymentForm(p => ({ ...p, payment_mode: v }))}
+                      >
+                        <SelectTrigger data-testid="payment-mode-select"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {PAYMENT_MODES.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">
+                        Reference / Txn # {paymentForm.payment_mode !== 'Cash' && <span className="text-red-500">*</span>}
+                      </label>
+                      <Input
+                        value={paymentForm.reference_number}
+                        onChange={(e) => setPaymentForm(p => ({ ...p, reference_number: e.target.value }))}
+                        placeholder={paymentForm.payment_mode === 'Cash' ? 'Optional' : 'Required for non-cash'}
+                        data-testid="payment-reference-input"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                    <Textarea
+                      value={paymentForm.remarks}
+                      onChange={(e) => setPaymentForm(p => ({ ...p, remarks: e.target.value }))}
+                      rows={2}
+                      placeholder="Optional notes about this payment"
+                      data-testid="payment-remarks-input"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button type="submit" className="bg-green-600 hover:bg-green-700 text-white" data-testid="submit-payment-btn">
+                      <CheckCircle size={14} className="mr-1" /> Record Payment
+                    </Button>
+                  </div>
+                </form>
+
+                {/* Payment history */}
+                <div className="mt-6">
+                  <h4 className="text-sm font-semibold text-gray-800 mb-2 flex items-center gap-2">
+                    <Receipt size={14} /> Payment History
+                    {expensePayments.length > 0 && (
+                      <span className="text-xs text-gray-500 font-normal">({expensePayments.length})</span>
+                    )}
+                  </h4>
+                  {loadingPayments ? (
+                    <div className="text-sm text-gray-500 text-center py-6">Loading payments...</div>
+                  ) : expensePayments.length === 0 ? (
+                    <div className="text-sm text-gray-400 text-center py-6 bg-gray-50 rounded">
+                      No payments recorded yet.
+                    </div>
+                  ) : (
+                    <div className="border rounded overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-50 text-gray-500">
+                          <tr>
+                            <th className="p-2 text-left font-medium">Date</th>
+                            <th className="p-2 text-right font-medium">Amount</th>
+                            <th className="p-2 text-left font-medium">Mode</th>
+                            <th className="p-2 text-left font-medium">Reference</th>
+                            <th className="p-2 text-left font-medium">Remarks</th>
+                            <th className="p-2 text-center font-medium">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {expensePayments.map(p => (
+                            <tr key={p.id} className="border-t hover:bg-gray-50" data-testid={`payment-row-${p.id}`}>
+                              <td className="p-2">{p.payment_date}</td>
+                              <td className="p-2 text-right font-medium text-green-700">₹{(p.amount || 0).toLocaleString()}</td>
+                              <td className="p-2">{p.payment_mode}</td>
+                              <td className="p-2 text-blue-700">{p.reference_number || '-'}</td>
+                              <td className="p-2 text-gray-600 max-w-[200px] truncate" title={p.remarks}>{p.remarks || '-'}</td>
+                              <td className="p-2 text-center">
+                                <div className="flex items-center justify-center gap-1">
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => openEditPayment(p)} title="Edit"
+                                    data-testid={`edit-payment-btn-${p.id}`}
+                                  >
+                                    <Edit2 size={12} className="text-blue-600" />
+                                  </Button>
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => deletePayment(p.id)} title="Delete"
+                                    data-testid={`delete-payment-btn-${p.id}`}
+                                  >
+                                    <Trash2 size={12} className="text-red-600" />
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 border-t flex-shrink-0 flex justify-end">
+                <Button variant="outline" onClick={() => setShowPaymentModal(false)}>Close</Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Edit Payment dialog (stacks on top of Record Payment modal) */}
+        <Dialog open={showEditPaymentDialog} onOpenChange={(open) => { if (!open) { setShowEditPaymentDialog(false); setEditingPayment(null); } }}>
+          <DialogContent className="max-w-md" data-testid="edit-payment-dialog">
+            <DialogHeader>
+              <DialogTitle>Edit Payment</DialogTitle>
+            </DialogHeader>
+            {editingPayment && (
+              <form onSubmit={saveEditPayment} className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Amount *</label>
+                    <Input type="number" step="0.01" value={editingPayment.amount}
+                      onChange={(e) => setEditingPayment(p => ({ ...p, amount: e.target.value }))}
+                      data-testid="edit-payment-amount"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Date *</label>
+                    <Input type="date" value={editingPayment.payment_date}
+                      onChange={(e) => setEditingPayment(p => ({ ...p, payment_date: e.target.value }))}
+                      data-testid="edit-payment-date"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Mode *</label>
+                    <Select value={editingPayment.payment_mode}
+                      onValueChange={(v) => setEditingPayment(p => ({ ...p, payment_mode: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_MODES.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">
+                      Reference {editingPayment.payment_mode !== 'Cash' && <span className="text-red-500">*</span>}
+                    </label>
+                    <Input value={editingPayment.reference_number}
+                      onChange={(e) => setEditingPayment(p => ({ ...p, reference_number: e.target.value }))}
+                      data-testid="edit-payment-ref"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                  <Textarea value={editingPayment.remarks}
+                    onChange={(e) => setEditingPayment(p => ({ ...p, remarks: e.target.value }))}
+                    rows={2}
+                  />
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => { setShowEditPaymentDialog(false); setEditingPayment(null); }}>Cancel</Button>
+                  <Button type="submit" className="bg-blue-600 text-white hover:bg-blue-700" data-testid="save-edit-payment">
+                    Save
+                  </Button>
+                </DialogFooter>
+              </form>
+            )}
+          </DialogContent>
+        </Dialog>
 
         {/* Bulk Settlement Modal */}
         {showBulkSettlementModal && bulkSettlementEmployee && (

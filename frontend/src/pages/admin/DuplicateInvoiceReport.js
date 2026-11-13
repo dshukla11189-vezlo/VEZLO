@@ -113,6 +113,50 @@ export default function DuplicateInvoiceReport() {
                 </span>
               </p>
 
+              <Card className="p-0 overflow-hidden" data-testid="rapid-pairs-card">
+                <div className="px-4 py-3 border-b bg-amber-50">
+                  <p className="text-sm font-semibold text-amber-900" data-testid="rapid-pairs-title">
+                    Same order, invoices created within 60 seconds ({(report.same_order_rapid_pairs || []).length})
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    Usually a double click on &quot;Create Dispatch &amp; Generate Invoice&quot;. These copies have different
+                    invoice numbers, so the table below cannot catch them. Do not delete either copy by hand.
+                  </p>
+                </div>
+                {(report.same_order_rapid_pairs || []).length === 0 ? (
+                  <div className="p-4 text-sm text-green-700" data-testid="rapid-pairs-empty">None found. ✅</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs" data-testid="rapid-pairs-table">
+                      <thead className="bg-gray-50 text-gray-600">
+                        <tr>
+                          <th className="text-left px-3 py-2">Retailer</th>
+                          <th className="text-left px-3 py-2">Invoices</th>
+                          <th className="text-left px-3 py-2">Invoice date</th>
+                          <th className="text-right px-3 py-2">Final payable</th>
+                          <th className="text-right px-3 py-2">Gap (s)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.same_order_rapid_pairs || []).map((pr, idx) => (
+                          <tr key={`${pr.indent_id}-${idx}`} className="border-t">
+                            <td className="px-3 py-2">{pr.retailer_name || pr.retailer_id}</td>
+                            <td className="px-3 py-2 font-mono">
+                              {pr.invoices.map((inv) => inv.invoice_number).join('  +  ')}
+                            </td>
+                            <td className="px-3 py-2">{pr.invoices[0]?.invoice_date}</td>
+                            <td className="px-3 py-2 text-right">
+                              {pr.invoices.map((inv) => Number(inv.final_payable || 0).toFixed(2)).join(' / ')}
+                            </td>
+                            <td className="px-3 py-2 text-right">{pr.gap_seconds}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+
               {report.groups.length === 0 ? (
                 <Card className="p-10 text-center text-green-700 bg-green-50 border-green-200">
                   No duplicate invoice numbers found. ✅

@@ -1121,6 +1121,12 @@ export default function VariableExpenses() {
         console.warn('Could not fetch payment history for export:', err);
       }
 
+      // Drop payments whose parent expense is NOT in the currently-rendered
+      // (filtered) list - otherwise category/status/paid-by filters would be
+      // ignored in the Payments sheet.
+      const visibleIds = new Set(expenses.map(e => e.id));
+      allPayments = allPayments.filter(p => visibleIds.has(p.expense_id));
+
       // Group payments by expense id so we can surface a count on the main sheet
       const paymentsByExpense = allPayments.reduce((acc, p) => {
         acc[p.expense_id] = acc[p.expense_id] || [];
@@ -1128,6 +1134,13 @@ export default function VariableExpenses() {
         return acc;
       }, {});
       const expenseById = expenses.reduce((acc, e) => { acc[e.id] = e; return acc; }, {});
+
+      // Helper: effective paid amount for an expense. Legacy 'paid' rows may
+      // not carry paid_amount - treat them as fully paid for export purposes.
+      const effectivePaid = (e) => {
+        if (e.payment_status === 'paid' || e.status === 'Paid') return e.amount || 0;
+        return e.paid_amount || 0;
+      };
 
       // Prepare main expense sheet
       const exportData = expenses.map((expense, index) => ({
@@ -1143,8 +1156,8 @@ export default function VariableExpenses() {
         'Paid By': expense.paid_by || 'Company',
         'Payment Mode': expense.payment_mode || '',
         'Payment Status': expense.payment_status === 'paid' ? 'Paid' : expense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending',
-        'Paid Amount (₹)': expense.paid_amount || 0,
-        'Pending Amount (₹)': Math.max((expense.amount || 0) - (expense.paid_amount || 0), 0),
+        'Paid Amount (₹)': effectivePaid(expense),
+        'Pending Amount (₹)': Math.max((expense.amount || 0) - effectivePaid(expense), 0),
         'Payments Recorded': (paymentsByExpense[expense.id] || []).length,
         'Settlement Status': expense.settlement_status === 'settled' ? 'Settled' : expense.settlement_status === 'partial' ? 'Partial' : 'Unsettled',
         'Receipt No': expense.receipt_no || '',
@@ -1173,8 +1186,8 @@ export default function VariableExpenses() {
         'Paid By': '',
         'Payment Mode': '',
         'Payment Status': '',
-        'Paid Amount (₹)': expenses.reduce((sum, e) => sum + (e.paid_amount || 0), 0),
-        'Pending Amount (₹)': expenses.reduce((sum, e) => sum + Math.max((e.amount || 0) - (e.paid_amount || 0), 0), 0),
+        'Paid Amount (₹)': expenses.reduce((sum, e) => sum + effectivePaid(e), 0),
+        'Pending Amount (₹)': expenses.reduce((sum, e) => sum + Math.max((e.amount || 0) - effectivePaid(e), 0), 0),
         'Payments Recorded': allPayments.length,
         'Settlement Status': '',
         'Receipt No': '',
@@ -2717,30 +2730,38 @@ export default function VariableExpenses() {
                   </Button>
                 </div>
                 <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Amount</div>
-                    <div className="font-semibold">₹{(paymentExpense.amount || 0).toLocaleString()}</div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Already Paid</div>
-                    <div className="font-semibold text-green-700">₹{(paymentExpense.paid_amount || 0).toLocaleString()}</div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Pending</div>
-                    <div className="font-semibold text-orange-700">
-                      ₹{Math.max((paymentExpense.amount || 0) - (paymentExpense.paid_amount || 0), 0).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Status</div>
-                    <div className={`font-semibold ${
-                      paymentExpense.payment_status === 'paid' ? 'text-green-700' :
-                      paymentExpense.payment_status === 'partially_paid' ? 'text-yellow-700' : 'text-orange-700'
-                    }`}>
-                      {paymentExpense.payment_status === 'paid' ? 'Paid'
-                        : paymentExpense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending'}
-                    </div>
-                  </div>
+                  {(() => {
+                    const amount = paymentExpense.amount || 0;
+                    const isLockedPaid = paymentExpense.payment_status_locked && paymentExpense.payment_status === 'paid';
+                    const displayPaid = isLockedPaid ? amount : (paymentExpense.paid_amount || 0);
+                    const displayPending = isLockedPaid ? 0 : Math.max(amount - displayPaid, 0);
+                    return (
+                      <>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Amount</div>
+                          <div className="font-semibold">₹{amount.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Already Paid</div>
+                          <div className="font-semibold text-green-700">₹{displayPaid.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Pending</div>
+                          <div className="font-semibold text-orange-700">₹{displayPending.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Status</div>
+                          <div className={`font-semibold ${
+                            paymentExpense.payment_status === 'paid' ? 'text-green-700' :
+                            paymentExpense.payment_status === 'partially_paid' ? 'text-yellow-700' : 'text-orange-700'
+                          }`}>
+                            {paymentExpense.payment_status === 'paid' ? 'Paid'
+                              : paymentExpense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending'}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
                 {paymentExpense.payment_status_locked && (
                   <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs text-amber-800 flex gap-2 items-start">

@@ -1734,8 +1734,17 @@ export default function FixedExpenses() {
 
   const unsettledExpenses = filteredExpenses.filter(e => !e.is_settled && e.paid_by !== 'Company');
   const totalAmount = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-  const paidAmount = filteredExpenses.filter(e => e.status === 'Paid').reduce((sum, e) => sum + (e.amount || 0), 0);
-  const pendingAmount = filteredExpenses.filter(e => e.status !== 'Paid').reduce((sum, e) => sum + (e.amount || 0), 0);
+  // Count the actually-paid portion (works for the new partial-payment flow too)
+  const paidAmount = filteredExpenses.reduce((sum, e) => {
+    if (e.status === 'Paid') return sum + (e.amount || 0);
+    return sum + (e.paid_amount || 0);
+  }, 0);
+  // Pending = what's still owed after partial payments
+  const pendingAmount = filteredExpenses.reduce((sum, e) => {
+    if (e.status === 'Paid') return sum;
+    const remaining = Math.max((e.amount || 0) - (e.paid_amount || 0), 0);
+    return sum + remaining;
+  }, 0);
   const overdueCount = filteredExpenses.filter(e => {
     if (e.status === 'Paid') return false;
     const today = new Date();
@@ -1747,6 +1756,9 @@ export default function FixedExpenses() {
   const getStatusBadge = (expense) => {
     if (expense.status === 'Paid') {
       return <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-100 text-green-700 rounded text-xs"><CheckCircle size={10} /> Paid</span>;
+    }
+    if (expense.status === 'Partially Paid' || expense.payment_status === 'partially_paid') {
+      return <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100 text-amber-800 rounded text-xs"><Clock size={10} /> Partially Paid</span>;
     }
     
     const today = new Date();
@@ -4841,29 +4853,47 @@ export default function FixedExpenses() {
                   </Button>
                 </div>
                 <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Amount</div>
-                    <div className="font-semibold">₹{(expensePaymentExpense.amount || 0).toLocaleString()}</div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Already Paid</div>
-                    <div className="font-semibold text-green-700">₹{(expensePaymentExpense.paid_amount || 0).toLocaleString()}</div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Pending</div>
-                    <div className="font-semibold text-orange-700">
-                      ₹{Math.max((expensePaymentExpense.amount || 0) - (expensePaymentExpense.paid_amount || 0), 0).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="bg-white rounded p-2">
-                    <div className="text-gray-500">Status</div>
-                    <div className={`font-semibold ${
-                      expensePaymentExpense.status === 'Paid' ? 'text-green-700' :
-                      expensePaymentExpense.status === 'Partially Paid' ? 'text-yellow-700' : 'text-orange-700'
-                    }`}>
-                      {expensePaymentExpense.status || 'Pending'}
-                    </div>
-                  </div>
+                  {(() => {
+                    // For LOCKED legacy rows we don't trust paid_amount (older
+                    // docs may not have the field). If status/payment_status
+                    // say the row is Paid, show it as fully paid in the summary.
+                    const amount = expensePaymentExpense.amount || 0;
+                    const isLockedPaid = expensePaymentExpense.payment_status_locked && (
+                      expensePaymentExpense.status === 'Paid' ||
+                      expensePaymentExpense.payment_status === 'paid'
+                    );
+                    const displayPaid = isLockedPaid
+                      ? amount
+                      : (expensePaymentExpense.paid_amount || 0);
+                    const displayPending = isLockedPaid
+                      ? 0
+                      : Math.max(amount - displayPaid, 0);
+                    return (
+                      <>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Amount</div>
+                          <div className="font-semibold">₹{amount.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Already Paid</div>
+                          <div className="font-semibold text-green-700">₹{displayPaid.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Pending</div>
+                          <div className="font-semibold text-orange-700">₹{displayPending.toLocaleString()}</div>
+                        </div>
+                        <div className="bg-white rounded p-2">
+                          <div className="text-gray-500">Status</div>
+                          <div className={`font-semibold ${
+                            expensePaymentExpense.status === 'Paid' ? 'text-green-700' :
+                            expensePaymentExpense.status === 'Partially Paid' ? 'text-yellow-700' : 'text-orange-700'
+                          }`}>
+                            {expensePaymentExpense.status || 'Pending'}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
                 {expensePaymentExpense.payment_status_locked && (
                   <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs text-amber-800 flex gap-2 items-start">

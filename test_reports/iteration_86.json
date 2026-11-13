@@ -1,0 +1,45 @@
+{
+  "summary": "Tested Fixed Expenses Record Payment flow (backend + UI) and the Variable Expenses Excel export enhancement. Backend: 31/31 pytest pass (8 fixed + 12 variable existing suites + 11 new edge tests). UI: partial -> final payment, non-cash ref validation toast, ₹ button hides after full payment, locked historical row (banner shown, retro record/edit/delete via UI keeps status/is_settled/payment_date frozen, last_payment_* updates then clears), Mark Paid regression, and Excel export (1 sheet when 0 payments; 2 sheets 'Variable Expenses' + 'Payments' with correct columns and TOTAL PAYMENTS row when payments exist) all work. Found 2 notable UI/logic bugs: Fixed table status badge never shows 'Partially Paid', and Mark Paid on a partially-paid unlocked row leaves payment_status/paid_amount/is_settled inconsistent.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/expenses/fixed-payments", "issue": "Parent-expense filter uses only the 'date' field with $lte to_date (no T23:59:59 suffix, no month/year fallback) — inconsistent with GET /api/expenses/fixed which also matches month/year rows without a date and timestamp dates on to_date. Fixed expenses without a 'date' field will be missed."},
+      {"endpoint": "PUT /api/expenses/fixed/{id} (Mark Paid)", "issue": "Legacy Mark Paid sets status='Paid' only. On an unlocked row with payment records it leaves payment_status='partially_paid', paid_amount=300, pending_amount=500, is_settled=False (verified). On unlocked pending rows it also doesn't set paid_amount/payment_status/is_settled. Should either create a payment record for the remaining balance or set paid_amount=amount, pending=0, payment_status='paid', is_settled=true."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FixedExpenses getStatusBadge (line ~1747)", "issue": "Only handles 'Paid' / Overdue / Pending. Rows with status='Partially Paid' render a 'Pending' badge (verified with 300/800 row). Pending summary card also showed the full ₹800 instead of ₹500 remaining.", "selector": "tr status cell", "priority": "MEDIUM"},
+      {"component": "FixedExpenses getStatusBadge overdue check", "issue": "expense.month (1-12) compared to today.getMonth() (0-11) — overdue detection is off by one month (pre-existing).", "selector": "n/a", "priority": "LOW"},
+      {"component": "Fixed Record Payment modal (locked legacy rows)", "issue": "For legacy Paid rows with paid_amount=null the header shows 'Already Paid ₹0 / Pending ₹27,500' next to Status 'Paid' — contradictory. Consider showing amount as paid (or '-') when locked & status Paid.", "selector": "[data-testid='fixed-record-payment-modal']", "priority": "LOW"},
+      {"component": "FixedExpenses row actions", "issue": "Mark Paid, Edit, Delete row buttons and payment-history Edit/Delete buttons + Edit Payment dialog inputs/Save lack data-testid.", "selector": "button[title='Mark as Paid (full amount, one-shot)']", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Variable Expenses Export with category/status/paid-to filter", "issue": "exportToExcel fetches /api/expenses/variable-payments by date range only; payments for expenses excluded by other filters still land in the Payments sheet with blank Category/Description and are counted in TOTAL PAYMENTS & main-sheet 'Payments Recorded' total. Filter allPayments to ids in `expenses` before building sheets.", "affected_selectors": ["[data-testid='export-excel-btn']"]},
+      {"flow": "Variable Expenses Export Paid Amount column", "issue": "Legacy paid rows without paid_amount export Paid Amount=0 / Pending=full amount while Payment Status='Paid' (export Paid total 462,365 vs Paid card 466,021). Fallback to amount when payment_status=='paid' and paid_amount missing.", "affected_selectors": []}
+    ],
+    "design_issues": [
+      {"screen": "Payments sheet", "issues": ["'Recorded By' shows admin email because recorded_by_name falls back to email (JWT has no name)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_fixed_expense_payments.py", "/app/backend/tests/test_variable_expense_payments.py", "/app/backend/tests/test_fixed_payments_extra_iter86.py", "/app/test_reports/pytest/iter86_results.xml"],
+  "action_items": [
+    "Add 'Partially Paid' badge to FixedExpenses getStatusBadge and use pending_amount in Pending summary card",
+    "Make handleMarkPaid (or backend PUT) keep paid_amount/pending_amount/payment_status/is_settled consistent for unlocked rows (ideally record a payment for the remaining balance)",
+    "Filter allPayments to currently visible expenses in VariableExpenses exportToExcel",
+    "Fallback Paid Amount = amount for legacy paid rows in VE export",
+    "Align /api/expenses/fixed-payments date filter with /api/expenses/fixed (T23:59:59 + month/year fallback)",
+    "Add data-testids to Fixed row actions and payment history edit/delete buttons"
+  ],
+  "critical_code_review_comments": [
+    "FixedExpenses.js is 5066 lines and VariableExpenses.js 3485 lines — payment modal/edit dialog are near-duplicates across both pages; extract a shared ExpensePaymentModal component",
+    "expenses_new.py duplicates create/update/delete payment logic for variable vs fixed (~250 lines); parameterise by collection",
+    "Payment endpoints accept raw dict without Pydantic models"
+  ],
+  "updated_files": ["/app/backend/tests/test_fixed_payments_extra_iter86.py"],
+  "success_rate": {"backend": "100% (31/31)", "frontend": "88% (core flows pass; partial badge + mark-paid consistency bugs)"},
+  "seed_data_creation": "Created TEST_UI_iter86, TEST_UI_partial86 fixed expenses and TEST_export_iter86 variable expense with payments; all deleted by id afterwards (cascade verified). Retro payment on locked 'Collection Center Rent' (Sep 2026) was created/edited/deleted via UI; parent status fields unchanged and last_payment_* reset to null.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Browser clock is Nov 2026. Fixed Expenses page: click 'Date Range' button, inputs located via xpath //label[text()='From Date']/following-sibling::input. Locked row id d85e2551-b873-429c-ac24-5d8053323372 (Sep 2026). No variable payments exist in prod data, so create a TEST expense+payments to verify the 'Payments' sheet. Login payload key 'identifier'."
+}

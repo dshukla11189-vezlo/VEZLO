@@ -1,0 +1,43 @@
+{
+  "summary": "Retest of bulk retailer payment after the iter_87 fixes. Backend: 37/37 pytests pass. The inf/nan guard works: inf, nan and Infinity get 400 'amount must be a finite number' on both /bulk-preview and /bulk; -inf on /bulk gets 400 'positive amount required'. The Payment History modal (View) now shows the BULK chip with title 'Bulk ref: <id>', and deleting from it opens the Delete only / Convert to Advance prompt (no native confirm). Convert to Advance created an advance of 1953.6; Delete only created none; both invoices went back to exactly their pre-test stored values. BUT the HIGH receivable bug is NOT fixed, it is just inverted. The Invoices table and the single-invoice Pay modal use getEffectiveNetPayable, which for this 100%-upfront retailer is gross - gross*commission% = 2827.2. So the UI receivable for WEL-INV-08OCT2026-002 is 2827.2 - 496.8 CN = 2330, as iter_87 reported. It is not 1953.6. The backend uses stored net_payable 2450.4 - 496.8 = 1953.6. After a bulk payment of 2000, the DB marked 08OCT status=paid, remaining=0, but the Invoices row shows Paid 1,954, Pending 377, 'Partial', with a Pay button. The Payment History modal shows a third value (Pending 496.8 = net_payable - paid, ignoring CN). There is no 'Excess Paid' any more, but bulk now under-allocates and its statuses disagree with the UI. Also, the Payment Audit list fix went into handleDeletePayment, which is dead code (never referenced in JSX). The real Payment Audit delete handler, deletePaymentFromAudit (~line 3157), still uses window.confirm with no BULK prompt.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/retailer-payments/bulk-preview, /bulk (_compute_bulk_allocation)", "issue": "Receivable still differs from the Invoices table and the Pay modal. Bulk uses min(stored net_payable - total_credit_adjusted, final_payable) - paid. The UI uses getEffectiveNetPayable(invoice, retailer) - total_credit_adjusted - paid, where 100%-upfront retailers (unless the invoice predates model_changed_at) get gross_value*(1 - commission_percentage/100). Example, Welcom SM Rajaram Bridge: 08OCT UI 2330 vs bulk 1953.6; 10OCT UI 1811 vs bulk 1452. Bulk Total Pending is 22,688, while the UI rows sum much higher. After commit the DB says status 'paid' but the UI shows 377 pending / Partial. Also, GET /retailer-invoices returns a different net_payable than stored for 18OCT, 24OCT and 26OCT (1975.2 vs 2042.4, etc.), so even the API list disagrees with the bulk numbers (diff 225.6). Fix: port the exact _calculate_invoice_payment_fields / getEffectiveNetPayable rule (upfront_collection_percentage==100 and model_changed_at) into _compute_bulk_allocation, ideally through one shared helper.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/retailer-payments/bulk", "issue": "Still not idempotent: a double submit creates duplicate allocations (carried over from iter_87)."},
+      {"endpoint": "_compute_bulk_allocation", "issue": "Uses the stored total_credit_adjusted, while the read path (line ~500) derives it from the credit_note_adjustments array. These matched for this retailer, but can drift."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Payment Audit modal delete (deletePaymentFromAudit ~line 3157)", "issue": "BULK rows still use window.confirm and never open the Convert to Advance prompt. The fix was applied to handleDeletePayment (line 10567), which nothing calls (dead code).", "selector": "deletePaymentFromAudit", "priority": "MEDIUM"},
+      {"component": "Payment History modal summary", "issue": "Invoice Amount shows stored net_payable (2450.4) and Pending = net_payable - paid (496.8), ignoring both the CN and the effective-net rule. The table shows 2330 receivable / 377 pending for the same invoice.", "selector": "Payment Details modal header", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Bulk commit -> Invoices table", "issue": "Bulk marks the invoice 'paid' in the DB while the table shows Partial with 377 pending and a Pay button. Caused by the receivable mismatch.", "affected_selectors": ["[data-testid='submit-bulk-payment-btn']"]}
+    ],
+    "design_issues": [
+      {"screen": "Bulk Record Payment modal", "issues": ["Native date input and native select are still used", "Amounts are shown without 2 decimals (₹1,953.6)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_retailer_bulk_payment.py", "/app/backend/tests/test_retailer_bulk_payment_extra.py", "/app/test_reports/pytest/pytest_iteration_88.xml"],
+  "action_items": [
+    "HIGH: In _compute_bulk_allocation, compute the effective net payable exactly like getEffectiveNetPayable / _calculate_invoice_payment_fields. For retailers with upfront_collection_percentage==100 and invoice_date >= model_changed_at, use gross_value*(1-commission_percentage/100); otherwise use stored net_payable. Then subtract the CN derived from credit_note_adjustments, then paid. Add a pytest asserting that the bulk pending_due equals the pending_amount from GET /retailer-invoices for every open invoice of retailer 7c3f746a-....",
+    "MEDIUM: Route is_bulk rows in deletePaymentFromAudit (Payment Audit modal) through requestDeleteBulkAllocation, and remove or wire up the unused handleDeletePayment.",
+    "MEDIUM: Make the Payment History modal's Invoice Amount / Pending use the same effective-receivable formula as the table.",
+    "Add an idempotency/double-submit guard to POST /retailer-payments/bulk."
+  ],
+  "critical_code_review_comments": [
+    "Three different receivable formulas for the same invoice (table/Pay modal, bulk backend, Payment History modal). Centralise them in one backend helper and return pending_amount from the API, so the frontend stops recomputing.",
+    "The handleDeletePayment edit is dead code; the Payment Audit UI calls deletePaymentFromAudit.",
+    "retailer_portal.py (13k lines) and RetailerOrders.js (25k lines) remain far over the size guideline."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "37/37 pytests pass; HIGH business fix fails (receivable still mismatched); inf/nan fix passes", "frontend": "~70% (Payment History BULK chip and prompt pass; Payment Audit prompt fails; post-commit status mismatch)"},
+  "seed_data_creation": "None persisted. The UI test made a bulk payment of 2000 (cash, remarks TEST_iter88_bulk) for Welcom SM Rajaram Bridge, allocated as 1953.6 to 08OCT and 46.4 to 10OCT. Both allocations were deleted from the Payment History modal (08OCT with Convert to Advance, 10OCT with Delete only). The created advance c855ef93-... was deleted through the API. Verified via DB snapshot that both invoices are byte-identical to before (paid 0, pending, same net/final/rejection), with 0 advances and 19 payments for the retailer, as before.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login uses data-testid identifier-input / password-input. Invoices tab: set the From date input (sibling of bulk-payment-btn) to 2026-10-01, type 'Rajaram' in input[placeholder='All Retailers'], then dispatch mousedown on div.cursor-pointer with text 'Welcom SM, Rajaram Bridge'. Use that scoped selector, because the Payment Details card also contains that text. Then click Apply. The Payment History open button is button[title='View/Edit Payments'] for partial rows; the delete button is button[title='Delete Payment']. To check the fix, compare the bulk preview pending_due with the table row's Pending column (08OCT should be 2330 by the UI rule).",
+  "rca of the issue": "The main agent assumed the UI receivable was stored net_payable - CN (1953.6). The UI actually uses getEffectiveNetPayable, which for 100%-upfront retailers ignores the stored net_payable (which already deducts rejection) and uses gross - commission, since those rejections are handled through CNs. So bulk now double-deducts rejections (via both net_payable and CN) and under-allocates. Repro: open the bulk modal for Welcom SM Rajaram Bridge, enter 2000 and commit. The 08OCT row shows Pending ₹377 / Partial, while the DB has status=paid and remaining_amount=0."
+}

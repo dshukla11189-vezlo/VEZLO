@@ -3339,19 +3339,43 @@ async def _create_retailer_advance(
     return adv_id
 
 
+def _get_effective_net_payable(invoice: dict, retailer: dict) -> float:
+    """Mirror of frontend getEffectiveNetPayable (RetailerOrders.js:11170).
+    For 100%-upfront retailers on post-changeover invoices, use
+    gross - gross*commission%/100 (ignoring any stored rejection deduction on
+    net_payable, since rejections are settled via credit notes instead).
+    Otherwise use the stored net_payable.
+    """
+    gross_value = float(invoice.get("gross_value") or invoice.get("total_mrp_value") or 0)
+    commission_pct = float(invoice.get("commission_percentage") or 0)
+    retailer = retailer or {}
+    upfront100 = (retailer.get("upfront_collection_percentage") == 100)
+    model_changed_at = (retailer.get("model_changed_at") or "")[:10]
+    invoice_date = (invoice.get("invoice_date") or "")[:10]
+    is_pre_changeover = bool(model_changed_at and invoice_date and invoice_date < model_changed_at)
+    if upfront100 and not is_pre_changeover:
+        return gross_value - (gross_value * commission_pct / 100.0)
+    return float(invoice.get("net_payable") or 0)
+
+
 async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
     """Pure computation: what would a bulk payment of `amount` look like for
     this retailer right now? Returns the oldest-first allocation plan plus
     the overflow that would land in advances. Does NOT touch the DB.
 
-    Receivable formula matches the UI + single-invoice Pay modal:
-        pending_due = (net_payable - total_credit_adjusted) - paid_amount
-    Some legacy rows have a stale `final_payable` that doesn't reflect the
-    latest credit-note adjustments, so we never trust it directly.
+    Receivable formula matches the UI's `getEffectiveNetPayable - CN - paid`
+    so bulk commits never disagree with the Invoices tab's Paid/Pending.
     """
     import math as _math
     if amount is None or not _math.isfinite(amount):
         raise HTTPException(status_code=400, detail="amount must be a finite number")
+
+    # Load retailer once for the effective-net rule
+    retailer = await db.users.find_one(
+        {"id": retailer_id, "role": "retailer"},
+        {"_id": 0, "upfront_collection_percentage": 1, "model_changed_at": 1,
+         "company_name": 1, "name": 1},
+    )
 
     cursor = db.retailer_invoices.find(
         {
@@ -3359,8 +3383,10 @@ async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
             "status": {"$in": ["pending", "partial"]},
         },
         {"_id": 0, "id": 1, "invoice_number": 1, "invoice_date": 1,
-         "final_payable": 1, "net_payable": 1, "paid_amount": 1,
-         "total_credit_adjusted": 1, "created_at": 1}
+         "gross_value": 1, "total_mrp_value": 1, "commission_percentage": 1,
+         "net_payable": 1, "final_payable": 1, "paid_amount": 1,
+         "total_credit_adjusted": 1, "credit_note_adjustments": 1,
+         "created_at": 1}
     ).sort([("invoice_date", 1), ("created_at", 1)])
     invoices = await cursor.to_list(1000)
 
@@ -3368,19 +3394,24 @@ async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
     allocations = []
     remaining = max(float(amount or 0), 0)
     for inv in invoices:
-        net_payable = float(inv.get("net_payable") or 0)
-        credit_adj = float(inv.get("total_credit_adjusted") or 0)
+        effective_net = _get_effective_net_payable(inv, retailer)
+        # total_credit_adjusted may drift on legacy rows - prefer the sum of
+        # credit_note_adjustments entries when present.
+        cn_entries = inv.get("credit_note_adjustments") or []
+        if isinstance(cn_entries, list) and cn_entries:
+            cn_sum = 0.0
+            for e in cn_entries:
+                if isinstance(e, dict):
+                    cn_sum += float(e.get("adjusted_amount") or e.get("amount") or 0)
+            credit_adj = cn_sum
+        else:
+            credit_adj = float(inv.get("total_credit_adjusted") or 0)
         already_paid = float(inv.get("paid_amount") or 0)
-        # Effective receivable = the smaller of (net_payable - CN - paid) and
-        # (final_payable - paid). Using min() protects against either field
-        # being stale in opposite directions.
-        receivable_net = round(max(net_payable - credit_adj - already_paid, 0), 2)
-        receivable_final = round(max(float(inv.get("final_payable") or 0) - already_paid, 0), 2)
-        pending_due = round(min(receivable_net, receivable_final) if receivable_final > 0 else receivable_net, 2)
+        # Effective cap = what the UI considers the invoice's total receivable
+        effective_cap = round(max(effective_net - credit_adj, 0), 2)
+        pending_due = round(max(effective_cap - already_paid, 0), 2)
         if pending_due <= 0.009:
             continue
-        # Cap for the allocated row too, to keep paid_amount <= receivable
-        effective_cap = round(max(net_payable - credit_adj, 0), 2)
         total_pending += pending_due
         allocated = round(min(remaining, pending_due), 2) if remaining > 0.009 else 0
         new_paid = round(min(already_paid + allocated, effective_cap), 2)

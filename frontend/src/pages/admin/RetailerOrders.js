@@ -3155,20 +3155,23 @@ export default function RetailerOrders() {
 
   // Payment Audit - Delete a specific payment
   const deletePaymentFromAudit = async (paymentId) => {
+    const payment = paymentAuditData?.payments?.find(p => p.id === paymentId);
+    const reloadAfter = async () => {
+      if (paymentAuditRetailerId) await loadPaymentAudit(paymentAuditRetailerId);
+      await loadPayments();
+    };
+    if (payment && payment.is_bulk) {
+      requestDeleteBulkAllocation(payment, reloadAfter);
+      return;
+    }
     if (!window.confirm('Are you sure you want to delete this payment? This action cannot be undone.')) {
       return;
     }
-    
     setDeletingPaymentId(paymentId);
     try {
       await api.delete(`/api/retailer-payments/${paymentId}`);
       toast.success('Payment deleted successfully');
-      // Reload the audit data
-      if (paymentAuditRetailerId) {
-        await loadPaymentAudit(paymentAuditRetailerId);
-      }
-      // Also reload main payments data
-      await loadPayments();
+      await reloadAfter();
     } catch (error) {
       console.error('Failed to delete payment:', error);
       toast.error('Failed to delete payment');

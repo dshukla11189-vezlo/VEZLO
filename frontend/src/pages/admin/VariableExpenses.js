@@ -1100,15 +1100,36 @@ export default function VariableExpenses() {
     return acc;
   }, {});
 
-  // Export to Excel function
-  const exportToExcel = () => {
+  // Export to Excel function (main Expenses sheet + a Payments sheet with
+  // every recorded payment event in the current filter range)
+  const exportToExcel = async () => {
     if (expenses.length === 0) {
       toast.error('No expenses to export');
       return;
     }
 
     try {
-      // Prepare data for export
+      // Fetch payment history for the current filter range in one shot.
+      let allPayments = [];
+      try {
+        const params = new URLSearchParams();
+        if (filterDateFrom) params.append('from_date', filterDateFrom);
+        if (filterDateTo) params.append('to_date', filterDateTo);
+        const res = await api.get(`/api/expenses/variable-payments?${params.toString()}`);
+        allPayments = Array.isArray(res.data) ? res.data : [];
+      } catch (err) {
+        console.warn('Could not fetch payment history for export:', err);
+      }
+
+      // Group payments by expense id so we can surface a count on the main sheet
+      const paymentsByExpense = allPayments.reduce((acc, p) => {
+        acc[p.expense_id] = acc[p.expense_id] || [];
+        acc[p.expense_id].push(p);
+        return acc;
+      }, {});
+      const expenseById = expenses.reduce((acc, e) => { acc[e.id] = e; return acc; }, {});
+
+      // Prepare main expense sheet
       const exportData = expenses.map((expense, index) => ({
         'S.No': index + 1,
         'Date': expense.date ? new Date(expense.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '',
@@ -1123,36 +1144,22 @@ export default function VariableExpenses() {
         'Payment Mode': expense.payment_mode || '',
         'Payment Status': expense.payment_status === 'paid' ? 'Paid' : expense.payment_status === 'partially_paid' ? 'Partially Paid' : 'Pending',
         'Paid Amount (₹)': expense.paid_amount || 0,
+        'Pending Amount (₹)': Math.max((expense.amount || 0) - (expense.paid_amount || 0), 0),
+        'Payments Recorded': (paymentsByExpense[expense.id] || []).length,
         'Settlement Status': expense.settlement_status === 'settled' ? 'Settled' : expense.settlement_status === 'partial' ? 'Partial' : 'Unsettled',
         'Receipt No': expense.receipt_no || '',
         'Payment Reference': expense.payment_reference || ''
       }));
 
-      // Create workbook and worksheet
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(exportData);
-
-      // Set column widths
       ws['!cols'] = [
-        { wch: 6 },   // S.No
-        { wch: 12 },  // Date
-        { wch: 15 },  // Category
-        { wch: 30 },  // Description
-        { wch: 10 },  // Rate
-        { wch: 8 },   // Quantity
-        { wch: 12 },  // Amount
-        { wch: 10 },  // Vertical
-        { wch: 20 },  // Paid To
-        { wch: 15 },  // Paid By
-        { wch: 12 },  // Payment Mode
-        { wch: 14 },  // Payment Status
-        { wch: 12 },  // Paid Amount
-        { wch: 14 },  // Settlement Status
-        { wch: 12 },  // Receipt No
-        { wch: 15 }   // Payment Reference
+        { wch: 6 }, { wch: 12 }, { wch: 15 }, { wch: 30 }, { wch: 10 }, { wch: 8 },
+        { wch: 12 }, { wch: 10 }, { wch: 20 }, { wch: 15 }, { wch: 12 }, { wch: 14 },
+        { wch: 12 }, { wch: 14 }, { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 15 }
       ];
 
-      // Add summary row
+      // Totals row
       const totalRow = {
         'S.No': '',
         'Date': '',
@@ -1167,23 +1174,77 @@ export default function VariableExpenses() {
         'Payment Mode': '',
         'Payment Status': '',
         'Paid Amount (₹)': expenses.reduce((sum, e) => sum + (e.paid_amount || 0), 0),
+        'Pending Amount (₹)': expenses.reduce((sum, e) => sum + Math.max((e.amount || 0) - (e.paid_amount || 0), 0), 0),
+        'Payments Recorded': allPayments.length,
         'Settlement Status': '',
         'Receipt No': '',
         'Payment Reference': ''
       };
       XLSX.utils.sheet_add_json(ws, [totalRow], { skipHeader: true, origin: -1 });
-
-      // Add worksheet to workbook
       XLSX.utils.book_append_sheet(wb, ws, 'Variable Expenses');
+
+      // Payments sheet (one row per recorded payment event)
+      if (allPayments.length > 0) {
+        const payRows = allPayments
+          .slice()
+          .sort((a, b) => {
+            const ea = expenseById[a.expense_id]?.date || '';
+            const eb = expenseById[b.expense_id]?.date || '';
+            if (ea !== eb) return ea.localeCompare(eb);
+            return (a.payment_date || '').localeCompare(b.payment_date || '');
+          })
+          .map((p, idx) => {
+            const exp = expenseById[p.expense_id] || {};
+            return {
+              'S.No': idx + 1,
+              'Expense Date': exp.date ? new Date(exp.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '',
+              'Category': exp.category || '',
+              'Description': exp.description || '',
+              'Expense Amount (₹)': exp.amount || 0,
+              'Paid To': exp.paid_to || '',
+              'Payment Date': p.payment_date || '',
+              'Amount Paid (₹)': p.amount || 0,
+              'Payment Mode': p.payment_mode || '',
+              'Reference / Txn #': p.reference_number || '',
+              'Remarks': p.remarks || '',
+              'Paid By': p.paid_by || '',
+              'Recorded By': p.recorded_by_name || p.recorded_by || '',
+              'Recorded At': p.created_at ? p.created_at.split('T')[0] : ''
+            };
+          });
+        const payWs = XLSX.utils.json_to_sheet(payRows);
+        payWs['!cols'] = [
+          { wch: 6 }, { wch: 14 }, { wch: 15 }, { wch: 28 }, { wch: 14 }, { wch: 18 },
+          { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 18 }, { wch: 30 }, { wch: 16 },
+          { wch: 20 }, { wch: 12 }
+        ];
+        const payTotal = {
+          'S.No': '',
+          'Expense Date': '',
+          'Category': '',
+          'Description': 'TOTAL PAYMENTS',
+          'Expense Amount (₹)': '',
+          'Paid To': '',
+          'Payment Date': '',
+          'Amount Paid (₹)': allPayments.reduce((s, p) => s + (p.amount || 0), 0),
+          'Payment Mode': '',
+          'Reference / Txn #': '',
+          'Remarks': '',
+          'Paid By': '',
+          'Recorded By': '',
+          'Recorded At': ''
+        };
+        XLSX.utils.sheet_add_json(payWs, [payTotal], { skipHeader: true, origin: -1 });
+        XLSX.utils.book_append_sheet(wb, payWs, 'Payments');
+      }
 
       // Generate filename with date range
       const fromStr = filterDateFrom || 'start';
       const toStr = filterDateTo || new Date().toISOString().split('T')[0];
       const filename = `Variable_Expenses_${fromStr}_to_${toStr}.xlsx`;
 
-      // Download the file
       XLSX.writeFile(wb, filename);
-      toast.success(`Exported ${expenses.length} expenses to Excel`);
+      toast.success(`Exported ${expenses.length} expenses and ${allPayments.length} payments to Excel`);
     } catch (error) {
       console.error('Export error:', error);
       toast.error('Failed to export expenses');

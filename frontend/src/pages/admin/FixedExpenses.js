@@ -8,11 +8,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select';
 import { Checkbox } from '../../components/ui/checkbox';
+import { Textarea } from '../../components/ui/textarea';
 import { 
   Plus, Calculator, Edit2, Trash2, RefreshCw, CheckCircle, Clock, 
   AlertTriangle, Calendar, Copy, Users, Eye, Building2, FileText, UserPlus, Save, X, Download,
-  Gift, Car
+  Gift, Car, IndianRupee, Receipt, AlertCircle
 } from 'lucide-react';
+
+const EXPENSE_PAYMENT_MODES = ['Cash', 'Bank Transfer', 'UPI', 'Cheque', 'Card'];
 
 const FIXED_CATEGORIES = [
   'Rent',
@@ -130,6 +133,23 @@ export default function FixedExpenses() {
   const [selectedEmployeeDetail, setSelectedEmployeeDetail] = useState(null);
   const [showPayslipModal, setShowPayslipModal] = useState(false);
   const [selectedPayslipEmployee, setSelectedPayslipEmployee] = useState(null);
+
+  // Expense-level Record Payment flow (Procurement-style payment history).
+  // NOTE: `showPaymentModal` above is the SALARY payment modal - this is a
+  // separate flow for recording payments against FIXED EXPENSES themselves.
+  const [showExpensePaymentModal, setShowExpensePaymentModal] = useState(false);
+  const [expensePaymentExpense, setExpensePaymentExpense] = useState(null);
+  const [expensePayments, setExpensePayments] = useState([]);
+  const [loadingExpensePayments, setLoadingExpensePayments] = useState(false);
+  const [expensePaymentForm, setExpensePaymentForm] = useState({
+    amount: '',
+    payment_date: new Date().toISOString().split('T')[0],
+    payment_mode: 'Cash',
+    reference_number: '',
+    remarks: '',
+  });
+  const [showEditExpensePaymentDialog, setShowEditExpensePaymentDialog] = useState(false);
+  const [editingExpensePayment, setEditingExpensePayment] = useState(null);
   
   // Incentives & Allowances State
   const [showIncentiveModal, setShowIncentiveModal] = useState(false);
@@ -342,9 +362,11 @@ export default function FixedExpenses() {
       
       const response = await api.get(url);
       setExpenses(response.data);
+      return response.data;
     } catch (error) {
       console.error('Load expenses error:', error);
       toast.error('Failed to load expenses');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -1532,6 +1554,135 @@ export default function FixedExpenses() {
     }
   };
 
+  // ============================================================================
+  // Record Payment (payment-history) flow for FIXED EXPENSES
+  // Mirrors the Variable Expenses flow. Locked historical rows preserve their
+  // displayed status - retro entries are audit-only.
+  // ============================================================================
+  const loadExpensePayments = useCallback(async (expenseId) => {
+    if (!expenseId) return;
+    setLoadingExpensePayments(true);
+    try {
+      const res = await api.get(`/api/expenses/fixed/${expenseId}/payments`);
+      setExpensePayments(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error('Failed to load fixed expense payments', err);
+      setExpensePayments([]);
+    } finally {
+      setLoadingExpensePayments(false);
+    }
+  }, []);
+
+  const openExpensePaymentModal = (expense) => {
+    setExpensePaymentExpense(expense);
+    const prefillAmount = expense.payment_status_locked
+      ? ''
+      : Math.max((expense.amount || 0) - (expense.paid_amount || 0), 0) || '';
+    setExpensePaymentForm({
+      amount: prefillAmount,
+      payment_date: new Date().toISOString().split('T')[0],
+      payment_mode: 'Cash',
+      reference_number: '',
+      remarks: '',
+    });
+    setShowExpensePaymentModal(true);
+    loadExpensePayments(expense.id);
+  };
+
+  const submitExpensePayment = async (e) => {
+    e.preventDefault();
+    const amt = parseFloat(expensePaymentForm.amount);
+    if (!amt || amt <= 0) {
+      toast.error('Please enter a valid payment amount');
+      return;
+    }
+    if (expensePaymentForm.payment_mode !== 'Cash' && !expensePaymentForm.reference_number?.trim()) {
+      toast.error('Transaction reference is required for non-cash payments');
+      return;
+    }
+    try {
+      await api.post(`/api/expenses/fixed/${expensePaymentExpense.id}/payments`, {
+        amount: amt,
+        payment_date: expensePaymentForm.payment_date,
+        payment_mode: expensePaymentForm.payment_mode,
+        reference_number: expensePaymentForm.reference_number || '',
+        remarks: expensePaymentForm.remarks || '',
+      });
+      toast.success('Payment recorded');
+      await loadExpensePayments(expensePaymentExpense.id);
+      const refreshed = await loadExpenses();
+      if (Array.isArray(refreshed)) {
+        const updated = refreshed.find(x => x.id === expensePaymentExpense.id);
+        if (updated) setExpensePaymentExpense(updated);
+      }
+      setExpensePaymentForm(prev => ({
+        ...prev,
+        amount: '',
+        reference_number: '',
+        remarks: '',
+      }));
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to record payment');
+    }
+  };
+
+  const openEditExpensePayment = (payment) => {
+    setEditingExpensePayment({
+      ...payment,
+      amount: payment.amount?.toString() ?? '',
+      payment_date: payment.payment_date || '',
+      payment_mode: payment.payment_mode || 'Cash',
+      reference_number: payment.reference_number || '',
+      remarks: payment.remarks || '',
+    });
+    setShowEditExpensePaymentDialog(true);
+  };
+
+  const saveEditExpensePayment = async (e) => {
+    e.preventDefault();
+    const amt = parseFloat(editingExpensePayment.amount);
+    if (!amt || amt <= 0) { toast.error('Enter a valid amount'); return; }
+    if (editingExpensePayment.payment_mode !== 'Cash' && !editingExpensePayment.reference_number?.trim()) {
+      toast.error('Transaction reference required for non-cash payments'); return;
+    }
+    try {
+      await api.put(`/api/expenses/fixed-payments/${editingExpensePayment.id}`, {
+        amount: amt,
+        payment_date: editingExpensePayment.payment_date,
+        payment_mode: editingExpensePayment.payment_mode,
+        reference_number: editingExpensePayment.reference_number || '',
+        remarks: editingExpensePayment.remarks || '',
+      });
+      toast.success('Payment updated');
+      setShowEditExpensePaymentDialog(false);
+      setEditingExpensePayment(null);
+      if (expensePaymentExpense) await loadExpensePayments(expensePaymentExpense.id);
+      const refreshed = await loadExpenses();
+      if (Array.isArray(refreshed) && expensePaymentExpense) {
+        const updated = refreshed.find(x => x.id === expensePaymentExpense.id);
+        if (updated) setExpensePaymentExpense(updated);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to update payment');
+    }
+  };
+
+  const deleteExpensePayment = async (paymentId) => {
+    if (!window.confirm('Delete this payment entry? This cannot be undone.')) return;
+    try {
+      await api.delete(`/api/expenses/fixed-payments/${paymentId}`);
+      toast.success('Payment deleted');
+      if (expensePaymentExpense) await loadExpensePayments(expensePaymentExpense.id);
+      const refreshed = await loadExpenses();
+      if (Array.isArray(refreshed) && expensePaymentExpense) {
+        const updated = refreshed.find(x => x.id === expensePaymentExpense.id);
+        if (updated) setExpensePaymentExpense(updated);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete payment');
+    }
+  };
+
   const handleGenerateRecurring = async () => {
     try {
       const response = await api.post('/api/expenses/fixed/generate-recurring', {
@@ -2558,13 +2709,28 @@ export default function FixedExpenses() {
                               >
                                 <Eye size={12} className="text-gray-600" />
                               </Button>
-                              {expense.status !== 'Paid' && (
+                              {/* Record Payment (₹) - visible when not fully
+                                  paid OR when the row is a locked historical
+                                  one so staff can retro-fill audit details */}
+                              {(expense.status !== 'Paid' || expense.payment_status_locked) && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 w-6 p-0"
+                                  onClick={() => openExpensePaymentModal(expense)}
+                                  title={expense.payment_status_locked ? 'Add Payment Details (historical)' : 'Record Payment'}
+                                  data-testid={`fixed-record-payment-btn-${expense.id}`}
+                                >
+                                  <IndianRupee size={12} className="text-green-600" />
+                                </Button>
+                              )}
+                              {expense.status !== 'Paid' && !expense.payment_status_locked && (
                                 <Button 
                                   variant="ghost" 
                                   size="sm" 
                                   className="h-6 w-6 p-0" 
                                   onClick={() => handleMarkPaid(expense)}
-                                  title="Mark as Paid"
+                                  title="Mark as Paid (full amount, one-shot)"
                                 >
                                   <CheckCircle size={12} className="text-green-600" />
                                 </Button>
@@ -4648,6 +4814,250 @@ export default function FixedExpenses() {
                 </div>
               )}
             </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* ------------------------------------------------------------------
+            Record Payment Modal (Fixed Expenses)
+            Mirrors Variable Expenses. Locked historical rows: amber banner +
+            status preserved; unlocked (new) rows: live recompute.
+           ------------------------------------------------------------------ */}
+        {showExpensePaymentModal && expensePaymentExpense && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="fixed-record-payment-modal">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+              <div className="p-4 border-b bg-green-50 flex-shrink-0">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <h3 className="text-lg font-semibold flex items-center gap-2">
+                      <IndianRupee size={20} className="text-green-600" />
+                      Record Payment
+                    </h3>
+                    <p className="text-sm text-gray-600 mt-1">
+                      {expensePaymentExpense.category} · {expensePaymentExpense.description || '-'}
+                    </p>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => { setShowExpensePaymentModal(false); setExpensePaymentExpense(null); setExpensePayments([]); }}>
+                    <X size={18} />
+                  </Button>
+                </div>
+                <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Amount</div>
+                    <div className="font-semibold">₹{(expensePaymentExpense.amount || 0).toLocaleString()}</div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Already Paid</div>
+                    <div className="font-semibold text-green-700">₹{(expensePaymentExpense.paid_amount || 0).toLocaleString()}</div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Pending</div>
+                    <div className="font-semibold text-orange-700">
+                      ₹{Math.max((expensePaymentExpense.amount || 0) - (expensePaymentExpense.paid_amount || 0), 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white rounded p-2">
+                    <div className="text-gray-500">Status</div>
+                    <div className={`font-semibold ${
+                      expensePaymentExpense.status === 'Paid' ? 'text-green-700' :
+                      expensePaymentExpense.status === 'Partially Paid' ? 'text-yellow-700' : 'text-orange-700'
+                    }`}>
+                      {expensePaymentExpense.status || 'Pending'}
+                    </div>
+                  </div>
+                </div>
+                {expensePaymentExpense.payment_status_locked && (
+                  <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs text-amber-800 flex gap-2 items-start">
+                    <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+                    <div>
+                      <strong>Historical expense.</strong> Status is locked — payment
+                      entries you add here are for record-keeping only and
+                      will not change the displayed status.
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 overflow-y-auto flex-1">
+                <form onSubmit={submitExpensePayment} className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Amount *</label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">₹</span>
+                        <Input
+                          type="number" step="0.01"
+                          value={expensePaymentForm.amount}
+                          onChange={(e) => setExpensePaymentForm(p => ({ ...p, amount: e.target.value }))}
+                          className="pl-7" placeholder="0.00"
+                          data-testid="fixed-payment-amount-input"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Date *</label>
+                      <Input type="date" value={expensePaymentForm.payment_date}
+                        onChange={(e) => setExpensePaymentForm(p => ({ ...p, payment_date: e.target.value }))}
+                        data-testid="fixed-payment-date-input"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Mode *</label>
+                      <Select value={expensePaymentForm.payment_mode}
+                        onValueChange={(v) => setExpensePaymentForm(p => ({ ...p, payment_mode: v }))}
+                      >
+                        <SelectTrigger data-testid="fixed-payment-mode-select"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {EXPENSE_PAYMENT_MODES.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-gray-700 mb-1 block">
+                        Reference / Txn # {expensePaymentForm.payment_mode !== 'Cash' && <span className="text-red-500">*</span>}
+                      </label>
+                      <Input value={expensePaymentForm.reference_number}
+                        onChange={(e) => setExpensePaymentForm(p => ({ ...p, reference_number: e.target.value }))}
+                        placeholder={expensePaymentForm.payment_mode === 'Cash' ? 'Optional' : 'Required for non-cash'}
+                        data-testid="fixed-payment-reference-input"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                    <Textarea value={expensePaymentForm.remarks}
+                      onChange={(e) => setExpensePaymentForm(p => ({ ...p, remarks: e.target.value }))}
+                      rows={2} placeholder="Optional notes about this payment"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button type="submit" className="bg-green-600 hover:bg-green-700 text-white" data-testid="fixed-submit-payment-btn">
+                      <CheckCircle size={14} className="mr-1" /> Record Payment
+                    </Button>
+                  </div>
+                </form>
+
+                <div className="mt-6">
+                  <h4 className="text-sm font-semibold text-gray-800 mb-2 flex items-center gap-2">
+                    <Receipt size={14} /> Payment History
+                    {expensePayments.length > 0 && (
+                      <span className="text-xs text-gray-500 font-normal">({expensePayments.length})</span>
+                    )}
+                  </h4>
+                  {loadingExpensePayments ? (
+                    <div className="text-sm text-gray-500 text-center py-6">Loading payments...</div>
+                  ) : expensePayments.length === 0 ? (
+                    <div className="text-sm text-gray-400 text-center py-6 bg-gray-50 rounded">
+                      No payments recorded yet.
+                    </div>
+                  ) : (
+                    <div className="border rounded overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-50 text-gray-500">
+                          <tr>
+                            <th className="p-2 text-left font-medium">Date</th>
+                            <th className="p-2 text-right font-medium">Amount</th>
+                            <th className="p-2 text-left font-medium">Mode</th>
+                            <th className="p-2 text-left font-medium">Reference</th>
+                            <th className="p-2 text-left font-medium">Remarks</th>
+                            <th className="p-2 text-center font-medium">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {expensePayments.map(p => (
+                            <tr key={p.id} className="border-t hover:bg-gray-50">
+                              <td className="p-2">{p.payment_date}</td>
+                              <td className="p-2 text-right font-medium text-green-700">₹{(p.amount || 0).toLocaleString()}</td>
+                              <td className="p-2">{p.payment_mode}</td>
+                              <td className="p-2 text-blue-700">{p.reference_number || '-'}</td>
+                              <td className="p-2 text-gray-600 max-w-[200px] truncate" title={p.remarks}>{p.remarks || '-'}</td>
+                              <td className="p-2 text-center">
+                                <div className="flex items-center justify-center gap-1">
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => openEditExpensePayment(p)} title="Edit"
+                                  >
+                                    <Edit2 size={12} className="text-blue-600" />
+                                  </Button>
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => deleteExpensePayment(p.id)} title="Delete"
+                                  >
+                                    <Trash2 size={12} className="text-red-600" />
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-4 border-t flex-shrink-0 flex justify-end">
+                <Button variant="outline" onClick={() => { setShowExpensePaymentModal(false); setExpensePaymentExpense(null); setExpensePayments([]); }}>Close</Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Edit Payment dialog (stacks on top of Record Payment modal) */}
+        <Dialog open={showEditExpensePaymentDialog} onOpenChange={(open) => { if (!open) { setShowEditExpensePaymentDialog(false); setEditingExpensePayment(null); } }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Edit Payment</DialogTitle>
+            </DialogHeader>
+            {editingExpensePayment && (
+              <form onSubmit={saveEditExpensePayment} className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Amount *</label>
+                    <Input type="number" step="0.01" value={editingExpensePayment.amount}
+                      onChange={(e) => setEditingExpensePayment(p => ({ ...p, amount: e.target.value }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Date *</label>
+                    <Input type="date" value={editingExpensePayment.payment_date}
+                      onChange={(e) => setEditingExpensePayment(p => ({ ...p, payment_date: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Mode *</label>
+                    <Select value={editingExpensePayment.payment_mode}
+                      onValueChange={(v) => setEditingExpensePayment(p => ({ ...p, payment_mode: v }))}
+                    >
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {EXPENSE_PAYMENT_MODES.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">
+                      Reference {editingExpensePayment.payment_mode !== 'Cash' && <span className="text-red-500">*</span>}
+                    </label>
+                    <Input value={editingExpensePayment.reference_number}
+                      onChange={(e) => setEditingExpensePayment(p => ({ ...p, reference_number: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                  <Textarea value={editingExpensePayment.remarks}
+                    onChange={(e) => setEditingExpensePayment(p => ({ ...p, remarks: e.target.value }))}
+                    rows={2}
+                  />
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => { setShowEditExpensePaymentDialog(false); setEditingExpensePayment(null); }}>Cancel</Button>
+                  <Button type="submit" className="bg-blue-600 text-white hover:bg-blue-700">Save</Button>
+                </DialogFooter>
+              </form>
+            )}
           </DialogContent>
         </Dialog>
       </div>

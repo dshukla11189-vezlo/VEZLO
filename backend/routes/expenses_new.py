@@ -136,7 +136,7 @@ async def update_variable_expense(expense_id: str, updates: dict, current_user: 
 
 @router.delete("/expenses/variable/{expense_id}")
 async def delete_variable_expense(expense_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a variable expense"""
+    """Delete a variable expense (cascade-deletes its payment history)."""
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     
@@ -144,7 +144,11 @@ async def delete_variable_expense(expense_id: str, current_user: dict = Depends(
     
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Expense not found")
-    
+
+    # Cascade: remove the payment-history rows for this expense so we don't
+    # orphan records in variable_expense_payments.
+    await db.variable_expense_payments.delete_many({"expense_id": expense_id})
+
     return {"message": "Expense deleted"}
 
 @router.post("/expenses/variable/bulk-settle")
@@ -253,16 +257,23 @@ def _recompute_expense_totals_from_payments(payment_records: list, expense: dict
     latest = max(payment_records, key=lambda p: p.get("created_at", "")) if payment_records else None
 
     updates = {}
+    # For LOCKED expenses, do NOT overwrite the original payment_date/mode/
+    # reference fields - those reflect the historical state and some reports
+    # key off them. Only update the `last_payment_*` helper fields so the UI
+    # can still surface the most recent retro entry.
+    is_locked = bool(expense.get("payment_status_locked"))
+
     if latest:
-        updates["payment_date"] = latest.get("payment_date")
-        updates["payment_mode"] = latest.get("payment_mode")
-        updates["payment_reference"] = latest.get("reference_number")
+        if not is_locked:
+            updates["payment_date"] = latest.get("payment_date")
+            updates["payment_mode"] = latest.get("payment_mode")
+            updates["payment_reference"] = latest.get("reference_number")
         updates["last_payment_date"] = latest.get("payment_date")
         updates["last_payment_amount"] = latest.get("amount")
         updates["last_payment_mode"] = latest.get("payment_mode")
         updates["last_payment_reference"] = latest.get("reference_number")
 
-    if expense.get("payment_status_locked"):
+    if is_locked:
         # Historical row - never touch the headline status or amounts.
         return updates
 

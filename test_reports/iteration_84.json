@@ -1,0 +1,40 @@
+{
+  "summary": "End-to-end test of Variable Expense 'Record Payment' / payment-history feature. Backend: 9/9 pytest passed (unlocked lifecycle pending->partially_paid->paid, edit recompute, delete-last-payment reset to pending, non-cash reference validation for Bank Transfer/UPI/Cheque, amount validation, 404s, reverse-chronological list, locked expense status/paid/pending untouched on add/edit/delete, staff 403 on lock-legacy). Frontend: ₹ button visibility rules correct (shown for pending unlocked + locked paid, hidden for paid unlocked), modal opens with summary/form/history, amber historical banner only for locked rows, submit adds history row without closing modal, underlying row status chip refreshes (Pending->Partially Paid->Paid and back to Pending after deleting last payment), edit dialog pre-fills and saves, delete with confirm removes row, locked row stays 'Paid' through add/delete, View modal shows Payment History and 'Add Payment' opens Record Payment modal. Two UX bugs found (stale modal summary; no way to edit/delete payments of a fully-paid unlocked expense).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/expenses/variable/{id}/payments", "issue": "Overpayment allowed: paying 1500 on a 1000 expense returns 200 and sets pending_amount=-500 (status 'paid'). No guard that amount <= pending for unlocked expenses."},
+      {"endpoint": "DELETE /api/expenses/variable/{id}", "issue": "Does not cascade-delete variable_expense_payments -> orphan payment records remain (verified 4 orphans after test run, cleaned up)."},
+      {"endpoint": "PUT /api/expenses/variable/{id}", "issue": "Editing the expense amount on an unlocked expense does not recompute pending_amount/payment_status from payments (stale totals)."},
+      {"endpoint": "_recompute_expense_totals_from_payments (locked)", "issue": "For locked historical rows, parent payment_date/payment_mode/payment_reference are overwritten by the retro-recorded payment. Status is preserved as required, but if any report/cashflow uses expense.payment_date this could shift historical data; on deleting the last payment of a locked expense these fields are NOT restored (they keep the deleted payment's values)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Record Payment modal summary", "issue": "Amount/Already Paid/Pending/Status header is a stale snapshot of paymentExpense. After recording 300 and then editing to 1000 the header still shows 'Already Paid ₹0, Pending ₹1,000, Status Pending' while the table row shows Paid. submitPayment/saveEditPayment/deletePayment never refresh paymentExpense (should setPaymentExpense from refreshed list). Also the form stays usable after full payment, inviting overpayment.", "selector": "[data-testid='record-payment-modal'] .grid-cols-4", "priority": "MEDIUM"},
+      {"component": "Fully-paid unlocked expense", "issue": "Once an unlocked expense becomes Paid, ₹ button and View 'Add Payment' disappear and the View modal's Payment History has no edit/delete buttons -> user cannot correct/delete a mistaken payment on a fully-paid new expense via UI (requirement: view/edit/delete past payments).", "selector": "[data-testid^='view-expense-btn-']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_variable_expense_payments.py", "/app/test_reports/pytest/ve_payments.xml"],
+  "action_items": [
+    "Refresh paymentExpense (summary header) after submit/edit/delete in Record Payment modal; optionally disable/hide form when unlocked expense becomes fully paid",
+    "Provide edit/delete of payments for fully-paid unlocked expenses (e.g., edit/delete buttons in View modal Payment History)",
+    "Reject or warn on overpayment for unlocked expenses (amount > pending)",
+    "Cascade delete variable_expense_payments when a variable expense is deleted",
+    "Consider not overwriting payment_date/payment_mode/payment_reference on locked historical expenses (or restore on delete)"
+  ],
+  "critical_code_review_comments": [
+    "VariableExpenses.js is 3378 lines - should be split (payment modal/edit dialog into own components)",
+    "expenses_new.py 1200+ lines; payment routes use raw dict bodies instead of Pydantic models",
+    "lock-legacy-payment-status is idempotent by design ($exists:false filter) - verified by code review only; NOT executed against shared DB per data-safety rules",
+    "View (eye) row button lacked data-testid - added view-expense-btn-<id>"
+  ],
+  "updated_files": ["/app/backend/tests/test_variable_expense_payments.py", "/app/frontend/src/pages/admin/VariableExpenses.js (added data-testid on View button only)"],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "~87% (13/15 checks; 2 UX bugs)"},
+  "seed_data_creation": "Created TEST_ expenses (via API) and payments; all deleted by id after testing, including orphan payments.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login payload uses 'identifier'. Test expenses dated today appear at top of /admin/variable-expenses (no default date filter). Locked test expenses can be created by passing payment_status_locked=true in POST body. Don't run lock-legacy migration as admin. Delete payments before deleting expense (no cascade)."
+}

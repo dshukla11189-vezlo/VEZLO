@@ -181,9 +181,11 @@ export default function VariableExpenses() {
       
       const response = await api.get(url);
       setExpenses(response.data);
+      return response.data;
     } catch (error) {
       console.error('Load expenses error:', error);
       toast.error('Failed to load expenses');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -576,7 +578,13 @@ export default function VariableExpenses() {
       });
       toast.success('Payment recorded');
       await loadExpensePayments(paymentExpense.id);
-      await loadExpenses();
+      const refreshed = await loadExpenses();
+      // Refresh paymentExpense summary from the refreshed list so the header
+      // chips (Amount/Paid/Pending/Status) stay in sync.
+      if (Array.isArray(refreshed)) {
+        const updated = refreshed.find(x => x.id === paymentExpense.id);
+        if (updated) setPaymentExpense(updated);
+      }
       // Reset just the entry fields so staff can add the next one if needed.
       setPaymentForm(prev => ({
         ...prev,
@@ -623,9 +631,16 @@ export default function VariableExpenses() {
       toast.success('Payment updated');
       setShowEditPaymentDialog(false);
       setEditingPayment(null);
-      if (paymentExpense) await loadExpensePayments(paymentExpense.id);
-      if (viewingExpense) await loadExpensePayments(viewingExpense.id);
-      await loadExpenses();
+      const parentId = paymentExpense?.id || viewingExpense?.id;
+      if (parentId) await loadExpensePayments(parentId);
+      const refreshed = await loadExpenses();
+      if (Array.isArray(refreshed) && parentId) {
+        const updated = refreshed.find(x => x.id === parentId);
+        if (updated) {
+          if (paymentExpense) setPaymentExpense(updated);
+          if (viewingExpense) setViewingExpense(updated);
+        }
+      }
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to update payment');
     }
@@ -636,9 +651,16 @@ export default function VariableExpenses() {
     try {
       await api.delete(`/api/expenses/variable-payments/${paymentId}`);
       toast.success('Payment deleted');
-      if (paymentExpense) await loadExpensePayments(paymentExpense.id);
-      if (viewingExpense) await loadExpensePayments(viewingExpense.id);
-      await loadExpenses();
+      const parentId = paymentExpense?.id || viewingExpense?.id;
+      if (parentId) await loadExpensePayments(parentId);
+      const refreshed = await loadExpenses();
+      if (Array.isArray(refreshed) && parentId) {
+        const updated = refreshed.find(x => x.id === parentId);
+        if (updated) {
+          if (paymentExpense) setPaymentExpense(updated);
+          if (viewingExpense) setViewingExpense(updated);
+        }
+      }
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to delete payment');
     }
@@ -1558,7 +1580,7 @@ export default function VariableExpenses() {
                                 </Button>
                               )}
                               {/* View button for ALL expenses */}
-                              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleViewPayment(expense)} title="View Details">
+                              <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleViewPayment(expense)} title="View Details" data-testid={`view-expense-btn-${expense.id}`}>
                                 <Eye size={12} className="text-blue-600" />
                               </Button>
                               <Button variant="ghost" size="sm" className="h-6 w-6 p-0" onClick={() => handleCopyExpense(expense)} title="Copy Expense">
@@ -2388,15 +2410,32 @@ export default function VariableExpenses() {
                             <th className="p-1.5 text-right font-medium">Amount</th>
                             <th className="p-1.5 text-left font-medium">Mode</th>
                             <th className="p-1.5 text-left font-medium">Reference</th>
+                            <th className="p-1.5 text-center font-medium">Actions</th>
                           </tr>
                         </thead>
                         <tbody>
                           {expensePayments.map(p => (
-                            <tr key={p.id} className="border-t">
+                            <tr key={p.id} className="border-t" data-testid={`view-payment-row-${p.id}`}>
                               <td className="p-1.5">{p.payment_date}</td>
                               <td className="p-1.5 text-right font-medium text-green-700">₹{(p.amount || 0).toLocaleString()}</td>
                               <td className="p-1.5">{p.payment_mode}</td>
                               <td className="p-1.5 text-blue-700">{p.reference_number || '-'}</td>
+                              <td className="p-1.5 text-center">
+                                <div className="flex items-center justify-center gap-1">
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => openEditPayment(p)} title="Edit"
+                                    data-testid={`view-edit-payment-btn-${p.id}`}
+                                  >
+                                    <Edit2 size={12} className="text-blue-600" />
+                                  </Button>
+                                  <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                                    onClick={() => deletePayment(p.id)} title="Delete"
+                                    data-testid={`view-delete-payment-btn-${p.id}`}
+                                  >
+                                    <Trash2 size={12} className="text-red-600" />
+                                  </Button>
+                                </div>
+                              </td>
                             </tr>
                           ))}
                         </tbody>

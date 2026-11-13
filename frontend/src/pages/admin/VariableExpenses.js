@@ -631,14 +631,19 @@ export default function VariableExpenses() {
       toast.success('Payment updated');
       setShowEditPaymentDialog(false);
       setEditingPayment(null);
-      const parentId = paymentExpense?.id || viewingExpense?.id;
+      // Prefer the Record Payment modal's expense when open; otherwise the
+      // View modal's expense. This avoids reloading the wrong expense when
+      // the Record Payment modal was opened earlier in the session.
+      const parentId = (showPaymentModal && paymentExpense?.id)
+        ? paymentExpense.id
+        : (showViewPaymentModal && viewingExpense?.id ? viewingExpense.id : null);
       if (parentId) await loadExpensePayments(parentId);
       const refreshed = await loadExpenses();
       if (Array.isArray(refreshed) && parentId) {
         const updated = refreshed.find(x => x.id === parentId);
         if (updated) {
-          if (paymentExpense) setPaymentExpense(updated);
-          if (viewingExpense) setViewingExpense(updated);
+          if (showPaymentModal) setPaymentExpense(updated);
+          if (showViewPaymentModal) setViewingExpense(updated);
         }
       }
     } catch (err) {
@@ -651,14 +656,16 @@ export default function VariableExpenses() {
     try {
       await api.delete(`/api/expenses/variable-payments/${paymentId}`);
       toast.success('Payment deleted');
-      const parentId = paymentExpense?.id || viewingExpense?.id;
+      const parentId = (showPaymentModal && paymentExpense?.id)
+        ? paymentExpense.id
+        : (showViewPaymentModal && viewingExpense?.id ? viewingExpense.id : null);
       if (parentId) await loadExpensePayments(parentId);
       const refreshed = await loadExpenses();
       if (Array.isArray(refreshed) && parentId) {
         const updated = refreshed.find(x => x.id === parentId);
         if (updated) {
-          if (paymentExpense) setPaymentExpense(updated);
-          if (viewingExpense) setViewingExpense(updated);
+          if (showPaymentModal) setPaymentExpense(updated);
+          if (showViewPaymentModal) setViewingExpense(updated);
         }
       }
     } catch (err) {
@@ -2644,7 +2651,7 @@ export default function VariableExpenses() {
                       {paymentExpense.category} · {paymentExpense.description || '-'}
                     </p>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => setShowPaymentModal(false)} data-testid="close-payment-modal">
+                  <Button variant="ghost" size="sm" onClick={() => { setShowPaymentModal(false); setPaymentExpense(null); setExpensePayments([]); }} data-testid="close-payment-modal">
                     <X size={18} />
                   </Button>
                 </div>
@@ -2818,7 +2825,7 @@ export default function VariableExpenses() {
               </div>
 
               <div className="p-4 border-t flex-shrink-0 flex justify-end">
-                <Button variant="outline" onClick={() => setShowPaymentModal(false)}>Close</Button>
+                <Button variant="outline" onClick={() => { setShowPaymentModal(false); setPaymentExpense(null); setExpensePayments([]); }}>Close</Button>
               </div>
             </div>
           </div>

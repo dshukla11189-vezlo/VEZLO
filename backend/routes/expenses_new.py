@@ -495,21 +495,27 @@ async def delete_variable_expense_payment(
             {"expense_id": original["expense_id"]}, {"_id": 0}
         ).to_list(200)
         exp_updates = _recompute_expense_totals_from_payments(all_payments, expense)
-        if not all_payments and not expense.get("payment_status_locked"):
-            # Unlocked expense with no payments left - reset to pending.
+        if not all_payments:
+            # No payments left - clear the `last_payment_*` helpers for both
+            # locked and unlocked expenses so stale per-payment values don't
+            # keep hanging around.
             exp_updates.update({
-                "paid_amount": 0,
-                "pending_amount": expense.get("amount", 0),
-                "payment_status": "pending",
-                "payment_date": None,
-                "payment_mode": None,
-                "payment_reference": None,
                 "last_payment_date": None,
                 "last_payment_amount": None,
                 "last_payment_mode": None,
                 "last_payment_reference": None,
-                "is_settled": False,
             })
+            if not expense.get("payment_status_locked"):
+                # Unlocked expense with no payments left - reset to pending.
+                exp_updates.update({
+                    "paid_amount": 0,
+                    "pending_amount": expense.get("amount", 0),
+                    "payment_status": "pending",
+                    "payment_date": None,
+                    "payment_mode": None,
+                    "payment_reference": None,
+                    "is_settled": False,
+                })
         if exp_updates:
             await db.variable_expenses.update_one(
                 {"id": original["expense_id"]}, {"$set": exp_updates}

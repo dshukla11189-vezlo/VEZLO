@@ -23,9 +23,6 @@ def created(client):
     ids = []
     yield ids
     for i in ids:
-        # delete payments first: expense DELETE does not cascade to payments
-        for p in client.get(f"{BASE_URL}/api/expenses/variable/{i}/payments").json():
-            client.delete(f"{BASE_URL}/api/expenses/variable-payments/{p['id']}")
         client.delete(f"{BASE_URL}/api/expenses/variable/{i}")
 
 
@@ -166,3 +163,52 @@ class TestLockMigration:
         r = s.post(f"{BASE_URL}/api/expenses/variable/lock-legacy-payment-status",
                    headers={"Authorization": f"Bearer {tok}"})
         assert r.status_code == 403
+
+
+# Iter 85: cascade delete + locked parent payment_* fields preserved
+class TestIter85Fixes:
+    def test_cascade_delete_removes_payments(self, client):
+        payload = {"date": "2026-01-15", "category": "Miscellaneous", "description": "TEST_cascade",
+                   "amount": 500, "payment_status": "pending", "paid_by": "Company", "paid_by_type": "company"}
+        e = client.post(f"{BASE_URL}/api/expenses/variable", json=payload).json()
+        _pay(client, e["id"], 100)
+        _pay(client, e["id"], 200, "UPI", "U1")
+        assert len(client.get(f"{BASE_URL}/api/expenses/variable/{e['id']}/payments").json()) == 2
+        assert client.delete(f"{BASE_URL}/api/expenses/variable/{e['id']}").status_code == 200
+        r = client.get(f"{BASE_URL}/api/expenses/variable/{e['id']}/payments")
+        assert r.status_code == 404 or r.json() == [], r.text
+        # direct DB check for orphans
+        from pymongo import MongoClient
+        from dotenv import dotenv_values
+        env = dotenv_values("/app/backend/.env")
+        db = MongoClient(env["MONGO_URL"])[env["DB_NAME"]]
+        assert db.variable_expense_payments.count_documents({"expense_id": e["id"]}) == 0
+
+    def test_locked_parent_payment_fields_preserved(self, client, created):
+        e = _create(client, created, payment_status="paid", payment_status_locked=True,
+                    payment_date="2025-06-01", payment_mode="Cheque", payment_reference="CHQ-ORIG")
+        before = _get(client, e["id"])
+        r = _pay(client, e["id"], 250, "UPI", "UTR-NEW")
+        assert r.status_code == 200
+        pid = r.json()["id"]
+        g = _get(client, e["id"])
+        for f in ["payment_date", "payment_mode", "payment_reference", "payment_status", "paid_amount", "pending_amount"]:
+            assert g.get(f) == before.get(f), (f, before.get(f), g.get(f))
+        assert g.get("last_payment_mode") == "UPI" and g.get("last_payment_amount") == 250
+        client.put(f"{BASE_URL}/api/expenses/variable-payments/{pid}", json={"amount": 75, "payment_mode": "Cash", "reference_number": ""})
+        g = _get(client, e["id"])
+        for f in ["payment_date", "payment_mode", "payment_reference", "payment_status"]:
+            assert g.get(f) == before.get(f), f
+        assert g.get("last_payment_amount") == 75
+        assert client.delete(f"{BASE_URL}/api/expenses/variable-payments/{pid}").status_code == 200
+        g = _get(client, e["id"])
+        for f in ["payment_date", "payment_mode", "payment_reference", "payment_status", "paid_amount", "pending_amount"]:
+            assert g.get(f) == before.get(f), f
+        print("locked last_payment_* after delete:", g.get("last_payment_amount"), g.get("last_payment_mode"))
+
+    def test_unlocked_updates_parent_payment_fields(self, client, created):
+        e = _create(client, created)
+        _pay(client, e["id"], 1000, "Bank Transfer", "NEFT9")
+        g = _get(client, e["id"])
+        assert g["payment_mode"] == "Bank Transfer" and g["payment_reference"] == "NEFT9"
+        assert g["payment_status"] == "paid"

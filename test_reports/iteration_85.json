@@ -1,0 +1,37 @@
+{
+  "summary": "Retest of Variable Expense Record Payment after iter-84 fixes. Backend 12/12 pytest pass (9 existing + 3 new: cascade delete verified at DB level with 0 orphans, locked parent payment_date/mode/reference/status/paid/pending preserved across add/edit/delete while last_payment_* updates, unlocked parent payment_* updates). Frontend: Record Payment header refreshes live after submit (0->300 Partially Paid), edit (->1000 Paid) and delete (->0 Pending) without closing modal. ₹ button hidden for paid unlocked, shown for locked and pending/partial. Fully-paid unlocked View modal shows edit+delete per payment row, edit/delete work and row/button visibility updates. Locked View modal shows Add Payment + edit/delete; status stays Paid after delete/add; historical banner shown. Expense CRUD (Add/Edit/Delete via UI) works. ONE BUG: stale paymentExpense causes View modal to switch to the wrong expense after edit/delete when Record Payment modal was opened earlier in the session.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/expenses/variable-payments/{id} (locked)", "issue": "After deleting the last payment of a locked expense, last_payment_* helpers keep the deleted payment's values (observed last_payment_amount=75, mode=Cash with zero payments). Should be cleared/unset when no payments remain."},
+      {"endpoint": "POST /api/expenses/variable/{id}/payments", "issue": "Overpayment still allowed (pending_amount=-500) - intentionally out of scope per E1."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "View modal edit/delete payment (saveEditPayment/deletePayment)", "issue": "parentId = paymentExpense?.id || viewingExpense?.id, and paymentExpense is never reset when Record Payment modal is closed. Repro: open ₹ Record Payment on expense A, close it; click View (eye) on fully-paid expense F; edit or delete F's payment -> backend updates F correctly, but View modal reloads A's payments and setViewingExpense(A) so the modal now shows expense A ('TEST_iter85_A', 'No payments recorded yet'). Fix: setPaymentExpense(null) on Record Payment modal close (both close buttons / onClose), or pass expenseId explicitly / prefer viewingExpense when showViewPaymentModal is true.", "selector": "[data-testid^='view-edit-payment-btn-'], [data-testid^='view-delete-payment-btn-']", "priority": "HIGH"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Record Payment modal (locked legacy expense)", "issues": ["Header shows 'Already Paid ₹0 / Pending ₹1,000 / Status Paid' for a locked Paid row whose paid_amount was never set - contradictory. Consider showing '—' or the amount for paid/locked rows."]},
+      {"screen": "Add Expense dialog", "issues": ["Category select, description, rate, amount inputs and row Edit/Delete/Copy buttons lack data-testid"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_variable_expense_payments.py", "/app/test_reports/pytest/ve_payments_iter85.xml"],
+  "action_items": [
+    "HIGH: Reset paymentExpense to null when Record Payment modal closes (or derive parentId from the modal that triggered the action) so View-modal edit/delete don't swap to a stale expense",
+    "Clear last_payment_* fields when the last payment of a locked expense is deleted",
+    "Optional: add data-testid to Add Expense form fields and row Edit/Delete/Copy buttons"
+  ],
+  "critical_code_review_comments": [
+    "VariableExpenses.js is 3418 lines - split payment modal / view modal / edit dialog into components",
+    "handleSubmit (edit expense) sends paid_amount/payment_status from the form; for unlocked expenses with payment history this can overwrite recomputed totals (related to scoped-out edit-amount-recompute)",
+    "Payment routes still use raw dict bodies instead of Pydantic models"
+  ],
+  "updated_files": ["/app/backend/tests/test_variable_expense_payments.py (added TestIter85Fixes, removed manual payment cleanup since cascade works)"],
+  "success_rate": {"backend": "100% (12/12)", "frontend": "~93% (14/15 checks; 1 stale-state bug)"},
+  "seed_data_creation": "Created TEST_iter85_A/L/F expenses + payments via API and TEST_iter85_UI_CRUD via UI; all deleted by id; verified 0 orphan payments and 0 leftover TEST_ rows.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login uses 'identifier'. Container date is 2026-11-13; expenses dated today show at top. Locked test expenses: POST with payment_status_locked=true. Cascade delete works now, so deleting the expense cleans payments. To repro stale bug: open ₹ modal on one expense, close, then View another and edit/delete its payment."
+}

@@ -3286,8 +3286,277 @@ async def update_retailer_payment(payment_id: str, payment_data: dict, current_u
     
     return {"message": "Payment updated successfully"}
 
+
+# ============================================================================
+# SECTION: Bulk retailer payments + retailer advances
+# ============================================================================
+# One bulk event:
+#   1. Fetch pending/partial invoices for the retailer, oldest first.
+#   2. Allocate the bulk amount across them.
+#   3. Create one `retailer_payments` row per invoice with a shared
+#      `bulk_payment_id` + is_bulk=true so UI can badge them and users can
+#      still edit/delete each row individually.
+#   4. Any amount left over becomes a `retailer_advances` row (overflow). The
+#      same thing happens when the user later deletes a single allocation and
+#      picks "convert to advance".
+
+
+async def _create_retailer_advance(
+    *,
+    retailer_id: str,
+    retailer_name: str,
+    amount: float,
+    source: str,            # 'bulk_payment_overflow' | 'allocation_deleted' | 'manual'
+    source_ref: str = None, # bulk_payment_id OR original payment_id
+    payment_date: str = None,
+    payment_mode: str = None,
+    reference_number: str = None,
+    remarks: str = None,
+    user: dict = None,
+):
+    """Insert a retailer_advances row. Returns the new advance id."""
+    adv_id = str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "id": adv_id,
+        "retailer_id": retailer_id,
+        "retailer_name": retailer_name,
+        "amount": round(amount, 2),
+        "remaining_amount": round(amount, 2),
+        "status": "available",
+        "source": source,
+        "source_ref": source_ref,
+        "payment_date": payment_date or now_iso.split("T")[0],
+        "payment_mode": payment_mode,
+        "reference_number": reference_number,
+        "remarks": remarks or "",
+        "recorded_by": (user or {}).get("user_id") or (user or {}).get("email"),
+        "recorded_by_name": (user or {}).get("name") or (user or {}).get("email"),
+        "created_at": now_iso,
+        "updated_at": None,
+    }
+    await db.retailer_advances.insert_one(doc)
+    return adv_id
+
+
+async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
+    """Pure computation: what would a bulk payment of `amount` look like for
+    this retailer right now? Returns the oldest-first allocation plan plus
+    the overflow that would land in advances. Does NOT touch the DB.
+    """
+    # Always load the pending snapshot - callers rely on total_pending even
+    # when amount is 0 (used to render the modal header).
+    cursor = db.retailer_invoices.find(
+        {
+            "retailer_id": retailer_id,
+            "status": {"$in": ["pending", "partial"]},
+        },
+        {"_id": 0, "id": 1, "invoice_number": 1, "invoice_date": 1,
+         "final_payable": 1, "paid_amount": 1, "total_credit_adjusted": 1,
+         "created_at": 1}
+    ).sort([("invoice_date", 1), ("created_at", 1)])
+    invoices = await cursor.to_list(1000)
+
+    total_pending = 0.0
+    allocations = []
+    remaining = max(float(amount or 0), 0)
+    for inv in invoices:
+        final_payable = float(inv.get("final_payable") or 0)
+        already_paid = float(inv.get("paid_amount") or 0)
+        pending_due = round(max(final_payable - already_paid, 0), 2)
+        if pending_due <= 0.009:
+            continue
+        total_pending += pending_due
+        allocated = round(min(remaining, pending_due), 2) if remaining > 0.009 else 0
+        new_paid = round(already_paid + allocated, 2)
+        new_status = "paid" if new_paid >= final_payable - 0.01 else ("partial" if new_paid > 0 else "pending")
+        allocations.append({
+            "invoice_id": inv["id"],
+            "invoice_number": inv.get("invoice_number"),
+            "invoice_date": (inv.get("invoice_date") or "")[:10],
+            "final_payable": round(final_payable, 2),
+            "previously_paid": round(already_paid, 2),
+            "pending_due": pending_due,
+            "allocated": allocated,
+            "new_paid": new_paid,
+            "new_status": new_status,
+        })
+        remaining = round(remaining - allocated, 2)
+
+    overflow = round(max(remaining, 0), 2) if amount and amount > 0 else 0
+    total_allocated = round(max((amount or 0) - overflow, 0), 2)
+    allocations_nonzero = [a for a in allocations if a["allocated"] > 0.009]
+    return {
+        "allocations": allocations_nonzero,
+        "total_allocated": total_allocated,
+        "overflow": overflow,
+        "total_pending": round(total_pending, 2),
+        "pending_invoice_count": len(allocations),  # count of invoices with real pending_due
+    }
+
+
+@router.post("/retailer-payments/bulk-preview")
+async def preview_bulk_retailer_payment(
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Dry-run the bulk allocation; shows which invoices would receive what."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can record payments")
+
+    retailer_id = payload.get("retailer_id")
+    try:
+        amount = float(payload.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="amount must be a number")
+    if not retailer_id:
+        raise HTTPException(status_code=400, detail="retailer_id is required")
+
+    plan = await _compute_bulk_allocation(retailer_id, amount)
+    return plan
+
+
+@router.post("/retailer-payments/bulk")
+async def create_bulk_retailer_payment(
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """Commit a bulk payment: create one retailer_payments row per allocated
+    invoice (shared bulk_payment_id) and, if overflow > 0, create a
+    retailer_advances row for the rest.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can record payments")
+
+    retailer_id = payload.get("retailer_id")
+    try:
+        amount = float(payload.get("amount") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="amount must be a number")
+    if not retailer_id or amount <= 0:
+        raise HTTPException(status_code=400, detail="retailer_id and positive amount are required")
+
+    payment_date = payload.get("payment_date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    payment_mode = (payload.get("payment_mode") or "cash").strip()
+    reference_number = (payload.get("reference_number") or "").strip()
+    remarks = (payload.get("remarks") or "").strip()
+    if payment_mode.lower() != "cash" and not reference_number:
+        raise HTTPException(
+            status_code=400,
+            detail="Transaction reference is required for non-cash payments",
+        )
+
+    retailer = await db.users.find_one({"id": retailer_id, "role": "retailer"}, {"_id": 0})
+    if not retailer:
+        raise HTTPException(status_code=404, detail="Retailer not found")
+    retailer_name = retailer.get("company_name") or retailer.get("name", "Unknown")
+
+    plan = await _compute_bulk_allocation(retailer_id, amount)
+    bulk_payment_id = str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    created_payments = []
+    for alloc in plan["allocations"]:
+        pay_id = str(uuid.uuid4())
+        pay_doc = {
+            "id": pay_id,
+            "retailer_id": retailer_id,
+            "retailer_name": retailer_name,
+            "invoice_id": alloc["invoice_id"],
+            "invoice_number": alloc["invoice_number"],
+            "payment_date": payment_date,
+            "amount": alloc["allocated"],
+            "credit_applied": 0,
+            "total_settled": alloc["allocated"],
+            "credit_adjustments": [],
+            "payment_mode": payment_mode,
+            "reference_number": reference_number,
+            "remarks": remarks,
+            "received_by": current_user.get("user_id") or current_user.get("email"),
+            "received_by_name": current_user.get("name") or current_user.get("email"),
+            "recorded_by": current_user.get("user_id") or current_user.get("email"),
+            "created_at": now_iso,
+            # Bulk markers
+            "bulk_payment_id": bulk_payment_id,
+            "is_bulk": True,
+        }
+        await db.retailer_payments.insert_one(pay_doc)
+        # Update parent invoice
+        await db.retailer_invoices.update_one(
+            {"id": alloc["invoice_id"]},
+            {"$set": {
+                "paid_amount": alloc["new_paid"],
+                "remaining_amount": round(alloc["final_payable"] - alloc["new_paid"], 2),
+                "status": alloc["new_status"],
+                "payment_status": alloc["new_status"],
+            }},
+        )
+        created_payments.append({"id": pay_id, **alloc})
+
+    advance_id = None
+    if plan["overflow"] > 0.009:
+        advance_id = await _create_retailer_advance(
+            retailer_id=retailer_id,
+            retailer_name=retailer_name,
+            amount=plan["overflow"],
+            source="bulk_payment_overflow",
+            source_ref=bulk_payment_id,
+            payment_date=payment_date,
+            payment_mode=payment_mode,
+            reference_number=reference_number,
+            remarks=(remarks + " | Bulk payment overflow").strip(" |"),
+            user=current_user,
+        )
+
+    return {
+        "bulk_payment_id": bulk_payment_id,
+        "total_allocated": plan["total_allocated"],
+        "overflow": plan["overflow"],
+        "advance_id": advance_id,
+        "allocations": created_payments,
+        "message": f"Allocated ₹{plan['total_allocated']} across {len(created_payments)} invoices"
+            + (f"; ₹{plan['overflow']} recorded as advance" if plan['overflow'] > 0 else ""),
+    }
+
+
+@router.get("/retailer-advances")
+async def list_retailer_advances(
+    retailer_id: str = None,
+    status: str = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """List advance credits held for one retailer or all retailers."""
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    query = {}
+    if retailer_id:
+        query["retailer_id"] = retailer_id
+    if status:
+        query["status"] = status
+    rows = await db.retailer_advances.find(query, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    return rows
+
+
+@router.delete("/retailer-advances/{advance_id}")
+async def delete_retailer_advance(advance_id: str, current_user: dict = Depends(get_current_user)):
+    """Admin-only: remove a mis-created advance credit."""
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    adv = await db.retailer_advances.find_one({"id": advance_id})
+    if not adv:
+        raise HTTPException(status_code=404, detail="Advance not found")
+    if (adv.get("remaining_amount") or 0) != (adv.get("amount") or 0):
+        raise HTTPException(status_code=400, detail="Cannot delete an advance that has already been partially used")
+    await db.retailer_advances.delete_one({"id": advance_id})
+    return {"message": "Advance deleted"}
+
+
 @router.delete("/retailer-payments/{payment_id}")
-async def delete_retailer_payment(payment_id: str, current_user: dict = Depends(get_current_user)):
+async def delete_retailer_payment(
+    payment_id: str,
+    convert_to_advance: bool = False,
+    current_user: dict = Depends(get_current_user),
+):
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Only admin/staff can delete payments")
     
@@ -3298,6 +3567,9 @@ async def delete_retailer_payment(payment_id: str, current_user: dict = Depends(
     
     invoice_id = payment.get("invoice_id")
     payment_amount = payment.get("amount", 0)
+    retailer_id_for_adv = payment.get("retailer_id")
+    retailer_name_for_adv = payment.get("retailer_name")
+    bulk_ref = payment.get("bulk_payment_id")
     
     # Delete the payment
     result = await db.retailer_payments.delete_one({"id": payment_id})
@@ -3387,7 +3659,23 @@ async def delete_retailer_payment(payment_id: str, current_user: dict = Depends(
             
             logger.info(f"Deleted payment {payment_id}, recalculated invoice {invoice.get('invoice_number')}: paid={new_paid_amount}, rejection={total_rejection_value}, net_payable={net_payable}, status={new_status}")
     
-    return {"message": "Payment deleted successfully"}
+    advance_id = None
+    if convert_to_advance and payment_amount > 0 and retailer_id_for_adv:
+        # Reclassify the deleted payment as an advance credit for the retailer.
+        advance_id = await _create_retailer_advance(
+            retailer_id=retailer_id_for_adv,
+            retailer_name=retailer_name_for_adv,
+            amount=payment_amount,
+            source="allocation_deleted",
+            source_ref=payment_id,
+            payment_date=payment.get("payment_date"),
+            payment_mode=payment.get("payment_mode"),
+            reference_number=payment.get("reference_number"),
+            remarks=f"Converted from deleted allocation (bulk ref: {bulk_ref})" if bulk_ref else "Converted from deleted payment allocation",
+            user=current_user,
+        )
+    
+    return {"message": "Payment deleted successfully", "advance_id": advance_id}
 
 
 @router.get("/retailer-payments/orphans")

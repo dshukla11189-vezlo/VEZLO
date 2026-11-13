@@ -619,6 +619,26 @@ export default function RetailerOrders() {
   // Invoice Payment Modal state
   const [showInvoicePaymentModal, setShowInvoicePaymentModal] = useState(false);
   const [selectedInvoiceForPayment, setSelectedInvoiceForPayment] = useState(null);
+
+  // Bulk retailer payment state - spread one lump-sum payment across the
+  // retailer's pending invoices oldest-first. Each allocation becomes its
+  // own retailer_payments row with a shared bulk_payment_id.
+  const [showBulkPaymentModal, setShowBulkPaymentModal] = useState(false);
+  const [bulkPaymentForm, setBulkPaymentForm] = useState({
+    payment_date: getISTDate(),
+    amount: '',
+    payment_mode: 'cash',
+    reference_number: '',
+    remarks: '',
+  });
+  const [bulkPreview, setBulkPreview] = useState(null);
+  const [loadingBulkPreview, setLoadingBulkPreview] = useState(false);
+  const [bulkRetailerAdvances, setBulkRetailerAdvances] = useState([]);
+  const [submittingBulk, setSubmittingBulk] = useState(false);
+
+  // Delete bulk allocation - secondary modal that asks whether to turn the
+  // reversed amount into an advance credit.
+  const [bulkDeletePrompt, setBulkDeletePrompt] = useState(null); // { payment, onConfirm }
   const [invoicePaymentForm, setInvoicePaymentForm] = useState({
     amount: '',
     payment_mode: 'cash',
@@ -8881,20 +8901,27 @@ export default function RetailerOrders() {
 
   // Delete payment from edit invoice modal
   const handleDeletePaymentFromEditModal = async (paymentId) => {
-    if (!window.confirm('Are you sure you want to delete this payment? This will update the invoice status.')) return;
-    try {
-      await api.delete(`/api/retailer-payments/${paymentId}`);
-      toast.success('Payment deleted successfully');
-      // Reload payment history for edit modal
+    // If this payment came from a bulk event, show the advance-conversion prompt
+    const payment = editInvoicePayments.find(p => p.id === paymentId);
+    const reloadAfter = async () => {
       if (editingInvoice) {
         const response = await api.get(`/api/retailer-invoices/${editingInvoice.id}/payments`);
         setEditInvoicePayments(response.data);
-        // Update the editingInvoice paid_amount to reflect the change
         const newPaidAmount = response.data.reduce((sum, p) => sum + (p.amount || 0), 0);
         setEditingInvoice(prev => ({ ...prev, paid_amount: newPaidAmount }));
       }
       loadInvoices();
-      loadPayments();
+      if (typeof loadPayments === 'function') loadPayments();
+    };
+    if (payment && payment.is_bulk) {
+      requestDeleteBulkAllocation(payment, reloadAfter);
+      return;
+    }
+    if (!window.confirm('Are you sure you want to delete this payment? This will update the invoice status.')) return;
+    try {
+      await api.delete(`/api/retailer-payments/${paymentId}`);
+      toast.success('Payment deleted successfully');
+      await reloadAfter();
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to delete payment');
     }
@@ -10560,6 +10587,121 @@ export default function RetailerOrders() {
     setPaymentContext(null);
     setPaymentRetailerSearch('');
     setShowPaymentRetailerDropdown(false);
+  };
+
+  // ============================================================================
+  // Bulk retailer payment handlers
+  // ============================================================================
+  const openBulkPaymentModal = async () => {
+    if (!invoiceRetailerFilter) {
+      toast.error('Pick a retailer first to record a bulk payment');
+      return;
+    }
+    setBulkPaymentForm({
+      payment_date: getISTDate(),
+      amount: '',
+      payment_mode: 'cash',
+      reference_number: '',
+      remarks: '',
+    });
+    setBulkPreview(null);
+    setShowBulkPaymentModal(true);
+    // Load existing advances for the retailer so the header can show it
+    try {
+      const res = await api.get(`/api/retailer-advances?retailer_id=${invoiceRetailerFilter}&status=available`);
+      setBulkRetailerAdvances(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      setBulkRetailerAdvances([]);
+    }
+    // Seed a preview with 0 to fetch total_pending for the header
+    try {
+      const res = await api.post('/api/retailer-payments/bulk-preview', {
+        retailer_id: invoiceRetailerFilter,
+        amount: 0,
+      });
+      setBulkPreview(res.data);
+    } catch (err) {
+      console.error('bulk preview failed', err);
+    }
+  };
+
+  const refreshBulkPreview = async (amountStr) => {
+    const amt = parseFloat(amountStr);
+    if (!invoiceRetailerFilter || !amt || amt <= 0) {
+      // Still keep the header context by re-fetching with 0
+      try {
+        const res = await api.post('/api/retailer-payments/bulk-preview', {
+          retailer_id: invoiceRetailerFilter,
+          amount: 0,
+        });
+        setBulkPreview(res.data);
+      } catch (err) { /* ignore */ }
+      return;
+    }
+    setLoadingBulkPreview(true);
+    try {
+      const res = await api.post('/api/retailer-payments/bulk-preview', {
+        retailer_id: invoiceRetailerFilter,
+        amount: amt,
+      });
+      setBulkPreview(res.data);
+    } catch (err) {
+      toast.error('Failed to preview allocation');
+    } finally {
+      setLoadingBulkPreview(false);
+    }
+  };
+
+  const submitBulkPayment = async (e) => {
+    e?.preventDefault?.();
+    const amt = parseFloat(bulkPaymentForm.amount);
+    if (!amt || amt <= 0) { toast.error('Enter a positive amount'); return; }
+    if (bulkPaymentForm.payment_mode !== 'cash' && !bulkPaymentForm.reference_number?.trim()) {
+      toast.error('Transaction reference is required for non-cash payments');
+      return;
+    }
+    setSubmittingBulk(true);
+    try {
+      const res = await api.post('/api/retailer-payments/bulk', {
+        retailer_id: invoiceRetailerFilter,
+        amount: amt,
+        payment_date: bulkPaymentForm.payment_date,
+        payment_mode: bulkPaymentForm.payment_mode,
+        reference_number: bulkPaymentForm.reference_number || '',
+        remarks: bulkPaymentForm.remarks || '',
+      });
+      const d = res.data || {};
+      toast.success(d.message || 'Bulk payment recorded');
+      setShowBulkPaymentModal(false);
+      // Refresh invoices + payment list
+      await loadInvoices();
+      if (typeof loadPayments === 'function') {
+        try { await loadPayments(); } catch (_) {}
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to record bulk payment');
+    } finally {
+      setSubmittingBulk(false);
+    }
+  };
+
+  // Delete a bulk allocation with a prompt asking whether to convert to advance.
+  const requestDeleteBulkAllocation = (payment, onConfirm) => {
+    setBulkDeletePrompt({ payment, onConfirm });
+  };
+
+  const confirmDeleteBulkAllocation = async (asAdvance) => {
+    if (!bulkDeletePrompt) return;
+    const { payment, onConfirm } = bulkDeletePrompt;
+    try {
+      const qs = asAdvance ? '?convert_to_advance=true' : '';
+      await api.delete(`/api/retailer-payments/${payment.id}${qs}`);
+      toast.success(asAdvance ? 'Allocation converted to advance credit' : 'Allocation deleted');
+      setBulkDeletePrompt(null);
+      if (typeof onConfirm === 'function') await onConfirm();
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to delete allocation');
+    }
   };
 
   // Open invoice payment modal
@@ -15541,6 +15683,21 @@ export default function RetailerOrders() {
                 >
                   Apply
                 </Button>
+                {/* Bulk Payment button - only enabled when a retailer is picked */}
+                <Button
+                  size="sm"
+                  variant="default"
+                  onClick={openBulkPaymentModal}
+                  disabled={!invoiceRetailerFilter}
+                  className={`h-8 px-3 ${invoiceRetailerFilter
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                  }`}
+                  title={invoiceRetailerFilter ? 'Record a bulk payment for this retailer' : 'Select a retailer first'}
+                  data-testid="bulk-payment-btn"
+                >
+                  <IndianRupee size={12} className="mr-1" /> Bulk Payment
+                </Button>
                 {(invoiceDateFrom || invoiceDateTo || invoiceRetailerFilter) && (
                   <Button 
                     size="sm" 
@@ -18921,7 +19078,19 @@ export default function RetailerOrders() {
                                 <td className={`p-2 text-right font-medium ${isOrphan ? 'text-red-700' : 'text-green-700'}`}>
                                   ₹{payment.amount?.toLocaleString()}
                                 </td>
-                                <td className="p-2 text-left text-gray-600">{payment.payment_mode || '-'}</td>
+                                <td className="p-2 text-left text-gray-600">
+                                  <div className="flex items-center gap-1">
+                                    <span>{payment.payment_mode || '-'}</span>
+                                    {payment.is_bulk && (
+                                      <span
+                                        className="px-1.5 py-0.5 text-[9px] font-semibold rounded bg-emerald-100 text-emerald-700 border border-emerald-200"
+                                        title={`Bulk ref: ${payment.bulk_payment_id || ''}`}
+                                      >
+                                        BULK
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
                                 <td className="p-2 text-left">
                                   {payment.linked_invoice ? (
                                     <div>
@@ -22025,6 +22194,14 @@ export default function RetailerOrders() {
                                 <div className="flex items-center gap-2 mb-1">
                                   <span className="font-bold text-green-700">{formatCurrency(payment.amount)}</span>
                                   <span className="px-2 py-0.5 text-xs rounded-full bg-green-100 text-green-800 uppercase">{payment.payment_mode}</span>
+                                  {payment.is_bulk && (
+                                    <span
+                                      className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-emerald-100 text-emerald-700 border border-emerald-200"
+                                      title={`Bulk ref: ${payment.bulk_payment_id || ''}`}
+                                    >
+                                      BULK
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="grid grid-cols-2 gap-x-4 text-xs text-gray-600">
                                   <div><span className="text-gray-500">Date:</span> {formatDate(payment.payment_date)}</div>
@@ -24823,6 +25000,234 @@ export default function RetailerOrders() {
           })()}
         </DialogContent>
       </Dialog>
+
+      {/* =====================================================================
+          Bulk Retailer Payment Modal
+          Enabled only when a retailer is picked in the Invoices tab filter.
+          Shows a live oldest-first allocation preview and a header summary
+          of pending + any existing advance credits.
+         ===================================================================== */}
+      {showBulkPaymentModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4" data-testid="bulk-payment-modal">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[92vh] flex flex-col">
+            <div className="p-4 border-b bg-emerald-50 flex-shrink-0">
+              <div className="flex justify-between items-start">
+                <div>
+                  <h3 className="text-lg font-semibold flex items-center gap-2">
+                    <IndianRupee size={20} className="text-emerald-600" />
+                    Bulk Record Payment
+                  </h3>
+                  <p className="text-sm text-gray-700 mt-1">
+                    {retailers.find(r => r.id === invoiceRetailerFilter)?.company_name
+                      || retailers.find(r => r.id === invoiceRetailerFilter)?.name
+                      || 'Retailer'}
+                  </p>
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => setShowBulkPaymentModal(false)} data-testid="close-bulk-payment-modal">
+                  <X size={18} />
+                </Button>
+              </div>
+              <div className="grid grid-cols-3 gap-2 mt-3 text-xs">
+                <div className="bg-white rounded p-2">
+                  <div className="text-gray-500">Total Pending</div>
+                  <div className="font-semibold text-orange-700">
+                    ₹{(bulkPreview?.total_pending ?? 0).toLocaleString()}
+                  </div>
+                </div>
+                <div className="bg-white rounded p-2">
+                  <div className="text-gray-500">Open Invoices</div>
+                  <div className="font-semibold">{bulkPreview?.pending_invoice_count ?? 0}</div>
+                </div>
+                <div className="bg-white rounded p-2">
+                  <div className="text-gray-500">Advance Available</div>
+                  <div className="font-semibold text-blue-700">
+                    ₹{bulkRetailerAdvances.reduce((s, a) => s + (a.remaining_amount || 0), 0).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1">
+              <form onSubmit={submitBulkPayment} className="space-y-3">
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Amount Received *</label>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">₹</span>
+                      <Input
+                        type="number" step="0.01"
+                        value={bulkPaymentForm.amount}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setBulkPaymentForm(p => ({ ...p, amount: v }));
+                          refreshBulkPreview(v);
+                        }}
+                        className="pl-7" placeholder="0.00"
+                        data-testid="bulk-amount-input"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Date *</label>
+                    <Input type="date" value={bulkPaymentForm.payment_date}
+                      onChange={(e) => setBulkPaymentForm(p => ({ ...p, payment_date: e.target.value }))}
+                      data-testid="bulk-date-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Payment Mode *</label>
+                    <select value={bulkPaymentForm.payment_mode}
+                      onChange={(e) => setBulkPaymentForm(p => ({ ...p, payment_mode: e.target.value }))}
+                      className="w-full h-9 px-3 border rounded-md text-sm"
+                      data-testid="bulk-mode-select"
+                    >
+                      <option value="cash">Cash</option>
+                      <option value="upi">UPI</option>
+                      <option value="bank_transfer">Bank Transfer</option>
+                      <option value="cheque">Cheque</option>
+                      <option value="card">Card</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">
+                      Reference / Txn # {bulkPaymentForm.payment_mode !== 'cash' && <span className="text-red-500">*</span>}
+                    </label>
+                    <Input value={bulkPaymentForm.reference_number}
+                      onChange={(e) => setBulkPaymentForm(p => ({ ...p, reference_number: e.target.value }))}
+                      placeholder={bulkPaymentForm.payment_mode === 'cash' ? 'Optional' : 'Required for non-cash'}
+                      data-testid="bulk-reference-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-gray-700 mb-1 block">Remarks</label>
+                    <Input value={bulkPaymentForm.remarks}
+                      onChange={(e) => setBulkPaymentForm(p => ({ ...p, remarks: e.target.value }))}
+                      placeholder="Optional - applied to every allocation"
+                      data-testid="bulk-remarks-input"
+                    />
+                  </div>
+                </div>
+              </form>
+
+              {/* Live allocation preview */}
+              <div className="mt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <h4 className="text-sm font-semibold text-gray-800">
+                    Allocation Preview <span className="text-xs text-gray-500 font-normal">(oldest invoice first)</span>
+                  </h4>
+                  {loadingBulkPreview && <span className="text-xs text-gray-400">updating...</span>}
+                </div>
+                {!bulkPreview || bulkPreview.allocations?.length === 0 ? (
+                  <div className="text-xs text-gray-400 text-center py-5 bg-gray-50 rounded">
+                    {parseFloat(bulkPaymentForm.amount || 0) <= 0
+                      ? 'Enter an amount above to see how it will be allocated across invoices.'
+                      : 'No pending invoices for this retailer.'}
+                  </div>
+                ) : (
+                  <div className="border rounded overflow-hidden">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50 text-gray-500">
+                        <tr>
+                          <th className="p-2 text-left font-medium">Invoice</th>
+                          <th className="p-2 text-left font-medium">Date</th>
+                          <th className="p-2 text-right font-medium">Pending</th>
+                          <th className="p-2 text-right font-medium">Allocated</th>
+                          <th className="p-2 text-center font-medium">New Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bulkPreview.allocations.map(a => (
+                          <tr key={a.invoice_id} className="border-t">
+                            <td className="p-2 font-medium text-blue-700">{a.invoice_number}</td>
+                            <td className="p-2">{a.invoice_date}</td>
+                            <td className="p-2 text-right">₹{a.pending_due.toLocaleString()}</td>
+                            <td className="p-2 text-right font-semibold text-green-700">₹{a.allocated.toLocaleString()}</td>
+                            <td className="p-2 text-center">
+                              <span className={`px-2 py-0.5 rounded text-xs ${
+                                a.new_status === 'paid' ? 'bg-green-100 text-green-700'
+                                : a.new_status === 'partial' ? 'bg-amber-100 text-amber-800'
+                                : 'bg-gray-100 text-gray-600'
+                              }`}>
+                                {a.new_status.charAt(0).toUpperCase() + a.new_status.slice(1)}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot className="bg-gray-50 border-t">
+                        <tr>
+                          <td className="p-2 font-semibold" colSpan={3}>Total</td>
+                          <td className="p-2 text-right font-semibold text-green-700">₹{bulkPreview.total_allocated.toLocaleString()}</td>
+                          <td className="p-2"></td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+                {bulkPreview && bulkPreview.overflow > 0 && (
+                  <div className="mt-2 p-2 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900 flex items-start gap-2">
+                    <Info size={14} className="flex-shrink-0 mt-0.5" />
+                    <div>
+                      <strong>₹{bulkPreview.overflow.toLocaleString()}</strong> extra will be stored as an <strong>advance credit</strong> for this retailer. You can see it in the Advance Available chip above.
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 border-t flex-shrink-0 flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setShowBulkPaymentModal(false)}>Cancel</Button>
+              <Button
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                onClick={submitBulkPayment}
+                disabled={submittingBulk || !parseFloat(bulkPaymentForm.amount || 0)}
+                data-testid="submit-bulk-payment-btn"
+              >
+                <CheckCircle size={14} className="mr-1" />
+                {submittingBulk ? 'Recording...' : 'Record Bulk Payment'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete bulk allocation prompt - asks whether to convert to advance */}
+      {bulkDeletePrompt && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4" data-testid="bulk-delete-prompt">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-md">
+            <div className="p-4 border-b bg-amber-50">
+              <h3 className="text-base font-semibold flex items-center gap-2">
+                <AlertTriangle size={18} className="text-amber-600" />
+                Delete Bulk Allocation
+              </h3>
+            </div>
+            <div className="p-4 space-y-3 text-sm">
+              <p>
+                This payment of <strong>₹{(bulkDeletePrompt.payment.amount || 0).toLocaleString()}</strong>
+                {' '}was part of a bulk payment (ref: <code className="text-xs bg-gray-100 px-1 rounded">{String(bulkDeletePrompt.payment.bulk_payment_id || '').slice(0, 8)}</code>).
+              </p>
+              <p className="text-xs text-gray-600">
+                The retailer still paid this amount. How should the extra be handled?
+              </p>
+              <div className="bg-gray-50 border rounded p-2 text-xs text-gray-600">
+                <div><strong>Delete only</strong> — just reverses this allocation. The invoice goes back to partial/pending and the ₹{(bulkDeletePrompt.payment.amount || 0).toLocaleString()} is no longer tracked as paid.</div>
+                <div className="mt-1"><strong>Convert to advance</strong> — reverses the allocation AND creates an advance credit of ₹{(bulkDeletePrompt.payment.amount || 0).toLocaleString()} for the retailer, visible in their advances list.</div>
+              </div>
+            </div>
+            <div className="p-4 border-t flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setBulkDeletePrompt(null)}>Cancel</Button>
+              <Button variant="outline" onClick={() => confirmDeleteBulkAllocation(false)} data-testid="bulk-delete-only">
+                Delete only
+              </Button>
+              <Button className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => confirmDeleteBulkAllocation(true)} data-testid="bulk-delete-to-advance">
+                <CheckCircle size={14} className="mr-1" /> Convert to Advance
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </Layout>
   );

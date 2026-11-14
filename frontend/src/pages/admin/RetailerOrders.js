@@ -468,7 +468,24 @@ export default function RetailerOrders() {
     invoice_date: getISTDate(),
     remarks: ''
   });
-  
+
+  // ============================================================================
+  // Bulk Invoice (Zone shortcut) state
+  // ----------------------------------------------------------------------------
+  // Fired from the "Bulk Invoice" button on a Zone header in the Indents tab
+  // (visible only when the date group matches today). Opens a modal listing every
+  // retailer in that zone whose today-dated indent has NOT been dispatched yet.
+  // Confirming hits POST /api/retailer-indents/bulk-dispatch-invoice which does
+  // dispatch + invoice in one shot.
+  // ============================================================================
+  const [showBulkInvoiceModal, setShowBulkInvoiceModal] = useState(false);
+  const [bulkInvoiceZone, setBulkInvoiceZone] = useState('');
+  const [bulkInvoiceDate, setBulkInvoiceDate] = useState('');  // YYYY-MM-DD (always today)
+  const [bulkInvoiceRows, setBulkInvoiceRows] = useState([]);  // [{indent_id, retailer_name, qty, items, disabled, disabledReason}]
+  const [bulkInvoiceSelected, setBulkInvoiceSelected] = useState({});  // {indent_id: true}
+  const [bulkInvoiceSubmitting, setBulkInvoiceSubmitting] = useState(false);
+  const [bulkInvoiceResult, setBulkInvoiceResult] = useState(null);  // { results, summary } after submit
+
   // Statement/Ledger state
   const [statementData, setStatementData] = useState(null);
   const [statementLoading, setStatementLoading] = useState(false);
@@ -1375,6 +1392,133 @@ export default function RetailerOrders() {
     });
     return sortedDates.map(d => [d, groupByZone(byDate.get(d))]);
   }, [groupByZone]);
+
+  // Compact qty + avg/retailer stats for a zone's group in the Indents /
+  // Dispatches / Invoices tabs. Same shape as Route Plan's zone chips so
+  // admins can eyeball volume against the delivery route at a glance.
+  //   qtyField: indent -> "quantity" (ordered);
+  //             dispatch -> "supplied_qty"; invoice -> "quantity" (net).
+  const summarizeZoneGroup = useCallback((groupItems, qtyField) => {
+    const retailerIds = new Set();
+    let totalQty = 0;
+    (groupItems || []).forEach(rec => {
+      if (rec?.retailer_id) retailerIds.add(rec.retailer_id);
+      (rec?.items || []).forEach(it => {
+        const n = parseFloat(it?.[qtyField]);
+        if (Number.isFinite(n)) totalQty += n;
+      });
+    });
+    const retailerCount = retailerIds.size;
+    const avg = retailerCount > 0 ? totalQty / retailerCount : 0;
+    const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+    return {
+      retailerCount,
+      totalQty,
+      avgPerRetailer: avg,
+      totalQtyLabel: fmt(totalQty),
+      avgLabel: fmt(avg),
+    };
+  }, []);
+
+  // ============================================================================
+  // Bulk Invoice: open modal from a Zone header
+  // ----------------------------------------------------------------------------
+  // `zone` = zone name, `dateKey` = YYYY-MM-DD of the date group, `groupItems`
+  // = indents in that zone/date cell (from groupByDateThenZone). Only indents
+  // for TODAY's date show; dispatched / fully-invoiced ones are disabled with
+  // a reason instead of hidden so the admin sees everyone in the zone.
+  // ============================================================================
+  const openBulkInvoiceModal = useCallback((zone, dateKey, groupItems) => {
+    const todayStr = getISTDate();
+    if (dateKey !== todayStr) {
+      toast.error("Bulk Invoice is only available for today's indents.");
+      return;
+    }
+    const rows = [];
+    (groupItems || []).forEach(ind => {
+      const totalQty = (ind.items || []).reduce((s, it) => s + (parseFloat(it?.quantity) || 0), 0);
+      const hasDispatch = !!ind.dispatch_date || ind.status === 'dispatched' || ind.status === 'invoiced';
+      const disabled = hasDispatch;
+      const disabledReason = hasDispatch ? 'Already dispatched' : '';
+      rows.push({
+        indent_id: ind.id,
+        retailer_id: ind.retailer_id,
+        retailer_name: ind.retailer_name || 'Unknown',
+        item_count: (ind.items || []).length,
+        total_qty: totalQty,
+        disabled,
+        disabledReason,
+      });
+    });
+    rows.sort((a, b) => a.retailer_name.localeCompare(b.retailer_name));
+    // All eligible retailers pre-selected
+    const preSel = {};
+    rows.forEach(r => { if (!r.disabled) preSel[r.indent_id] = true; });
+    setBulkInvoiceZone(zone);
+    setBulkInvoiceDate(dateKey);
+    setBulkInvoiceRows(rows);
+    setBulkInvoiceSelected(preSel);
+    setBulkInvoiceResult(null);
+    setShowBulkInvoiceModal(true);
+  }, []);
+
+  // Toggle a single row's checkbox in the bulk-invoice modal.
+  const toggleBulkInvoiceRow = useCallback((indent_id) => {
+    setBulkInvoiceSelected(prev => {
+      const next = { ...prev };
+      if (next[indent_id]) delete next[indent_id];
+      else next[indent_id] = true;
+      return next;
+    });
+  }, []);
+
+  // Toggle all eligible rows on/off.
+  const toggleBulkInvoiceSelectAll = useCallback(() => {
+    setBulkInvoiceSelected(prev => {
+      const eligible = bulkInvoiceRows.filter(r => !r.disabled);
+      const allSelected = eligible.length > 0 && eligible.every(r => prev[r.indent_id]);
+      if (allSelected) return {};
+      const next = {};
+      eligible.forEach(r => { next[r.indent_id] = true; });
+      return next;
+    });
+  }, [bulkInvoiceRows]);
+
+  // Submit the bulk dispatch+invoice request.
+  const submitBulkInvoice = useCallback(async () => {
+    const indent_ids = Object.keys(bulkInvoiceSelected);
+    if (indent_ids.length === 0) {
+      toast.error('Select at least one retailer.');
+      return;
+    }
+    setBulkInvoiceSubmitting(true);
+    setBulkInvoiceResult(null);
+    try {
+      const res = await api.post('/api/retailer-indents/bulk-dispatch-invoice', {
+        indent_ids,
+        dispatch_date: bulkInvoiceDate,  // today, same as the zone header
+      });
+      const data = res.data || {};
+      setBulkInvoiceResult(data);
+      const s = data.summary || {};
+      if (s.succeeded > 0) {
+        toast.success(`${s.succeeded} invoice${s.succeeded === 1 ? '' : 's'} generated for ${bulkInvoiceZone}.`);
+      }
+      if (s.failed > 0) {
+        toast.error(`${s.failed} failed - see details in the modal.`);
+      }
+      if (s.skipped > 0 && s.succeeded === 0 && s.failed === 0) {
+        toast.info(`${s.skipped} indent${s.skipped === 1 ? '' : 's'} skipped (nothing to do).`);
+      }
+      // Refresh lists so the newly-invoiced rows disappear from Indents / appear in Invoices.
+      try { await Promise.all([loadIndents?.(), loadDispatches?.(), loadInvoices?.()]); } catch (_) { /* best-effort */ }
+    } catch (error) {
+      console.error('Bulk invoice failed', error);
+      toast.error(error?.response?.data?.detail || 'Bulk invoice failed. Please try again.');
+    } finally {
+      setBulkInvoiceSubmitting(false);
+    }
+  }, [bulkInvoiceSelected, bulkInvoiceDate, bulkInvoiceZone]);
 
   // Load retailer statement/ledger
   const loadStatement = useCallback(async (retailerId, startDate, endDate) => {
@@ -14265,17 +14409,18 @@ export default function RetailerOrders() {
                       const dateGroups = groupByDateThenZone(filteredIndents, 'indent_date');
                       let runningIdx = 0;
                       const rows = [];
+                      const todayKey = getISTDate();
                       dateGroups.forEach(([date, zoneGroups]) => {
                         const isDateCollapsed = !!indentDateCollapsed[date];
                         const dateTotal = zoneGroups.reduce((s, [, items]) => s + items.length, 0);
                         const dateLabel = date === 'Unknown' ? 'No date' : formatDate(date);
                         rows.push(
-                          <tr key={`date-hdr-indent-${date}`} className="bg-slate-800 text-white border-y-2 cursor-pointer hover:bg-slate-700" onClick={() => setIndentDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-indent-${date}`}>
-                            <td colSpan={8} className="px-4 py-2.5">
-                              <div className="flex items-center gap-3">
-                                {isDateCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                <h3 className="text-base font-bold">{dateLabel}</h3>
-                                <span className="text-sm text-slate-200 font-medium">{dateTotal} indent{dateTotal === 1 ? '' : 's'}</span>
+                          <tr key={`date-hdr-indent-${date}`} className="bg-slate-800 text-white border-y cursor-pointer hover:bg-slate-700" onClick={() => setIndentDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-indent-${date}`}>
+                            <td colSpan={8} className="px-4 py-1">
+                              <div className="flex items-center gap-2">
+                                {isDateCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                <h3 className="text-sm font-bold">{dateLabel}</h3>
+                                <span className="text-xs text-slate-200">{dateTotal} indent{dateTotal === 1 ? '' : 's'}</span>
                               </div>
                             </td>
                           </tr>
@@ -14284,13 +14429,28 @@ export default function RetailerOrders() {
                         zoneGroups.forEach(([zone, items]) => {
                           const zoneKey = `${date}::${zone}`;
                           const isCollapsed = !!indentZoneCollapsed[zoneKey];
+                          const stats = summarizeZoneGroup(items, 'quantity');
+                          const isToday = date === todayKey;
                           rows.push(
-                            <tr key={`zone-hdr-indent-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setIndentZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-indent-${zoneKey}`}>
-                              <td colSpan={8} className="px-4 py-2 pl-8">
-                                <div className="flex items-center gap-3">
-                                  {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                  <h3 className="text-base font-bold text-gray-900">{zone}</h3>
-                                  <span className="text-sm text-gray-700 font-medium">{items.length} indent{items.length === 1 ? '' : 's'}</span>
+                            <tr key={`zone-hdr-indent-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setIndentZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-indent-${zoneKey}`}>
+                              <td colSpan={8} className="px-4 py-1 pl-8">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                  <h3 className="text-sm font-bold text-gray-900">{zone}</h3>
+                                  <span className="text-xs text-gray-700">{items.length} indent{items.length === 1 ? '' : 's'}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Qty {stats.totalQtyLabel}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Avg {stats.avgLabel}/retailer</span>
+                                  {isToday && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); openBulkInvoiceModal(zone, date, items); }}
+                                      className="ml-auto flex items-center gap-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded px-2 py-0.5 shadow-sm"
+                                      data-testid={`bulk-invoice-btn-${zoneKey}`}
+                                      title="Dispatch & invoice all retailers in this zone (today)"
+                                    >
+                                      <Zap size={12} /> Bulk Invoice
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -15091,12 +15251,12 @@ export default function RetailerOrders() {
                         const dateTotal = zoneGroups.reduce((s, [, items]) => s + items.length, 0);
                         const dateLabel = date === 'Unknown' ? 'No date' : formatDate(date);
                         rows.push(
-                          <tr key={`date-hdr-dispatch-${date}`} className="bg-slate-800 text-white border-y-2 cursor-pointer hover:bg-slate-700" onClick={() => setDispatchDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-dispatch-${date}`}>
-                            <td colSpan={11} className="px-4 py-2.5">
-                              <div className="flex items-center gap-3">
-                                {isDateCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                <h3 className="text-base font-bold">{dateLabel}</h3>
-                                <span className="text-sm text-slate-200 font-medium">{dateTotal} dispatch{dateTotal === 1 ? '' : 'es'}</span>
+                          <tr key={`date-hdr-dispatch-${date}`} className="bg-slate-800 text-white border-y cursor-pointer hover:bg-slate-700" onClick={() => setDispatchDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-dispatch-${date}`}>
+                            <td colSpan={11} className="px-4 py-1">
+                              <div className="flex items-center gap-2">
+                                {isDateCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                <h3 className="text-sm font-bold">{dateLabel}</h3>
+                                <span className="text-xs text-slate-200">{dateTotal} dispatch{dateTotal === 1 ? '' : 'es'}</span>
                               </div>
                             </td>
                           </tr>
@@ -15105,13 +15265,16 @@ export default function RetailerOrders() {
                         zoneGroups.forEach(([zone, items]) => {
                           const zoneKey = `${date}::${zone}`;
                           const isCollapsed = !!dispatchZoneCollapsed[zoneKey];
+                          const stats = summarizeZoneGroup(items, 'supplied_qty');
                           rows.push(
-                            <tr key={`zone-hdr-dispatch-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setDispatchZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-dispatch-${zoneKey}`}>
-                              <td colSpan={11} className="px-4 py-2 pl-8">
-                                <div className="flex items-center gap-3">
-                                  {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                  <h3 className="text-base font-bold text-gray-900">{zone}</h3>
-                                  <span className="text-sm text-gray-700 font-medium">{items.length} dispatch{items.length === 1 ? '' : 'es'}</span>
+                            <tr key={`zone-hdr-dispatch-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setDispatchZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-dispatch-${zoneKey}`}>
+                              <td colSpan={11} className="px-4 py-1 pl-8">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                  <h3 className="text-sm font-bold text-gray-900">{zone}</h3>
+                                  <span className="text-xs text-gray-700">{items.length} dispatch{items.length === 1 ? '' : 'es'}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Qty {stats.totalQtyLabel}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Avg {stats.avgLabel}/retailer</span>
                                 </div>
                               </td>
                             </tr>
@@ -15765,12 +15928,12 @@ export default function RetailerOrders() {
                         const dateTotal = zoneGroups.reduce((s, [, items]) => s + items.length, 0);
                         const dateLabel = date === 'Unknown' ? 'No date' : formatDate(date);
                         rows.push(
-                          <tr key={`date-hdr-invoice-${date}`} className="bg-slate-800 text-white border-y-2 cursor-pointer hover:bg-slate-700" onClick={() => setInvoiceDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-invoice-${date}`}>
-                            <td colSpan={11} className="px-4 py-2.5">
-                              <div className="flex items-center gap-3">
-                                {isDateCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                <h3 className="text-base font-bold">{dateLabel}</h3>
-                                <span className="text-sm text-slate-200 font-medium">{dateTotal} invoice{dateTotal === 1 ? '' : 's'}</span>
+                          <tr key={`date-hdr-invoice-${date}`} className="bg-slate-800 text-white border-y cursor-pointer hover:bg-slate-700" onClick={() => setInvoiceDateCollapsed(p => ({ ...p, [date]: !p[date] }))} data-testid={`date-header-invoice-${date}`}>
+                            <td colSpan={11} className="px-4 py-1">
+                              <div className="flex items-center gap-2">
+                                {isDateCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                <h3 className="text-sm font-bold">{dateLabel}</h3>
+                                <span className="text-xs text-slate-200">{dateTotal} invoice{dateTotal === 1 ? '' : 's'}</span>
                               </div>
                             </td>
                           </tr>
@@ -15779,13 +15942,16 @@ export default function RetailerOrders() {
                         zoneGroups.forEach(([zone, items]) => {
                           const zoneKey = `${date}::${zone}`;
                           const isCollapsed = !!invoiceZoneCollapsed[zoneKey];
+                          const stats = summarizeZoneGroup(items, 'quantity');
                           rows.push(
-                            <tr key={`zone-hdr-invoice-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y-2 cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-invoice-${zoneKey}`}>
-                              <td colSpan={11} className="px-4 py-2 pl-8">
-                                <div className="flex items-center gap-3">
-                                  {isCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                  <h3 className="text-base font-bold text-gray-900">{zone}</h3>
-                                  <span className="text-sm text-gray-700 font-medium">{items.length} invoice{items.length === 1 ? '' : 's'}</span>
+                            <tr key={`zone-hdr-invoice-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-invoice-${zoneKey}`}>
+                              <td colSpan={11} className="px-4 py-1 pl-8">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                  <h3 className="text-sm font-bold text-gray-900">{zone}</h3>
+                                  <span className="text-xs text-gray-700">{items.length} invoice{items.length === 1 ? '' : 's'}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Qty {stats.totalQtyLabel}</span>
+                                  <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Avg {stats.avgLabel}/retailer</span>
                                 </div>
                               </td>
                             </tr>
@@ -25255,6 +25421,169 @@ export default function RetailerOrders() {
           </div>
         </div>
       )}
+
+      {/* Bulk Invoice Modal - fires from the Zone header in the Indents tab for today's indents. */}
+      <Dialog
+        open={showBulkInvoiceModal}
+        onOpenChange={(open) => {
+          if (!open && !bulkInvoiceSubmitting) setShowBulkInvoiceModal(false);
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col" data-testid="bulk-invoice-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-emerald-700">
+              <Zap size={20} />
+              Bulk Invoice - {bulkInvoiceZone}
+              <span className="text-xs text-gray-500 font-normal ml-1">({bulkInvoiceDate ? formatDate(bulkInvoiceDate) : ''})</span>
+            </DialogTitle>
+          </DialogHeader>
+
+          {!bulkInvoiceResult ? (
+            <>
+              <p className="text-sm text-gray-600 mb-2">
+                This will <strong>dispatch</strong> (supplied = ordered) and then <strong>invoice</strong>
+                {' '}every selected retailer below in one shot. MRP is picked from today&apos;s rate list,
+                falling back to the latest known price per product.
+              </p>
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 mb-2">
+                Rows already dispatched are greyed out and cannot be selected.
+              </p>
+
+              {bulkInvoiceRows.length === 0 ? (
+                <div className="text-center py-6 text-gray-500 text-sm">
+                  No indents found for this zone today.
+                </div>
+              ) : (
+                <div className="overflow-y-auto flex-1 border rounded">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 sticky top-0 z-10">
+                      <tr className="border-b">
+                        <th className="p-2 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            data-testid="bulk-invoice-select-all"
+                            checked={(() => {
+                              const elig = bulkInvoiceRows.filter(r => !r.disabled);
+                              return elig.length > 0 && elig.every(r => bulkInvoiceSelected[r.indent_id]);
+                            })()}
+                            onChange={toggleBulkInvoiceSelectAll}
+                          />
+                        </th>
+                        <th className="p-2 text-left font-medium text-gray-600">Retailer</th>
+                        <th className="p-2 text-center font-medium text-gray-600">Items</th>
+                        <th className="p-2 text-center font-medium text-gray-600">Total Qty</th>
+                        <th className="p-2 text-left font-medium text-gray-600">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bulkInvoiceRows.map(r => (
+                        <tr
+                          key={r.indent_id}
+                          className={`border-b ${r.disabled ? 'bg-gray-100 text-gray-400' : 'hover:bg-emerald-50'}`}
+                          data-testid={`bulk-invoice-row-${r.indent_id}`}
+                        >
+                          <td className="p-2 text-center">
+                            <input
+                              type="checkbox"
+                              disabled={r.disabled}
+                              checked={!!bulkInvoiceSelected[r.indent_id]}
+                              onChange={() => toggleBulkInvoiceRow(r.indent_id)}
+                              data-testid={`bulk-invoice-row-cb-${r.indent_id}`}
+                            />
+                          </td>
+                          <td className="p-2">{r.retailer_name}</td>
+                          <td className="p-2 text-center">{r.item_count}</td>
+                          <td className="p-2 text-center">{Number.isInteger(r.total_qty) ? r.total_qty : r.total_qty.toFixed(1)}</td>
+                          <td className="p-2">
+                            {r.disabled ? (
+                              <span className="text-xs bg-gray-200 text-gray-600 rounded px-1.5 py-0.5">{r.disabledReason}</span>
+                            ) : (
+                              <span className="text-xs bg-emerald-100 text-emerald-700 rounded px-1.5 py-0.5">Ready</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-3 border-t mt-2">
+                <span className="text-sm text-gray-600" data-testid="bulk-invoice-selected-count">
+                  {Object.keys(bulkInvoiceSelected).length} selected / {bulkInvoiceRows.filter(r => !r.disabled).length} eligible
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => setShowBulkInvoiceModal(false)}
+                    disabled={bulkInvoiceSubmitting}
+                    data-testid="bulk-invoice-cancel-btn"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={submitBulkInvoice}
+                    disabled={bulkInvoiceSubmitting || Object.keys(bulkInvoiceSelected).length === 0}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                    data-testid="bulk-invoice-confirm-btn"
+                  >
+                    {bulkInvoiceSubmitting ? 'Processing…' : `Dispatch & Invoice (${Object.keys(bulkInvoiceSelected).length})`}
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex gap-3 text-sm mb-3" data-testid="bulk-invoice-summary">
+                <span className="px-2 py-1 bg-emerald-100 text-emerald-700 rounded">
+                  Success: {bulkInvoiceResult.summary?.succeeded || 0}
+                </span>
+                <span className="px-2 py-1 bg-amber-100 text-amber-700 rounded">
+                  Skipped: {bulkInvoiceResult.summary?.skipped || 0}
+                </span>
+                <span className="px-2 py-1 bg-red-100 text-red-700 rounded">
+                  Failed: {bulkInvoiceResult.summary?.failed || 0}
+                </span>
+              </div>
+              <div className="overflow-y-auto flex-1 border rounded">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50 sticky top-0 z-10">
+                    <tr className="border-b">
+                      <th className="p-2 text-left font-medium text-gray-600">Retailer</th>
+                      <th className="p-2 text-left font-medium text-gray-600">Status</th>
+                      <th className="p-2 text-left font-medium text-gray-600">Invoice #</th>
+                      <th className="p-2 text-left font-medium text-gray-600">Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(bulkInvoiceResult.results || []).map((r, idx) => (
+                      <tr key={idx} className="border-b" data-testid={`bulk-invoice-result-${r.indent_id}`}>
+                        <td className="p-2">{r.retailer_name || '-'}</td>
+                        <td className="p-2">
+                          {r.status === 'success' && <span className="text-xs bg-emerald-100 text-emerald-700 rounded px-1.5 py-0.5">Success</span>}
+                          {r.status === 'skipped' && <span className="text-xs bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">Skipped</span>}
+                          {r.status === 'failed' && <span className="text-xs bg-red-100 text-red-700 rounded px-1.5 py-0.5">Failed</span>}
+                        </td>
+                        <td className="p-2 font-mono text-xs">{r.invoice_number || '-'}</td>
+                        <td className="p-2 text-xs text-gray-600">{r.error || (r.status === 'success' ? `Net ₹${r.net_payable || 0}` : '')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex justify-end pt-3 border-t mt-2">
+                <Button
+                  onClick={() => setShowBulkInvoiceModal(false)}
+                  className="bg-slate-800 hover:bg-slate-900 text-white"
+                  data-testid="bulk-invoice-close-btn"
+                >
+                  Close
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
     </Layout>
   );

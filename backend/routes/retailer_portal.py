@@ -38,6 +38,7 @@ from models import (
     RetailerIndentItem,
     RetailerDispatch,
     RetailerDispatchCreate,
+    RetailerDispatchItem,
     RetailerInvoice,
     RetailerInvoiceCreate,
     RetailerInvoiceItem,
@@ -1629,6 +1630,226 @@ async def _create_retailer_dispatch_impl(input: RetailerDispatchCreate, current_
             logger.error(f"Failed to auto-sync stock status for {dispatch_date_only}: {e}")
     
     return {"id": dispatch.id, "message": "Dispatch created successfully", "stock_synced": stock_synced}
+
+
+# ============================================================================
+# BULK DISPATCH + INVOICE for a zone (user request Msg 579)
+# ============================================================================
+# One-shot shortcut: for every selected pending indent, auto-create a dispatch
+# (supplied_qty = indent.quantity for every item, MRP looked up from the
+# daily_mrp table for the dispatch_date with fallback to the latest-known MRP)
+# then immediately invoice that dispatch. Used by the "Bulk Invoice" button on
+# each Zone header in the Indents tab for TODAY's rows only.
+#
+# Indents that already have ANY dispatch are skipped (would conflict with the
+# followup-dispatch limits). Items with no resolvable MRP mark the whole
+# indent as failed so staff can fix MRP and retry.
+class BulkDispatchInvoiceInput(BaseModel):
+    indent_ids: List[str]
+    dispatch_date: datetime
+
+
+@router.post("/retailer-indents/bulk-dispatch-invoice")
+async def bulk_dispatch_and_invoice(
+    input: BulkDispatchInvoiceInput,
+    current_user: dict = Depends(get_current_user),
+):
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Only admin/staff can bulk dispatch")
+
+    if not input.indent_ids:
+        raise HTTPException(status_code=400, detail="At least one indent is required")
+
+    dispatch_date_str = (
+        input.dispatch_date.isoformat() if hasattr(input.dispatch_date, "isoformat") else str(input.dispatch_date)
+    )
+    dispatch_day = dispatch_date_str[:10]
+
+    # Pre-load MRP maps once (same source as the single-dispatch modal):
+    # 1) exact-day map  2) latest-known any-date map (for products not priced today yet).
+    today_mrp = {}
+    async for e in db.daily_mrp.find({"date": dispatch_day}, {"_id": 0, "product_id": 1, "variant_id": 1, "mrp": 1}):
+        today_mrp[f"{e.get('product_id')}_{e.get('variant_id') or ''}"] = float(e.get("mrp") or 0)
+
+    # Latest-known MRP per (product_id, variant_id) across daily_mrp (any date).
+    latest_mrp_pipeline = [
+        {"$sort": {"date": -1}},
+        {"$group": {
+            "_id": {"pid": "$product_id", "vid": {"$ifNull": ["$variant_id", ""]}},
+            "mrp": {"$first": "$mrp"},
+        }},
+    ]
+    latest_mrp = {}
+    async for row in db.daily_mrp.aggregate(latest_mrp_pipeline):
+        k = f"{row['_id']['pid']}_{row['_id']['vid']}"
+        latest_mrp[k] = float(row.get("mrp") or 0)
+
+    def _lookup_mrp(product_id: str, variant_id: str) -> float:
+        key = f"{product_id}_{variant_id or ''}"
+        return today_mrp.get(key) or latest_mrp.get(key) or 0.0
+
+    results = []
+    for indent_id in input.indent_ids:
+        indent = await db.retailer_indents.find_one({"id": indent_id}, {"_id": 0})
+        if not indent:
+            results.append({
+                "indent_id": indent_id, "retailer_id": None, "retailer_name": None,
+                "status": "failed", "dispatch_id": None, "invoice_number": None,
+                "error": "Indent not found",
+            })
+            continue
+
+        retailer_id = indent.get("retailer_id")
+        retailer_name = indent.get("retailer_name")
+
+        # Skip if this indent already has any dispatch (would clash with
+        # `_enforce_followup_dispatch_limits` and/or cause the invoice link
+        # claim to double-allocate). The admin can still dispatch remaining
+        # via the normal row buttons.
+        existing_dispatch = await db.retailer_dispatches.find_one(
+            {"indent_id": indent_id}, {"_id": 0, "id": 1}
+        )
+        if existing_dispatch:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "skipped", "dispatch_id": None, "invoice_number": None,
+                "error": "Indent already has a dispatch",
+            })
+            continue
+
+        # Build dispatch items from the indent's items. supplied_qty = ordered quantity.
+        dispatch_items: list[RetailerDispatchItem] = []
+        missing_mrp_names = []
+        for it in indent.get("items", []) or []:
+            pid = it.get("product_id") or ""
+            vid = it.get("variant_id") or ""
+            qty = float(it.get("quantity") or 0)
+            if qty <= 0:
+                continue  # zero-qty rows: nothing to dispatch
+            mrp = _lookup_mrp(pid, vid)
+            if mrp <= 0:
+                missing_mrp_names.append(it.get("product_name") or pid)
+                continue
+            dispatch_items.append(RetailerDispatchItem(
+                product_id=pid,
+                product_name=it.get("product_name") or "",
+                variant_id=vid or None,
+                variant_name=it.get("variant_name"),
+                indent_variant_id=vid or None,
+                indent_qty=qty,
+                supplied_qty=qty,
+                mrp=mrp,
+                total_value=qty * mrp,
+            ))
+
+        if missing_mrp_names:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "failed", "dispatch_id": None, "invoice_number": None,
+                "error": f"No MRP for: {', '.join(missing_mrp_names[:5])}"
+                         + (f" (+{len(missing_mrp_names) - 5} more)" if len(missing_mrp_names) > 5 else ""),
+            })
+            continue
+
+        if not dispatch_items:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "skipped", "dispatch_id": None, "invoice_number": None,
+                "error": "No dispatchable items (all zero qty)",
+            })
+            continue
+
+        # Step 1: create dispatch (reuse the single-dispatch impl so idempotent-key handling,
+        # indent-status recompute, stock-sync etc. all fire the same way).
+        try:
+            dispatch_input = RetailerDispatchCreate(
+                indent_id=indent_id,
+                dispatch_date=input.dispatch_date,
+                items=dispatch_items,
+                remarks="Bulk dispatch via Zone Bulk Invoice",
+                transport_charges=0,
+                allow_date_mismatch=True,  # bulk is explicit, no per-indent prompt
+            )
+            async with _DISPATCH_INDENT_LOCKS[indent_id]:
+                dispatch_res = await _create_retailer_dispatch_impl(dispatch_input, current_user)
+            dispatch_id = dispatch_res.get("id")
+        except HTTPException as e:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "failed", "dispatch_id": None, "invoice_number": None,
+                "error": f"Dispatch error: {e.detail}",
+            })
+            continue
+        except Exception as e:
+            logger.exception(f"[BULK] dispatch failed for indent {indent_id}: {e}")
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "failed", "dispatch_id": None, "invoice_number": None,
+                "error": f"Dispatch error: {str(e)}",
+            })
+            continue
+
+        # Step 2: create invoice referencing that dispatch (reuse the real endpoint
+        # as a plain async call; it owns CN auto-adjust, atomic invoice# counter,
+        # the dispatch -> invoice claim, and the fully-paid-by-CN logic).
+        try:
+            invoice_items = []
+            for idx, di in enumerate(dispatch_items):
+                qty = float(di.supplied_qty)
+                invoice_items.append({
+                    "dispatch_id": dispatch_id,
+                    "item_index": idx,
+                    "product_id": di.product_id,
+                    "product_name": di.product_name,
+                    "variant_name": di.variant_name,
+                    "indent_qty": float(di.indent_qty),
+                    "supplied_qty": qty,
+                    "rejected_qty": 0,
+                    "rejections": [],
+                    "net_qty": qty,
+                    "quantity": qty,
+                    "mrp": float(di.mrp),
+                    "total_value": qty * float(di.mrp),
+                })
+            invoice_input = RetailerInvoiceCreate(
+                retailer_id=retailer_id,
+                invoice_date=input.dispatch_date,
+                dispatch_ids=[dispatch_id],
+                selected_items=invoice_items,
+                remarks="Bulk invoice via Zone Bulk Invoice",
+            )
+            invoice_res = await create_retailer_invoice(invoice_input, current_user)
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "success",
+                "dispatch_id": dispatch_id,
+                "invoice_number": invoice_res.get("invoice_number"),
+                "net_payable": invoice_res.get("net_payable"),
+                "final_payable": invoice_res.get("final_payable"),
+                "error": None,
+            })
+        except HTTPException as e:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "failed", "dispatch_id": dispatch_id, "invoice_number": None,
+                "error": f"Invoice error (dispatch created): {e.detail}",
+            })
+        except Exception as e:
+            logger.exception(f"[BULK] invoice failed for indent {indent_id}: {e}")
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "failed", "dispatch_id": dispatch_id, "invoice_number": None,
+                "error": f"Invoice error (dispatch created): {str(e)}",
+            })
+
+    summary = {
+        "total": len(results),
+        "succeeded": sum(1 for r in results if r["status"] == "success"),
+        "skipped": sum(1 for r in results if r["status"] == "skipped"),
+        "failed": sum(1 for r in results if r["status"] == "failed"),
+    }
+    return {"results": results, "summary": summary}
+
 
 # Edit Retailer Dispatch
 @router.put("/retailer-dispatches/{dispatch_id}")

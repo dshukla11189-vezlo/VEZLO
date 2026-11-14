@@ -784,6 +784,32 @@ export default function RetailerOrders() {
   const [rejLossDrilldownRetailer, setRejLossDrilldownRetailer] = useState(null); // { retailer_id, retailer_name }
   const [rejLossDrilldownProduct, setRejLossDrilldownProduct] = useState(null);   // { product_id, product_name }
   const [rejLossOpenedWithShortcut, setRejLossOpenedWithShortcut] = useState(false); // true when opened with a specific retailer selected
+  // Rejection-loss L1 filters: search box text + "exclude churned" toggle.
+  // Churned retailers aren't in the main `retailers` state (backend filters
+  // them out of /api/retailers), so we pull them in via a one-shot fetch
+  // the first time the modal opens and keep them here.
+  const [rejLossSearch, setRejLossSearch] = useState('');
+  const [rejLossExcludeChurned, setRejLossExcludeChurned] = useState(false);
+  const [allRetailersWithChurned, setAllRetailersWithChurned] = useState([]);
+
+  // Lazy-fetch the full retailer list (incl. churned) the first time the
+  // rejection-loss modal is opened — gives us shop names for retailers that
+  // have since been marked churned and are therefore missing from the main
+  // `retailers` state.
+  useEffect(() => {
+    if (!rejLossModalOpen) return;
+    if (allRetailersWithChurned.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api.get('/api/retailers?include_churned=true');
+        if (!cancelled) setAllRetailersWithChurned(res.data || []);
+      } catch (e) {
+        console.error('Failed to load churned retailers for rejection-loss modal', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [rejLossModalOpen, allRetailersWithChurned.length]);
   
   // W5/W6 - Admin Net Sales and Rejection % modal states
   const [adminNetSalesModalOpen, setAdminNetSalesModalOpen] = useState(false);
@@ -4313,16 +4339,20 @@ export default function RetailerOrders() {
         suppliedByRetailer[rid] += (i.supplied_qty || 0);
       });
     });
+    // Prefer the "incl. churned" list so we always resolve the shop name
+    // (company_name) even for retailers who have since churned and were
+    // dropped from the default /api/retailers payload.
+    const nameSource = allRetailersWithChurned.length > 0 ? allRetailersWithChurned : (retailers || []);
     const rejectedByRetailer = {};
     (rejections || []).forEach(rej => {
       if (!rejLossInRange(rej.rejection_date)) return;
       if (selectedRetailer && rej.retailer_id !== selectedRetailer) return;
       const rid = rej.retailer_id || 'unknown';
       if (!rejectedByRetailer[rid]) {
-        // Find retailer and use company_name (shop name) instead of name (owner name)
-        const retailerObj = (retailers || []).find(r => r.id === rid);
+        const retailerObj = nameSource.find(r => r.id === rid);
         const rName = retailerObj?.company_name || retailerObj?.name || rej.retailer_name || 'Unknown';
-        rejectedByRetailer[rid] = { retailer_id: rid, retailer_name: rName, rejection_qty: 0, rejection_value: 0, rejection_cogs: 0 };
+        const isChurned = retailerObj?.status === 'churned';
+        rejectedByRetailer[rid] = { retailer_id: rid, retailer_name: rName, is_churned: isChurned, rejection_qty: 0, rejection_value: 0, rejection_cogs: 0 };
       }
       rejectedByRetailer[rid].rejection_qty   += (rej.quantity || 0);
       rejectedByRetailer[rid].rejection_value += (rej.rejection_value || 0);
@@ -4333,7 +4363,7 @@ export default function RetailerOrders() {
       const pct = sq > 0 ? (r.rejection_qty / sq) * 100 : (r.rejection_qty > 0 ? 100 : 0);
       return { ...r, supplied_qty: sq, rejection_pct: pct };
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
-  }, [rejLossModalOpen, rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, retailers]);
+  }, [rejLossModalOpen, rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, retailers, allRetailersWithChurned]);
 
   // L2 — product rows for the selected retailer
   const rejLossProductRows = useMemo(() => {
@@ -20973,7 +21003,7 @@ export default function RetailerOrders() {
                   <h3 className="text-lg font-semibold text-red-800">Rejection Loss Details</h3>
                   {/* Breadcrumb */}
                   <p className="text-sm text-red-600 mt-1">
-                    {!rejLossDrilldownRetailer && (rejLossOpenedWithShortcut ? getRetailerNameById(selectedRetailer) : 'All Retailers')}
+                    {!rejLossDrilldownRetailer && (rejLossOpenedWithShortcut ? getRetailerNameById(selectedRetailer) : (rejLossExcludeChurned ? 'All Retailers (Except Churned)' : 'All Retailers'))}
                     {rejLossDrilldownRetailer && !rejLossDrilldownProduct && rejLossDrilldownRetailer.retailer_name}
                     {rejLossDrilldownRetailer && rejLossDrilldownProduct && (
                       <>{rejLossDrilldownRetailer.retailer_name} › {rejLossDrilldownProduct.product_name}</>
@@ -21029,6 +21059,48 @@ export default function RetailerOrders() {
                 {/* L1 - Retailer List */}
                 {!rejLossDrilldownRetailer && (
                   <div className="overflow-x-auto">
+                    {/* Toolbar: toggle + search (only in L1, not on single-retailer shortcut mode) */}
+                    {!rejLossOpenedWithShortcut && (
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                        <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg p-0.5 w-fit">
+                          <button
+                            onClick={() => setRejLossExcludeChurned(false)}
+                            className={`px-3 py-1 text-xs rounded transition ${!rejLossExcludeChurned ? 'bg-red-600 text-white shadow' : 'text-red-700 hover:bg-red-100'}`}
+                            data-testid="rejloss-toggle-all"
+                          >
+                            All Retailers
+                          </button>
+                          <button
+                            onClick={() => setRejLossExcludeChurned(true)}
+                            className={`px-3 py-1 text-xs rounded transition ${rejLossExcludeChurned ? 'bg-red-600 text-white shadow' : 'text-red-700 hover:bg-red-100'}`}
+                            data-testid="rejloss-toggle-excl-churned"
+                          >
+                            All Retailers (Except Churned)
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <Search size={14} className="absolute left-2.5 top-2.5 text-gray-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={rejLossSearch}
+                            onChange={(e) => setRejLossSearch(e.target.value)}
+                            placeholder="Search retailer…"
+                            className="pl-8 pr-3 py-1.5 text-xs border border-gray-300 rounded w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-red-400"
+                            data-testid="rejloss-search"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {(() => {
+                      // Apply search + exclude-churned filters once up here
+                      // so the table body only iterates visible rows.
+                      const q = rejLossSearch.trim().toLowerCase();
+                      const filtered = rejLossRetailerRows.filter(row => {
+                        if (rejLossExcludeChurned && row.is_churned) return false;
+                        if (q && !(row.retailer_name || '').toLowerCase().includes(q)) return false;
+                        return true;
+                      });
+                      return (
                     <table className="w-full text-sm">
                       <thead className="bg-red-50 sticky top-0">
                         <tr>
@@ -21041,19 +21113,28 @@ export default function RetailerOrders() {
                         </tr>
                       </thead>
                       <tbody>
-                        {rejLossRetailerRows.length === 0 ? (
+                        {filtered.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="p-4 text-center text-gray-400">No rejections in the selected date range.</td>
+                            <td colSpan={6} className="p-4 text-center text-gray-400">
+                              {rejLossRetailerRows.length === 0
+                                ? 'No rejections in the selected date range.'
+                                : 'No retailers match the current filters.'}
+                            </td>
                           </tr>
                         ) : (
-                          rejLossRetailerRows.map((row, idx) => (
+                          filtered.map((row, idx) => (
                             <tr
                               key={row.retailer_id}
                               className="cursor-pointer hover:bg-red-50 border-b"
                               onClick={() => setRejLossDrilldownRetailer({ retailer_id: row.retailer_id, retailer_name: row.retailer_name })}
                             >
                               <td className="p-2">{idx + 1}</td>
-                              <td className="p-2 font-medium">{row.retailer_name}</td>
+                              <td className="p-2 font-medium">
+                                {row.retailer_name}
+                                {row.is_churned && (
+                                  <span className="ml-2 text-[10px] font-semibold text-gray-600 bg-gray-200 px-1.5 py-0.5 rounded">Churned</span>
+                                )}
+                              </td>
                               <td className="p-2 text-right">{row.rejection_qty}</td>
                               <td className="p-2 text-right">{row.supplied_qty}</td>
                               <td className="p-2 text-right">
@@ -21070,6 +21151,8 @@ export default function RetailerOrders() {
                         )}
                       </tbody>
                     </table>
+                      );
+                    })()}
                   </div>
                 )}
 

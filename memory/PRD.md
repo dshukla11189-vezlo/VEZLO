@@ -1,5 +1,16 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Rejection Loss modal: shop names, churned toggle, search
+- **Problems** (all three called out in the same user message):
+  1. Rows showed owner names (Chelaram, Maya Mane) instead of shop names for retailers that had been churned — because the main `retailers` state is seeded from `/api/retailers` which excludes churned, so the lookup fell back to `rej.retailer_name` (owner).
+  2. No way to hide churned retailers from the drilldown.
+  3. No search box — the admin had to scroll to find a specific retailer.
+- **Fix** (`pages/admin/RetailerOrders.js`, Rejection Loss Details modal):
+  - New state: `allRetailersWithChurned` lazy-fetched once per session when the modal opens (`GET /api/retailers?include_churned=true`). Used as the name-source so every retailer resolves to `company_name` (shop name).
+  - Each L1 row now carries an `is_churned` flag; a small gray "Churned" chip is rendered next to the shop name when true.
+  - Toolbar at the top of L1: pill toggle "All Retailers" / "All Retailers (Except Churned)" + a search input that filters the visible rows live by shop name. The breadcrumb below the title mirrors the toggle ("All Retailers" vs "All Retailers (Except Churned)"). Toolbar is hidden when the modal was opened via the single-retailer shortcut flow.
+- **Verified live** (Playwright, 14 Nov 2026): Modal opened → row 1 was "Chelaram" before and now reads "Puneri Fresh Mart" with a "Churned" chip; clicking "All Retailers (Except Churned)" dropped Puneri Fresh Mart / Shreenath Dairy / Poona General Stores / Balaji Agro Mart from the list and promoted Gautam GS to rank 1; typing "Puneri" in the search filtered the list to just Puneri Fresh Mart (139 rej qty, 79.9%, ₹3,530).
+
 ## Recent (Feb 2026) — "Select all" credit notes in the Record Invoice Payment modal
 - **Problem**: When applying credit notes against a pending invoice, the admin had to tick each CN one-by-one. Retailers with 20+ open CNs made this painful.
 - **Fix** (`pages/admin/RetailerOrders.js`, Record Invoice Payment modal): Added a single top-row checkbox labeled "Select all (X/total)" above the CN list. Toggling it on replaces `selectedCreditAdjustments` with every pending CN pre-filled at its full `pending_amount`; toggling off clears every CN selection. The checkbox renders with a native `indeterminate` state when only some CNs are picked individually. Hidden entirely when there is ≤ 1 pending CN (keeps the UI clean for small retailers).

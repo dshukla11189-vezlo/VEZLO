@@ -14601,12 +14601,12 @@ export default function RetailerOrders() {
                                 </PopoverContent>
                               </Popover>
                               {indent.status === 'pending' && (
-                                <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); openDispatchModal(indent); }}>
+                                <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); openDispatchModal(indent); }} data-testid={`indent-dispatch-btn-${indent.id}`}>
                                   <Truck size={14} className="mr-1" /> Dispatch
                                 </Button>
                               )}
                               {(indent.status === 'partial' || (indent.status === 'dispatched' && getIndentRemainingQtys(indent).length > 0)) && (
-                                <Button size="sm" variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-50" onClick={(e) => { e.stopPropagation(); openDispatchModal(indent, true); }}>
+                                <Button size="sm" variant="outline" className="border-amber-500 text-amber-700 hover:bg-amber-50" onClick={(e) => { e.stopPropagation(); openDispatchModal(indent, true); }} data-testid={`indent-dispatch-remaining-btn-${indent.id}`}>
                                   <Truck size={14} className="mr-1" /> Dispatch Remaining
                                 </Button>
                               )}

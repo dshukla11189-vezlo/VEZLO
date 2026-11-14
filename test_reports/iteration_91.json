@@ -1,0 +1,65 @@
+{
+  "summary": "Tested the plan-sourced Bulk Invoice (Zone header, Indents tab) on the backend with a new pytest file (6/6 pass) and on the frontend end to end with Playwright, using live data for 2026-11-14 and restoring it afterwards. What works: skip when there is no plan, partial invoice, delta-only re-invoice, skip when already fully invoiced, plan MRP override, plan products that are not on the indent are ignored, not_available is ignored, a 'Indent not found' row for unknown ids, 400 for an empty list, the new modal text and 'Re-invoice balance' badge, select-all and per-row checkboxes, multi-retailer zones (3/3 success), Credit Note auto-adjust on bulk invoices, the list refresh, single-row 'Create Dispatch & Generate Invoice' from plan autofill, no double invoice after a single dispatch, the thin zone headers with Qty/Avg, and no Bulk button on past dates. One HIGH bug: when the plan comes from Auto-Allocate, Bulk Invoice silently under-dispatches, because it matches plan rows to indent items by (product_id, variant_name) and Auto-Allocate usually gives a different variant name.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice",
+        "issue": "Plan rows are matched to indent items by (product_id, variant_name). The planner's Auto-Allocate assigns the product's pool variant (e.g. '500+ gm', '100+ gm', '200 gm Packet'), while indents often carry 'Pieces', 'Packets' or '50 gm Packet'. Multi-variant indents (Potato 1000+gm x3 + 500+gm x2) are allocated as one line (1000+gm x5). Result: planned products are silently dropped or capped. Reproduced on live data with a full auto-allocated plan: Sanmati 34/46 qty dispatched (Baby Corn, Cauliflower, Bottle Gourd, Coriander and Button Mushroom dropped), D Store 66/92, Anjali 46/56, Royal FM 17/19. The single-row Dispatch modal with the same plan dispatched Tamanna 166/166. On re-click the dropped items show the misleading message 'All planned qty already invoiced', so the user cannot tell anything was missed. The user's rule is a strict match by date + retailer + PRODUCT, not by variant.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": [
+      {
+        "endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice",
+        "issue": "invoiced_map and dispatched_map are keyed by variant_name. If a single-row dispatch substituted the variant (allowed by the dispatch modal, which keeps indent_variant_id), the bulk path can see that product as un-invoiced or un-dispatched and dispatch it again, as long as the plan variant equals the indent variant. Key these maps by product_id, or by the indent_variant_id item."
+      },
+      {
+        "endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice",
+        "issue": "invoiced_map counts every retailer_invoices doc for the day and does not exclude cancelled or deleted invoices, if the app has such a status or soft-delete. A dispatch that exists but has no invoice yet is not subtracted from the plan; only the indent-remaining cap prevents an over-dispatch."
+      },
+      {
+        "endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice",
+        "issue": "The skip reason 'All planned qty already invoiced' is also returned when no plan products match the indent (variant mismatch), or when the indent's remaining qty is 0 but the plan is uninvoiced. Return a separate reason for each case."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "Bulk Invoice modal",
+        "issues": [
+          "DialogContent data-testid='bulk-invoice-modal' is not found by Playwright's visible check (it resolved via role=dialog). Inner testids work.",
+          "Total Qty column shows the INDENT qty, not the planned qty that will actually be invoiced. Consider showing Planned / Remaining-to-invoice so the user knows what Bulk will send."
+        ]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_bulk_invoice_plan_e2e.py",
+    "/app/backend/tests/snapshot_restore_today.py",
+    "/app/test_reports/pytest/bulk_invoice_plan_e2e.xml"
+  ],
+  "action_items": [
+    "HIGH: In bulk_dispatch_and_invoice, match plan to indent by product_id (sum indent qty, dispatched qty and invoiced qty per product_id across variants). Use the plan row's variant and MRP for the dispatch line, and set indent_variant_id/indent_qty from the indent item, the same way the single-row dispatch modal autofill does. Planned products that are on the indent must not be dropped because of a variant-name mismatch ('Pieces' vs '500+ gm', '50 gm Packet' vs '100+ gm', multi-variant indents).",
+    "Return a separate skip reason when plan products don't match the indent or the indent is fully dispatched, instead of 'All planned qty already invoiced'.",
+    "Fix /app/backend/tests/test_bulk_invoice_plan_qty.py cleanup: it calls dispatch_plans.delete_one({plan_date, product_id}), which wipes the WHOLE product plan for ALL retailers today. Its save call also overwrites the product's plan doc with a single retailer. Snapshot and restore instead (see snapshot_restore_today.py)."
+  ],
+  "critical_code_review_comments": [
+    "retailer_portal.py is 13.5k lines and RetailerOrders.js is 25.6k lines, far over the size guideline. Extract bulk invoice into its own module or hook.",
+    "Bulk path variant keying (_vkey on variant_name) diverges from the frontend single-dispatch plan autofill, which uses product_id plus a weight-resolved match key. The two dispatch paths give different results for the same plan.",
+    "save_dispatch_plan replaces the entire product doc (all retailers). Any partial save from a script or test clobbers other retailers' plan lines."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_bulk_invoice_plan_e2e.py (new)",
+    "/app/backend/tests/snapshot_restore_today.py (new helper)",
+    "/app/frontend/src/pages/admin/RetailerOrders.js (added data-testid indent-dispatch-btn-{id} and indent-dispatch-remaining-btn-{id} to the row Dispatch buttons only)"
+  ],
+  "success_rate": {"backend": "6/6 pytest pass; 1 HIGH logic bug found in real-plan e2e (variant mismatch)", "frontend": "100% of UI flows tested work; the variant-mismatch under-dispatch shows up in the UI as an indent left 'partial'"},
+  "seed_data_creation": "None kept. Created temporary plans, dispatches and invoices for 2026-11-14 and restored everything with snapshot_restore_today.py: 6 dispatches and 6 invoices deleted, credit notes, indents and plans restored, 0 plans left. Side effect that cannot be undone: per-retailer invoice-number counters advanced (e.g. TAM -005, ROY -002, DSX -002).",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Today = 2026-11-14 (container UTC; IST is the same day before 18:30 UTC). There are 7 pending indents across zones: Pune South (Welcom), Pune West (Sanmati), Pune East 1 (Mataji, Royal FM, Anjali), Pune East 2 (D Store, Tamanna). There were 0 dispatch plans today before testing. Workflow: python /app/backend/tests/snapshot_restore_today.py snapshot, then build a realistic plan (GET /api/dispatch-plans?date=, auto-allocate each product with variants[0].planned_qty = sum of indent, then POST /api/dispatch-plans/save), test, then run the restore. The modal can be read via document.querySelector('[role=dialog]'). Clicking with force=True works. After the fix, retest Sanmati: plan 46 should give dispatched 46.",
+  "rca of the issue": "Root cause: bulk_dispatch_and_invoice builds plan_map, indent_qty_map, invoiced_map and dispatched_map keyed by (product_id, lower(variant_name)), then skips any plan key not in indent_qty_map (line ~1800). Dispatch Planning's auto-allocate (/api/dispatch-plans/auto-allocate) assigns retailers the product-level pool variant, not the indent's variant, so the keys differ. Repro: snapshot; for each product in GET /api/dispatch-plans?date=2026-11-14 set variants[0].planned_qty = total indent, auto-allocate, save; Bulk Invoice Pune West gives Success, but the dispatch has 13/18 items (34 of 46 qty) and the indent stays 'partial'; Bulk again gives 'All planned qty already invoiced'. Fix: aggregate by product_id and use the plan variant and MRP for the dispatch line."
+}

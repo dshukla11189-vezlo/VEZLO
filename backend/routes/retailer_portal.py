@@ -1702,9 +1702,6 @@ async def bulk_dispatch_and_invoice(
     # only touched once per bulk request.
     plans_today = await db.dispatch_plans.find({"plan_date": dispatch_day}, {"_id": 0}).to_list(5000)
 
-    def _vkey(name) -> str:
-        return (name or "").strip().lower()
-
     results = []
     for indent_id in input.indent_ids:
         indent = await db.retailer_indents.find_one({"id": indent_id}, {"_id": 0})
@@ -1719,10 +1716,15 @@ async def bulk_dispatch_and_invoice(
         retailer_id = indent.get("retailer_id")
         retailer_name = indent.get("retailer_name")
 
-        # 1) Aggregate the plan for THIS retailer by (product_id, variant_name).
-        #    - Skip products flagged "not_available" on the plan.
-        #    - Sum multi-line variants (add-another-variant) into one entry.
-        plan_map: dict[tuple, dict] = {}
+        # 1) Collect every plan row for THIS retailer today. Rows stay keyed
+        #    by their plan variant (so we can honour the planner's per-variant
+        #    MRP), but all the "how much is still due" aggregates are keyed by
+        #    product_id ONLY. The planner's Auto-Allocate assigns the pool
+        #    variant (e.g. "500+ gm"), which often differs from the indent's
+        #    variant ("Pieces", "Packets", "50 gm Packet", multi-variant
+        #    indents), so matching by variant_name would silently drop valid
+        #    plan rows (iteration_91 HIGH bug).
+        plan_entries: list[dict] = []
         for p in plans_today:
             if p.get("not_available"):
                 continue
@@ -1735,22 +1737,16 @@ async def bulk_dispatch_and_invoice(
                 qty = float(r.get("planned_qty") or 0)
                 if qty <= 0:
                     continue
-                vname = r.get("variant")
-                key = (pid, _vkey(vname))
-                if key in plan_map:
-                    plan_map[key]["planned_qty"] += qty
-                    # keep first-seen mrp/variant metadata
-                else:
-                    plan_map[key] = {
-                        "product_id": pid,
-                        "product_name": p.get("product_name") or "",
-                        "variant_id": r.get("variant_id") or None,
-                        "variant_name": vname,
-                        "planned_qty": qty,
-                        "plan_mrp": float(r.get("mrp") or 0),
-                    }
+                plan_entries.append({
+                    "product_id": pid,
+                    "product_name": p.get("product_name") or "",
+                    "variant_id": r.get("variant_id") or None,
+                    "variant_name": r.get("variant"),
+                    "planned_qty": qty,
+                    "plan_mrp": float(r.get("mrp") or 0),
+                })
 
-        if not plan_map:
+        if not plan_entries:
             results.append({
                 "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
                 "status": "skipped", "dispatch_id": None, "invoice_number": None,
@@ -1758,73 +1754,108 @@ async def bulk_dispatch_and_invoice(
             })
             continue
 
-        # 2) Already-invoiced qty for this retailer on this day, keyed by
-        #    (product_id, variant_name). Covers the "re-click after plan was
-        #    topped up" scenario by subtracting what's already on paper.
-        invoiced_map: dict[tuple, float] = {}
+        # Total planned qty per product_id (plan can carry multi-variant lines).
+        planned_total_by_pid: dict[str, float] = {}
+        for pe in plan_entries:
+            planned_total_by_pid[pe["product_id"]] = planned_total_by_pid.get(pe["product_id"], 0.0) + pe["planned_qty"]
+
+        # 2) Indent qty per product_id, plus the first indent item we saw for
+        #    each product (used for indent_variant_id / product_name on the
+        #    dispatch line so down-stream variant tracking stays intact).
+        indent_qty_by_pid: dict[str, float] = {}
+        indent_item_by_pid: dict[str, dict] = {}
+        for it in (indent.get("items") or []):
+            pid = it.get("product_id") or ""
+            if not pid:
+                continue
+            indent_qty_by_pid[pid] = indent_qty_by_pid.get(pid, 0.0) + float(it.get("quantity") or 0)
+            if pid not in indent_item_by_pid:
+                indent_item_by_pid[pid] = it
+
+        # 3) Already-invoiced qty for this retailer on this day, keyed by
+        #    product_id (variant-agnostic so variant swaps don't double-count).
+        invoiced_by_pid: dict[str, float] = {}
         async for inv in db.retailer_invoices.find(
             {"retailer_id": retailer_id},
-            {"_id": 0, "invoice_date": 1, "items": 1},
+            {"_id": 0, "invoice_date": 1, "items": 1, "status": 1},
         ):
             inv_day = str(inv.get("invoice_date") or "")[:10]
             if inv_day != dispatch_day:
                 continue
             for it in (inv.get("items") or []):
-                k = (it.get("product_id") or "", _vkey(it.get("variant_name")))
-                # supplied_qty is the dispatched qty before rejection; it
-                # matches what `remaining` should subtract against.
+                pid = it.get("product_id") or ""
+                if not pid:
+                    continue
                 raw = it.get("supplied_qty") if it.get("supplied_qty") is not None else it.get("quantity")
-                invoiced_map[k] = invoiced_map.get(k, 0.0) + float(raw or 0)
+                invoiced_by_pid[pid] = invoiced_by_pid.get(pid, 0.0) + float(raw or 0)
 
-        # 3) Already-dispatched qty for THIS indent (cap so we never exceed
-        #    the indent's own remaining quantity per product+variant).
+        # 4) Already-dispatched qty for THIS indent, keyed by product_id, so
+        #    we also respect the indent's own cap (indent_qty - dispatched).
         indent_dispatches = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(200)
-        dispatched_map: dict[tuple, float] = {}
+        dispatched_by_pid: dict[str, float] = {}
         for d in indent_dispatches:
             for it in (d.get("items") or []):
-                k = (it.get("product_id") or "", _vkey(it.get("variant_name")))
-                dispatched_map[k] = dispatched_map.get(k, 0.0) + float(it.get("supplied_qty") or 0)
+                pid = it.get("product_id") or ""
+                if not pid:
+                    continue
+                dispatched_by_pid[pid] = dispatched_by_pid.get(pid, 0.0) + float(it.get("supplied_qty") or 0)
 
-        # 4) Indent qty per (product_id, variant_name). Plan entries not
-        #    present on the indent are skipped (prevents 409 follow-up errors).
-        indent_qty_map: dict[tuple, float] = {}
-        for it in (indent.get("items") or []):
-            k = (it.get("product_id") or "", _vkey(it.get("variant_name")))
-            indent_qty_map[k] = indent_qty_map.get(k, 0.0) + float(it.get("quantity") or 0)
+        # 5) Compute the dispatch budget per product_id.
+        #    budget = min(planned_total - invoiced, indent_qty - dispatched)
+        budget_by_pid: dict[str, float] = {}
+        pids_not_on_indent: list[str] = []
+        for pid, planned_total in planned_total_by_pid.items():
+            if pid not in indent_qty_by_pid:
+                pids_not_on_indent.append(pid)
+                continue
+            remaining_plan = planned_total - invoiced_by_pid.get(pid, 0.0)
+            indent_remaining = indent_qty_by_pid[pid] - dispatched_by_pid.get(pid, 0.0)
+            budget = min(remaining_plan, indent_remaining)
+            if budget > _QTY_EPS:
+                budget_by_pid[pid] = budget
 
-        # 5) Build dispatch items: dispatch_qty = min(plan - invoiced, indent_remaining)
+        # Count plan entries per product_id (to decide single-variant vs multi-variant split).
+        pe_count_by_pid: dict[str, int] = {}
+        for pe in plan_entries:
+            pe_count_by_pid[pe["product_id"]] = pe_count_by_pid.get(pe["product_id"], 0) + 1
+
+        # 6) Build dispatch lines. One line per plan entry, qty is the plan
+        #    entry's proportional share of the product budget (keeps the
+        #    planner's per-variant MRP distinct on the dispatch + invoice).
         dispatch_items: list[RetailerDispatchItem] = []
         missing_mrp_names: list[str] = []
-        for pe in plan_map.values():
-            k = (pe["product_id"], _vkey(pe["variant_name"]))
-            if k not in indent_qty_map:
-                # Plan has a product that isn't on this retailer's indent -
-                # silently skip to avoid a follow-up-dispatch 409 later.
+        for pe in plan_entries:
+            pid = pe["product_id"]
+            remaining_budget = budget_by_pid.get(pid, 0.0)
+            if remaining_budget <= _QTY_EPS:
                 continue
-            remaining_from_plan = pe["planned_qty"] - invoiced_map.get(k, 0.0)
-            if remaining_from_plan <= _QTY_EPS:
-                continue
-            indent_remaining = indent_qty_map[k] - dispatched_map.get(k, 0.0)
-            if indent_remaining <= _QTY_EPS:
-                continue
-            qty_to_dispatch = min(remaining_from_plan, indent_remaining)
+            total_planned = planned_total_by_pid[pid]
+            # Single-variant case (overwhelmingly common): full budget goes to
+            # that line. Multi-variant case: proportional split.
+            if pe_count_by_pid.get(pid, 0) == 1 or total_planned <= _QTY_EPS:
+                qty_to_dispatch = remaining_budget
+            else:
+                share = pe["planned_qty"] / total_planned
+                qty_to_dispatch = min(round(share * remaining_budget, 3), remaining_budget)
             if qty_to_dispatch <= _QTY_EPS:
                 continue
-            mrp = pe["plan_mrp"] or _lookup_mrp(pe["product_id"], pe["variant_id"] or "")
+            mrp = pe["plan_mrp"] or _lookup_mrp(pid, pe["variant_id"] or "")
             if mrp <= 0:
-                missing_mrp_names.append(pe["product_name"] or pe["product_id"])
+                missing_mrp_names.append(pe["product_name"] or pid)
                 continue
+            indent_it = indent_item_by_pid.get(pid, {})
             dispatch_items.append(RetailerDispatchItem(
-                product_id=pe["product_id"],
-                product_name=pe["product_name"] or "",
-                variant_id=pe["variant_id"] or None,
+                product_id=pid,
+                product_name=pe["product_name"] or indent_it.get("product_name") or "",
+                variant_id=pe["variant_id"] or None,                             # plan variant (planner's intent)
                 variant_name=pe["variant_name"],
-                indent_variant_id=pe["variant_id"] or None,
-                indent_qty=indent_qty_map[k],
+                indent_variant_id=indent_it.get("variant_id") or None,           # keep link to indent variant
+                indent_qty=indent_qty_by_pid[pid],
                 supplied_qty=qty_to_dispatch,
                 mrp=mrp,
                 total_value=qty_to_dispatch * mrp,
             ))
+            budget_by_pid[pid] = max(0.0, remaining_budget - qty_to_dispatch)
 
         if missing_mrp_names:
             results.append({
@@ -1836,11 +1867,16 @@ async def bulk_dispatch_and_invoice(
             continue
 
         if not dispatch_items:
-            # Plan fully invoiced already (or plan products not on this indent).
+            # Distinguish "plan products aren't on this indent" from
+            # "plan fully invoiced" so staff can tell what happened.
+            if pids_not_on_indent and not any(pid in indent_qty_by_pid for pid in planned_total_by_pid):
+                err_msg = "Dispatch plan has no products matching this indent"
+            else:
+                err_msg = "All planned qty already invoiced"
             results.append({
                 "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
                 "status": "skipped", "dispatch_id": None, "invoice_number": None,
-                "error": "All planned qty already invoiced",
+                "error": err_msg,
             })
             continue
 

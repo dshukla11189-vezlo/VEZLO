@@ -76,11 +76,13 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
           type="number"
           min="0"
           step="1"
-          value={retailer.crate_count ? retailer.crate_count : ''}
+          value={retailer.crate_count === null || retailer.crate_count === undefined ? '' : retailer.crate_count}
           disabled={isReadOnly}
           onChange={(e) => {
             const raw = e.target.value;
-            const parsed = raw === '' ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+            // Empty string = blank (user hasn't decided yet). We keep this
+            // distinct from 0 so the Print guard can detect it.
+            const parsed = raw === '' ? null : Math.max(0, parseInt(raw, 10) || 0);
             onCrateChange(retailer.retailer_id, parsed);
           }}
           placeholder=""
@@ -328,7 +330,8 @@ const RoutePlan = ({ userRole = 'admin' }) => {
     scheduleAutoSave();
   };
 
-  // Handle inline crate-count edit for a retailer
+  // Handle inline crate-count edit for a retailer. `newCrateCount` is
+  // either a non-negative integer OR null (blank).
   const handleCrateChange = (retailerId, newCrateCount) => {
     setRoutePlan(prev => {
       if (!prev) return prev;
@@ -337,6 +340,7 @@ const RoutePlan = ({ userRole = 'admin' }) => {
         const idx = zone.retailers.findIndex(r => r.retailer_id === retailerId);
         if (idx !== -1) {
           zone.retailers[idx] = { ...zone.retailers[idx], crate_count: newCrateCount };
+          // Zone total treats blank (null) as 0 for the chip display.
           zone.total_crates = zone.retailers.reduce((sum, r) => sum + (r.crate_count || 0), 0);
           break;
         }
@@ -504,12 +508,33 @@ const RoutePlan = ({ userRole = 'admin' }) => {
     }
   };
 
+  // Returns the list of retailer names in `zones` whose crate count is
+  // still blank (null/undefined). 0 is treated as a valid explicit value.
+  const findRetailersWithBlankCrates = (zones) => {
+    const blank = [];
+    for (const z of zones) {
+      for (const r of z.retailers) {
+        if (r.crate_count === null || r.crate_count === undefined) {
+          blank.push(`${r.retailer_name} (${z.zone_name})`);
+        }
+      }
+    }
+    return blank;
+  };
+
   // Print a single zone's summary table (current zone only).
   const handleZonePrint = (zoneIndex) => {
     if (!routePlan) return;
     const zone = routePlan.zones[zoneIndex];
     if (!zone || zone.retailers.length === 0) {
       toast.error('No retailers in this zone to print');
+      return;
+    }
+    const blank = findRetailersWithBlankCrates([zone]);
+    if (blank.length > 0) {
+      const preview = blank.slice(0, 3).join(', ');
+      const extra = blank.length > 3 ? ` and ${blank.length - 3} more` : '';
+      toast.error(`Fill crate count before printing — blank for: ${preview}${extra}`);
       return;
     }
     const content = buildPrintHtml(routePlan.date, [zone]);
@@ -576,7 +601,7 @@ const RoutePlan = ({ userRole = 'admin' }) => {
                     <td>${r.retailer_name}</td>
                     <td>${r.area || '-'}</td>
                     <td class="center">${r.qty}</td>
-                    <td class="center">${r.crate_count || ''}</td>
+                    <td class="center">${r.crate_count !== null && r.crate_count !== undefined ? r.crate_count : ''}</td>
                     <td>${r.assigned_to_name || 'Unassigned'}</td>
                   </tr>
                 `).join('')}
@@ -616,6 +641,13 @@ const RoutePlan = ({ userRole = 'admin' }) => {
   const handlePrint = () => {
     if (!routePlan || routePlan.zones.length === 0) {
       toast.error('No data to print');
+      return;
+    }
+    const blank = findRetailersWithBlankCrates(routePlan.zones);
+    if (blank.length > 0) {
+      const preview = blank.slice(0, 3).join(', ');
+      const extra = blank.length > 3 ? ` and ${blank.length - 3} more` : '';
+      toast.error(`Fill crate count before printing — blank for: ${preview}${extra}`);
       return;
     }
     openPrintWindow(buildPrintHtml(routePlan.date, routePlan.zones));

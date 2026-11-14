@@ -24,7 +24,7 @@ class RetailerInRoute(BaseModel):
     retailer_name: str
     area: str
     qty: float
-    crate_count: int
+    crate_count: Optional[int] = None
     assigned_to: Optional[str] = None
     assigned_to_name: Optional[str] = None
     order: int
@@ -218,7 +218,7 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             continue  # Skip retailers with no qty
         
         crate_count = calculate_crate_count(total_qty)
-        
+
         if zone_name not in zones_data:
             zones_data[zone_name] = {
                 "zone_name": zone_name,
@@ -226,18 +226,21 @@ async def generate_route_plan_from_indents(date: str) -> dict:
                 "total_qty": 0,
                 "total_crates": 0
             }
-        
+
         zones_data[zone_name]["retailers"].append({
             "retailer_id": retailer_id,
             "retailer_name": data.get("name") or retailer_info.get("company_name", "Unknown"),
             "area": area,
             "qty": total_qty,
-            "crate_count": crate_count,
+            # None = user hasn't entered a crate count yet (blank). We
+            # explicitly distinguish this from 0 so the Print guard can
+            # block when any row is still blank.
+            "crate_count": None,
             "assigned_to": assigned_to,
             "assigned_to_name": assigned_to_name,
             "order": len(zones_data[zone_name]["retailers"]) + 1
         })
-        
+
         zones_data[zone_name]["total_qty"] += total_qty
         zones_data[zone_name]["total_crates"] += crate_count
     

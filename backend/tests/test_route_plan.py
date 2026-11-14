@@ -69,18 +69,18 @@ class TestRoutePlanGet:
                     assert field in r_item, f"Missing '{field}' in retailer: {r_item}"
 
     def test_crate_count_math(self, auth_headers):
-        """Freshly generated route plan now defaults crate_count to 0 (blank).
+        """Freshly generated route plan now emits crate_count=None (blank).
 
         Users enter crate counts manually per retailer on the UI; saved plans
         preserve whatever was typed, but the GET (non-saved) response must
-        emit 0 for every retailer and 0 for the zone total.
+        emit a blank (None) crate for every retailer and 0 for the zone total.
         """
         r = requests.get(f"{BASE_URL}/api/route-plan?date={TEST_DATE}&regenerate=true", headers=auth_headers, timeout=30)
         data = r.json()
         for zone in data.get("zones", []):
             for r_item in zone["retailers"]:
-                assert r_item["crate_count"] == 0, (
-                    f"Retailer {r_item['retailer_name']}: expected crate_count=0 (blank default), "
+                assert r_item["crate_count"] in (None, 0), (
+                    f"Retailer {r_item['retailer_name']}: expected blank (null/0) crate_count, "
                     f"got {r_item['crate_count']}"
                 )
             assert zone["total_crates"] == 0, (

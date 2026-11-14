@@ -1,5 +1,16 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Route Plan: Print guard + null-crate distinction, historical lookup
+- **Print guard**: both the global "Print" button and each zone's "Print" button now refuse to open the print window when **any retailer in the scope has a blank crate count**, and surface a toast listing the offending retailer(s): e.g. *"Fill crate count before printing — blank for: Anjali Supermarket, Handewadi (Pune East 1), ..."*. 0 is treated as a **valid explicit value** per the user's instruction (a retailer can legitimately need 0 crates).
+- **Null vs 0 distinction**:
+  - Backend `routes/route_plan.py` → `RetailerInRoute.crate_count` is now `Optional[int] = None`. Freshly generated plans emit `crate_count=None` (true blank) for every retailer.
+  - Frontend `RoutePlan.js` → Crates input treats empty string as `null` (not 0); the guard only fires on `null/undefined`; zone totals still sum `(r.crate_count || 0)`.
+- **Historical view**: already supported by the existing `GET /api/route-plan?date=YYYY-MM-DD` — saved per-date documents in `route_plans` are the single source of truth. Changing the date picker on the Route Plan tab pulls whatever was saved/autosaved for that date; if nothing was saved, retailers come back with blank crates so the admin can fill them in retrospectively.
+- **Testing**:
+  - cURL: Fresh generate returns `crate_count=None` per retailer; after save with `crate_count=7` on one retailer, GET returns `7` for that row and `None` for the others — null persists cleanly through the Pydantic model.
+  - Playwright: Clicking the Pune East 1 Print button with all three retailer crates blank raised the exact toast message; after typing 4 in each cell, the Total Crates chip went to 12 and the subsequent Print click no longer triggered a guard toast.
+- **Test file update**: `tests/test_route_plan.py::test_crate_count_math` now accepts `crate_count in (None, 0)` on a freshly regenerated plan.
+
 ## Recent (Feb 2026) — Route Plan: editable crates, zone Print/Save, auto-save, column reorder
 - **Problem**: Route Plan auto-computed crate counts at `ceil(qty/30)` with Crates stuck as the right-most column (off-screen on most laptops) and no way to override. There was only one global Save/Print at the top.
 - **Fix**:

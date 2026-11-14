@@ -23324,6 +23324,43 @@ export default function RetailerOrders() {
                     <p className="text-xs text-purple-600 mb-2">
                       Select credit notes to apply against this payment
                     </p>
+                    {pendingCreditNotesForPayment.length > 1 && (() => {
+                      const totalCount = pendingCreditNotesForPayment.length;
+                      const selectedCount = pendingCreditNotesForPayment.filter(cn =>
+                        selectedCreditAdjustments.some(adj => adj.credit_note_id === cn.id && adj.amount > 0)
+                      ).length;
+                      const allSelected = selectedCount === totalCount;
+                      const noneSelected = selectedCount === 0;
+                      const indeterminate = !allSelected && !noneSelected;
+                      return (
+                        <label className="flex items-center gap-2 mb-2 px-1 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            ref={el => { if (el) el.indeterminate = indeterminate; }}
+                            checked={allSelected}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                // Select every available credit note at its full pending amount.
+                                setSelectedCreditAdjustments(
+                                  pendingCreditNotesForPayment.map(cn => ({
+                                    credit_note_id: cn.id,
+                                    credit_note_number: cn.credit_note_number,
+                                    amount: cn.pending_amount || cn.amount,
+                                  }))
+                                );
+                              } else {
+                                setSelectedCreditAdjustments([]);
+                              }
+                            }}
+                            className="w-4 h-4 text-purple-600 rounded focus:ring-purple-500"
+                            data-testid="select-all-credit-notes"
+                          />
+                          <span className="text-xs font-semibold text-purple-800">
+                            Select all ({selectedCount}/{totalCount})
+                          </span>
+                        </label>
+                      );
+                    })()}
                     <div className="space-y-2 max-h-40 overflow-y-auto">
                       {pendingCreditNotesForPayment.map((cn) => {
                         const existingAdj = selectedCreditAdjustments.find(adj => adj.credit_note_id === cn.id);

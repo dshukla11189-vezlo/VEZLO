@@ -1,5 +1,10 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — "Select all" credit notes in the Record Invoice Payment modal
+- **Problem**: When applying credit notes against a pending invoice, the admin had to tick each CN one-by-one. Retailers with 20+ open CNs made this painful.
+- **Fix** (`pages/admin/RetailerOrders.js`, Record Invoice Payment modal): Added a single top-row checkbox labeled "Select all (X/total)" above the CN list. Toggling it on replaces `selectedCreditAdjustments` with every pending CN pre-filled at its full `pending_amount`; toggling off clears every CN selection. The checkbox renders with a native `indeterminate` state when only some CNs are picked individually. Hidden entirely when there is ≤ 1 pending CN (keeps the UI clean for small retailers).
+- **Verified live** (Playwright, 14 Nov 2026): Jai Bhawani Traders Mundhwa invoice JAI-INV-30OCT2026-001 → 22 pending CNs. Modal opened with "Select all (0/22)"; one click flipped to "Select all (22/22)", every CN row became ticked, each was pre-filled with its individual pending amount (e.g. CN-JAI-1141 pre-filled ₹28 of ₹28), and the Total Credit Applied chip read ₹668.
+
 ## Recent (Feb 2026) — Zone header colours consistent across Indent / Dispatch / Invoice
 - **Problem**: The zone-header map only recognised the canonical names `Pune Central / East / South / West`, so any sub-zone in the retailer data (`Pune East 1`, `Pune East 2`, `Pune South 1`, `Pune North`) fell through to the gray fallback and every sub-zone looked identical across the Indents, Dispatches, and Invoices tabs.
 - **Fix** (`pages/admin/RetailerOrders.js`): Added `zoneBgClass(zoneName)` — honours the explicit `ZONE_BG` map for the four canonical zones, otherwise hashes the zone string and picks a stable class from a 10-colour palette (sky / emerald / amber / rose / cyan / fuchsia / lime / indigo / pink / teal). All three tabs now call `zoneBgClass(zone)` instead of `ZONE_BG[zone] || gray`, so the same zone renders in the same colour everywhere.

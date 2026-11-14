@@ -49,47 +49,55 @@ export default function Attendance() {
     setAttendance(prev => prev.map(record => {
       if (record.labour_id === labourId) {
         const updated = { ...record, [field]: value };
-        // Reset overtime if not present
-        if (!updated.present) {
-          updated.overtime_hours = 0;
-          updated.retail_hours = 0;
-          updated.qc_hours = 0;
-          updated.retail_ot_hours = 0;
-          updated.qc_ot_hours = 0;
-        }
-        
-        // Auto-fill remaining hours for vertical split
-        const workingHrs = updated.working_hours || 9;
-        if (field === 'retail_hours') {
-          // When retail hours changed, auto-fill QC with remainder
-          const retailVal = parseFloat(value) || 0;
-          updated.qc_hours = Math.max(0, workingHrs - retailVal);
-        } else if (field === 'qc_hours') {
-          // When QC hours changed, auto-fill retail with remainder
-          const qcVal = parseFloat(value) || 0;
-          updated.retail_hours = Math.max(0, workingHrs - qcVal);
-        } else if (field === 'working_hours') {
-          // When working hours changed, adjust retail to match (keep QC, adjust retail)
-          const newWorkingHrs = parseFloat(value) || 9;
-          const currentQc = parseFloat(updated.qc_hours) || 0;
-          updated.retail_hours = Math.max(0, newWorkingHrs - currentQc);
-        }
-        
+
         // Auto-calculate total overtime from retail + qc OT
         if (field === 'retail_ot_hours' || field === 'qc_ot_hours') {
           updated.overtime_hours = (parseFloat(updated.retail_ot_hours) || 0) + (parseFloat(updated.qc_ot_hours) || 0);
+
+          // OT > 0 on an Absent row auto-flips to Present WITHOUT touching
+          // regular hours (user asked: regular stays 0 until they set it).
+          if (!updated.present && updated.overtime_hours > 0) {
+            updated.present = true;
+            updated.working_hours = 0;
+            updated.retail_hours = 0;
+            updated.qc_hours = 0;
+            updated.paid_leave = false;
+          }
+        } else if (!updated.present) {
+          // Absent row: regular-hours fields are disabled anyway, but keep
+          // them pinned to 0 so stale values don't leak into the payload.
+          updated.working_hours = 0;
+          updated.retail_hours = 0;
+          updated.qc_hours = 0;
         }
-        
-        // Ensure retail + qc hours don't exceed working hours
-        const totalVerticalHours = (parseFloat(updated.retail_hours) || 0) + (parseFloat(updated.qc_hours) || 0);
-        if (totalVerticalHours > workingHrs) {
+
+        // Auto-fill remaining hours for vertical split (only meaningful when
+        // the labour actually has regular hours).
+        const workingHrs = updated.working_hours || 9;
+        if (updated.present && (updated.working_hours || 0) > 0) {
           if (field === 'retail_hours') {
-            updated.retail_hours = Math.max(0, workingHrs - (parseFloat(updated.qc_hours) || 0));
+            const retailVal = parseFloat(value) || 0;
+            updated.qc_hours = Math.max(0, workingHrs - retailVal);
           } else if (field === 'qc_hours') {
-            updated.qc_hours = Math.max(0, workingHrs - (parseFloat(updated.retail_hours) || 0));
+            const qcVal = parseFloat(value) || 0;
+            updated.retail_hours = Math.max(0, workingHrs - qcVal);
+          } else if (field === 'working_hours') {
+            const newWorkingHrs = parseFloat(value) || 9;
+            const currentQc = parseFloat(updated.qc_hours) || 0;
+            updated.retail_hours = Math.max(0, newWorkingHrs - currentQc);
+          }
+
+          // Ensure retail + qc hours don't exceed working hours
+          const totalVerticalHours = (parseFloat(updated.retail_hours) || 0) + (parseFloat(updated.qc_hours) || 0);
+          if (totalVerticalHours > workingHrs) {
+            if (field === 'retail_hours') {
+              updated.retail_hours = Math.max(0, workingHrs - (parseFloat(updated.qc_hours) || 0));
+            } else if (field === 'qc_hours') {
+              updated.qc_hours = Math.max(0, workingHrs - (parseFloat(updated.retail_hours) || 0));
+            }
           }
         }
-        
+
         return updated;
       }
       return record;
@@ -186,7 +194,7 @@ export default function Attendance() {
         labour_id: a.labour_id,
         labour_name: a.labour_name,
         present: a.present,
-        working_hours: a.present ? (a.working_hours || 9) : 0,
+        working_hours: a.present ? (a.working_hours ?? 9) : 0,
         overtime_hours: a.overtime_hours || 0,
         retail_hours: a.retail_hours || 0,
         qc_hours: a.qc_hours || 0,
@@ -216,8 +224,8 @@ export default function Attendance() {
   const presentCount = attendance.filter(a => a.present).length;
   const absentCount = attendance.length - presentCount;
   const paidLeaveCount = attendance.filter(a => !a.present && a.paid_leave).length;
-  const totalWorkingHours = attendance.reduce((sum, a) => sum + (a.present ? (a.working_hours || 9) : 0), 0);
-  const totalOvertimeHours = attendance.reduce((sum, a) => sum + (a.present ? a.overtime_hours : 0), 0);
+  const totalWorkingHours = attendance.reduce((sum, a) => sum + (a.present ? (a.working_hours ?? 9) : 0), 0);
+  const totalOvertimeHours = attendance.reduce((sum, a) => sum + (a.overtime_hours || 0), 0);
 
   const formatDate = (dateStr) => {
     if (!dateStr) return '';
@@ -414,7 +422,7 @@ export default function Attendance() {
                             step="0.5"
                             min="0"
                             max="24"
-                            value={record.present ? (record.working_hours || 9) : ''}
+                            value={record.present ? (record.working_hours ?? '') : ''}
                             onChange={(e) => updateAttendance(record.labour_id, 'working_hours', parseFloat(e.target.value) || 0)}
                             disabled={!record.present || !isToday}
                             className={`w-14 h-8 text-center mx-auto text-xs ${(!record.present || !isToday) ? 'bg-gray-100 cursor-not-allowed' : ''}`}
@@ -460,10 +468,10 @@ export default function Attendance() {
                             type="number"
                             step="0.5"
                             min="0"
-                            value={record.present ? (record.retail_ot_hours || '') : ''}
+                            value={record.retail_ot_hours || ''}
                             onChange={(e) => updateAttendance(record.labour_id, 'retail_ot_hours', parseFloat(e.target.value) || 0)}
-                            disabled={!record.present || !isToday}
-                            className={`w-14 h-8 text-center mx-auto text-xs border-blue-200 ${(!record.present || !isToday) ? 'bg-gray-100 cursor-not-allowed' : ''}`}
+                            disabled={!isToday}
+                            className={`w-14 h-8 text-center mx-auto text-xs border-blue-200 ${!isToday ? 'bg-gray-100 cursor-not-allowed' : ''}`}
                             placeholder="0"
                             data-testid={`retail-ot-${record.labour_id}`}
                           />
@@ -473,10 +481,10 @@ export default function Attendance() {
                             type="number"
                             step="0.5"
                             min="0"
-                            value={record.present ? (record.qc_ot_hours || '') : ''}
+                            value={record.qc_ot_hours || ''}
                             onChange={(e) => updateAttendance(record.labour_id, 'qc_ot_hours', parseFloat(e.target.value) || 0)}
-                            disabled={!record.present || !isToday}
-                            className={`w-14 h-8 text-center mx-auto text-xs border-purple-200 ${(!record.present || !isToday) ? 'bg-gray-100 cursor-not-allowed' : ''}`}
+                            disabled={!isToday}
+                            className={`w-14 h-8 text-center mx-auto text-xs border-purple-200 ${!isToday ? 'bg-gray-100 cursor-not-allowed' : ''}`}
                             placeholder="0"
                             data-testid={`qc-ot-${record.labour_id}`}
                           />

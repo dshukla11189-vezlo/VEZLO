@@ -1,5 +1,20 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Overtime hours now accepted on Absent / 0-regular-hour rows
+- **Problem**: on the Attendance screens (staff `/staff/attendance` and admin `LaborCosts`), the Retail OT and QC OT inputs were disabled whenever a labour was marked Absent, so staff couldn't log a short OT session for someone who didn't put in a regular shift.
+- **Fix**:
+  - **Frontend** (`pages/staff/Attendance.js`, `pages/admin/LaborCosts.js`):
+    - Retail OT / QC OT inputs are no longer gated by `record.present`; they stay editable on any row.
+    - `updateAttendance` now auto-flips the row to **Present** the moment `retail_ot_hours + qc_ot_hours > 0` on an Absent row — but **keeps `working_hours=0, retail_hours=0, qc_hours=0`** so the "OT without regular hours" state is preserved until the user explicitly sets regular hours.
+    - Fixed a latent display bug where `working_hours || 9` coerced an explicit 0 into 9; replaced with `?? ''` in the input and `?? 9` in the totals.
+    - `saveAttendance` payload now sends `working_hours ?? 9` so an explicit 0 is preserved on the wire.
+  - **Backend** (`routes/labour.py` single + bulk endpoints):
+    - Validation `present=True && working_hours<=0` now passes when `overtime_hours > 0` (OT-only workday). Error message updated to "working hours > 0 (or log overtime hours)".
+- **Verification** (preview, 14 Nov 2026):
+  - `POST /labour-attendance/bulk` with `present=true, working_hours=0, overtime_hours=2, retail_ot_hours=2, daily_rate=400, overtime_rate=88.8` -> 200 OK, stored `retail_payment=177.6, total_payment=177.6`.
+  - Same payload with `overtime_hours=0` -> 400 (guardrail intact).
+  - Playwright: typing 2 into Anand Mangle's Retail OT box flipped Present chip to green, OT HRS cell -> 2, Working Hrs stayed at 0, header Overtime Hrs -> 2.0.
+
 ## Recent (Feb 2026) — Bulk Invoice now respects Dispatch Planning (partial + resumable)
 - **Problem**: the original `POST /api/retailer-indents/bulk-dispatch-invoice` dispatched the *entire indent quantity* for every selected retailer. Users wanted it to honour the `dispatch_plans` collection instead so that an admin could plan partial deliveries and the bulk button would only invoice what was actually planned (and re-clicking later would pick up any newly-added planned qty).
 - **Fix** (`backend/routes/retailer_portal.py::bulk_dispatch_and_invoice`):

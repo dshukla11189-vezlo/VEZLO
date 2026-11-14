@@ -522,9 +522,11 @@ async def save_labour_attendance(
 ):
     """Save or update attendance for a labourer on a specific date
 
-    Validation: a labourer marked ``present=True`` must have working_hours > 0.
-    - blank / null -> defaults to 9
-    - explicit 0  -> HTTP 400 so the row has to be corrected or Present unticked
+    Validation: a labourer marked ``present=True`` must have working_hours > 0
+    unless overtime_hours > 0 (OT-only day - regular hours stay 0 explicitly).
+    - blank / null working_hours -> defaults to 9
+    - explicit 0 + no OT          -> HTTP 400 so the row has to be corrected
+    - explicit 0 + OT > 0         -> accepted (OT-only workday)
     """
     date = attendance_data.get("date")
     labour_id = attendance_data.get("labour_id")
@@ -532,16 +534,22 @@ async def save_labour_attendance(
     present = attendance_data.get("present", False)
     paid_leave = attendance_data.get("paid_leave", False)
 
-    # Reject Present + explicit 0 hours (blank is fine - resolves to 9 below).
+    # Reject Present + explicit 0 hours (blank is fine - resolves to 9 below),
+    # UNLESS the row has overtime_hours > 0 (OT-only day).
     raw_wh = attendance_data.get("working_hours", None)
-    if present and raw_wh is not None:
+    raw_ot = attendance_data.get("overtime_hours", 0)
+    try:
+        ot_val = float(raw_ot or 0)
+    except (TypeError, ValueError):
+        ot_val = 0.0
+    if present and raw_wh is not None and ot_val <= 0:
         try:
             if float(raw_wh) <= 0:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"Labourer {labour_name or labour_id} marked Present must have working hours > 0. "
-                        "Blank defaults to 9; set a value greater than 0 or uncheck Present."
+                        f"Labourer {labour_name or labour_id} marked Present must have working hours > 0 "
+                        "(or log overtime hours). Blank defaults to 9; set a value greater than 0 or uncheck Present."
                     ),
                 )
         except (TypeError, ValueError):
@@ -659,9 +667,11 @@ async def save_bulk_labour_attendance(
 ):
     """Save multiple attendance records at once
 
-    Validation: every record with ``present=True`` must have working_hours > 0.
+    Validation: every record with ``present=True`` must have working_hours > 0
+    unless overtime_hours > 0 (OT-only workday).
     - blank / null -> defaults to 9
-    - explicit 0  -> HTTP 400 for the whole batch so partial writes don't happen
+    - explicit 0 + no OT  -> HTTP 400 for the whole batch so partial writes don't happen
+    - explicit 0 + OT > 0 -> accepted
     """
     date = data.get("date")
     records = data.get("records", [])
@@ -671,7 +681,12 @@ async def save_bulk_labour_attendance(
     for record in records:
         if record.get("present", False):
             raw_wh = record.get("working_hours", None)
-            if raw_wh is not None:
+            raw_ot = record.get("overtime_hours", 0)
+            try:
+                ot_val = float(raw_ot or 0)
+            except (TypeError, ValueError):
+                ot_val = 0.0
+            if raw_wh is not None and ot_val <= 0:
                 try:
                     if float(raw_wh) <= 0:
                         invalid.append(record.get("labour_name") or record.get("labour_id") or "?")
@@ -681,7 +696,7 @@ async def save_bulk_labour_attendance(
         raise HTTPException(
             status_code=400,
             detail=(
-                "Present labourers must have working hours > 0. "
+                "Present labourers must have working hours > 0 (or log overtime hours). "
                 "Blank defaults to 9; set a value greater than 0 or uncheck Present. "
                 f"Invalid rows: {', '.join(invalid)}"
             ),

@@ -502,48 +502,54 @@ export default function LaborCosts() {
     setAttendance(prev => prev.map(record => {
       if (record.labour_id === labourId) {
         const updated = { ...record, [field]: value };
-        if (!updated.present) {
-          updated.overtime_hours = 0;
+
+        // Auto-calculate total overtime from retail + qc OT
+        if (field === 'retail_ot_hours' || field === 'qc_ot_hours') {
+          updated.overtime_hours = (parseFloat(updated.retail_ot_hours) || 0) + (parseFloat(updated.qc_ot_hours) || 0);
+
+          // OT > 0 on an Absent row auto-flips to Present WITHOUT touching
+          // regular hours (user asked: regular stays 0 until they set it).
+          if (!updated.present && updated.overtime_hours > 0) {
+            updated.present = true;
+            updated.working_hours = 0;
+            updated.retail_hours = 0;
+            updated.qc_hours = 0;
+            updated.paid_leave = false;
+          }
+        } else if (!updated.present) {
           updated.working_hours = 0;
           updated.retail_hours = 0;
           updated.qc_hours = 0;
-          updated.retail_ot_hours = 0;
-          updated.qc_ot_hours = 0;
         }
+
         // Can't have paid leave if present
         if (updated.present) {
           updated.paid_leave = false;
         }
-        
-        // Auto-fill remaining hours for vertical split
+
+        // Auto-fill remaining hours for vertical split (only when there are regular hours)
         const workingHrs = updated.working_hours || 9;
-        if (field === 'retail_hours') {
-          // When retail hours changed, auto-fill QC with remainder
-          const retailVal = parseFloat(value) || 0;
-          updated.qc_hours = Math.max(0, workingHrs - retailVal);
-        } else if (field === 'qc_hours') {
-          // When QC hours changed, auto-fill retail with remainder
-          const qcVal = parseFloat(value) || 0;
-          updated.retail_hours = Math.max(0, workingHrs - qcVal);
-        } else if (field === 'working_hours') {
-          // When working hours changed, adjust retail to match (keep QC, adjust retail)
-          const newWorkingHrs = parseFloat(value) || 9;
-          const currentQc = parseFloat(updated.qc_hours) || 0;
-          updated.retail_hours = Math.max(0, newWorkingHrs - currentQc);
-        }
-        
-        // Auto-calculate total overtime from retail + qc OT
-        if (field === 'retail_ot_hours' || field === 'qc_ot_hours') {
-          updated.overtime_hours = (parseFloat(updated.retail_ot_hours) || 0) + (parseFloat(updated.qc_ot_hours) || 0);
-        }
-        
-        // Ensure retail + qc hours don't exceed working hours
-        const totalVerticalHours = (parseFloat(updated.retail_hours) || 0) + (parseFloat(updated.qc_hours) || 0);
-        if (totalVerticalHours > workingHrs) {
+        if (updated.present && (updated.working_hours || 0) > 0) {
           if (field === 'retail_hours') {
-            updated.retail_hours = Math.max(0, workingHrs - (parseFloat(updated.qc_hours) || 0));
+            const retailVal = parseFloat(value) || 0;
+            updated.qc_hours = Math.max(0, workingHrs - retailVal);
           } else if (field === 'qc_hours') {
-            updated.qc_hours = Math.max(0, workingHrs - (parseFloat(updated.retail_hours) || 0));
+            const qcVal = parseFloat(value) || 0;
+            updated.retail_hours = Math.max(0, workingHrs - qcVal);
+          } else if (field === 'working_hours') {
+            const newWorkingHrs = parseFloat(value) || 9;
+            const currentQc = parseFloat(updated.qc_hours) || 0;
+            updated.retail_hours = Math.max(0, newWorkingHrs - currentQc);
+          }
+
+          // Ensure retail + qc hours don't exceed working hours
+          const totalVerticalHours = (parseFloat(updated.retail_hours) || 0) + (parseFloat(updated.qc_hours) || 0);
+          if (totalVerticalHours > workingHrs) {
+            if (field === 'retail_hours') {
+              updated.retail_hours = Math.max(0, workingHrs - (parseFloat(updated.qc_hours) || 0));
+            } else if (field === 'qc_hours') {
+              updated.qc_hours = Math.max(0, workingHrs - (parseFloat(updated.retail_hours) || 0));
+            }
           }
         }
         return updated;
@@ -624,7 +630,7 @@ export default function LaborCosts() {
 
   // Save attendance
   const saveAttendance = async () => {
-    // Validate: Present labourers cannot have 0 hours. Blank defaults to 9.
+    // Validate: Present labourers must have hours > 0 OR OT > 0.
     const invalidNames = [];
     for (const a of attendance) {
       if (!a.present) continue;
@@ -632,13 +638,14 @@ export default function LaborCosts() {
       const isBlank = rawWh === undefined || rawWh === null || rawWh === '';
       if (isBlank) continue; // will default to 9
       const num = parseFloat(rawWh);
-      if (Number.isNaN(num) || num <= 0) {
+      const otNum = parseFloat(a.overtime_hours) || 0;
+      if ((Number.isNaN(num) || num <= 0) && otNum <= 0) {
         invalidNames.push(a.labour_name || a.labour_id);
       }
     }
     if (invalidNames.length > 0) {
       toast.error(
-        `Present labourers must have hours > 0 (blank defaults to 9). Fix: ${invalidNames.join(', ')}`
+        `Present labourers need hours > 0 or overtime hours. Fix: ${invalidNames.join(', ')}`
       );
       return;
     }
@@ -756,7 +763,7 @@ export default function LaborCosts() {
   const attendancePresentCount = attendance.filter(a => a.present).length;
   const attendanceAbsentCount = attendance.length - attendancePresentCount;
   const paidLeaveCount = attendance.filter(a => !a.present && a.paid_leave).length;
-  const totalDailyHours = attendance.reduce((sum, a) => sum + (a.present ? (a.working_hours || 9) : 0), 0);
+  const totalDailyHours = attendance.reduce((sum, a) => sum + (a.present ? (a.working_hours ?? 9) : 0), 0);
   const totalOvertimeHours = attendance.reduce((sum, a) => sum + (a.present ? a.overtime_hours : 0), 0);
   const totalRetailHours = attendance.reduce((sum, a) => sum + (a.retail_hours || 0), 0);
   const totalQcHours = attendance.reduce((sum, a) => sum + (a.qc_hours || 0), 0);
@@ -1864,12 +1871,13 @@ export default function LaborCosts() {
                             {record.present ? (
                               <Input
                                 type="number"
-                                value={record.working_hours || 9}
+                                value={record.working_hours ?? ''}
                                 onChange={(e) => updateAttendance(record.labour_id, 'working_hours', parseFloat(e.target.value) || 0)}
                                 min="0"
                                 max="12"
                                 step="0.5"
                                 className="w-16 h-8 text-center mx-auto text-xs"
+                                placeholder="9"
                                 data-testid={`daily-hours-${record.labour_id}`}
                               />
                             ) : (
@@ -1916,36 +1924,28 @@ export default function LaborCosts() {
                             </span>
                           </td>
                           <td className="text-center bg-blue-50/50">
-                            {record.present ? (
-                              <Input
-                                type="number"
-                                value={record.retail_ot_hours || ''}
-                                onChange={(e) => updateAttendance(record.labour_id, 'retail_ot_hours', parseFloat(e.target.value) || 0)}
-                                min="0"
-                                step="0.5"
-                                className="w-16 h-8 text-center mx-auto text-xs border-blue-200"
-                                placeholder="0"
-                                data-testid={`retail-ot-${record.labour_id}`}
-                              />
-                            ) : (
-                              <span className="text-gray-400">-</span>
-                            )}
+                            <Input
+                              type="number"
+                              value={record.retail_ot_hours || ''}
+                              onChange={(e) => updateAttendance(record.labour_id, 'retail_ot_hours', parseFloat(e.target.value) || 0)}
+                              min="0"
+                              step="0.5"
+                              className="w-16 h-8 text-center mx-auto text-xs border-blue-200"
+                              placeholder="0"
+                              data-testid={`retail-ot-${record.labour_id}`}
+                            />
                           </td>
                           <td className="text-center bg-purple-50/50">
-                            {record.present ? (
-                              <Input
-                                type="number"
-                                value={record.qc_ot_hours || ''}
-                                onChange={(e) => updateAttendance(record.labour_id, 'qc_ot_hours', parseFloat(e.target.value) || 0)}
-                                min="0"
-                                step="0.5"
-                                className="w-16 h-8 text-center mx-auto text-xs border-purple-200"
-                                placeholder="0"
-                                data-testid={`qc-ot-${record.labour_id}`}
-                              />
-                            ) : (
-                              <span className="text-gray-400">-</span>
-                            )}
+                            <Input
+                              type="number"
+                              value={record.qc_ot_hours || ''}
+                              onChange={(e) => updateAttendance(record.labour_id, 'qc_ot_hours', parseFloat(e.target.value) || 0)}
+                              min="0"
+                              step="0.5"
+                              className="w-16 h-8 text-center mx-auto text-xs border-purple-200"
+                              placeholder="0"
+                              data-testid={`qc-ot-${record.labour_id}`}
+                            />
                           </td>
                           <td className="text-center">
                             <div className="flex justify-center">

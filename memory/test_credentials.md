@@ -56,6 +56,7 @@
 | Narang Super Mart | Narangsupermart@gmail.com |
 
 ## Notes
+- **Nov 14, 2026**: Re-hashed admin@freshflow.com password to `admin123` after the Nov production data resync wiped the preview password field. Same procedure as the FT accounts if any other user shows "Invalid credentials" after a resync: `bcrypt.hashpw(b'<password>', bcrypt.gensalt())` and update `users.password` directly.
 - **February 2026**: Named-staff allowlist added for Products tab (`PRODUCTS_STAFF_ALLOWLIST` in `backend/dependencies.py` + `frontend/src/utils/auth.js`). Currently only Shradha Salunke (`samrathsalunke2@gmail.com`) is on it. Re-hashed Shradha + Vanita passwords to `staff123` during the verify step.
 - **September 2, 2026**: Fixed Field Team passwords to 'fieldteam123' for all 3 field team users
 - **August 10, 2026**: Reset Field Team passwords to 'fieldteam123' for all 3 field team users

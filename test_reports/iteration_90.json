@@ -1,0 +1,41 @@
+{
+  "summary": "I tested the Zone Bulk Invoice feature end to end, on both the backend and the frontend. Backend: 6 of 6 pytest cases pass (/app/backend/tests/test_bulk_dispatch_invoice.py). A single indent succeeds, then comes back 'skipped' with 'already has a dispatch'. Three indents in one call give total=3, succeeded=3 with 3 unique invoice numbers and non-null net_payable/final_payable. Empty indent_ids returns 400, the retailer role gets 403, an unauthenticated call gets 401/403, and an unknown id comes back 'failed' (not a 500). Every dispatch item got a non-zero MRP from the latest_mrp fallback. Frontend: the date and zone header bars are 29px tall against 57px for indent rows. Zone headers show 'N indents · Qty X · Avg Y/retailer'. The Bulk Invoice button appears only for today's (2026-11-14) zones and not for 11-13 or 11-12. In the modal, eligible rows are pre-selected, the select-all toggle works, and the count reads 'N selected / N eligible'. Already-dispatched rows are greyed out with the checkbox disabled and labelled 'Already dispatched'; in a zone with only dispatched retailers the count reads '0 selected / 0 eligible' and Confirm is disabled. Cancel closes the modal without submitting. A real UI submit on Pune West showed 'Success: 1 · Skipped: 0 · Failed: 0' with invoice SAN-INV-14NOV2026-001 (Net ₹1203.6). The Dispatches/Invoices tab counts went up by 1 and reopening the modal showed the row disabled. Afterwards I rolled back all 5 dispatches and invoices I created, the credit-note adjustments, the 5 new invoice_seq counters and the indent statuses. A snapshot diff confirms the data matches its pre-test state: 7 pending indents for today.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice", "issue": "No compensation when the invoice step fails: the dispatch stays in place (an orphan dispatch); the result shows failed, but the indent is now skipped on retry ('already has a dispatch'), so it has to be invoiced by hand."},
+      {"endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice", "issue": "The backend does not enforce the today-only rule; dispatch_date is accepted as-is. It also does not check the indent's status (cancelled, rejected or soft-deleted) before dispatching, and does not remove duplicate indent_ids."},
+      {"endpoint": "POST /api/retailer-indents/bulk-dispatch-invoice", "issue": "The latest_mrp aggregation $sorts and $groups the whole daily_mrp collection on every call. Add a $match on the product_ids in the requested indents, or an index on date."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "BulkInvoiceModal", "issue": "The 'Select at least one retailer.' toast can never appear: the Confirm button is disabled when 0 rows are selected, so clicking it does nothing. This is reasonable UX but does not match the spec; remove the disabled condition if the toast is required.", "selector": "[data-testid=bulk-invoice-confirm-btn]", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "After a bulk invoice", "issue": "The spec says processed indents disappear from the Indents tab. In practice they stay, with status 'dispatched' and a dispatch date, and are listed as disabled in the modal. This is consistent with the 'show disabled' requirement, but confirm which behaviour is intended.", "affected_selectors": ["[data-testid^=zone-header-indent-]"]}
+    ],
+    "design_issues": [
+      {"screen": "Indents tab filter", "issues": ["The From/To date filters use the browser's native input[type=date] instead of the shadcn Calendar/Popover."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_bulk_dispatch_invoice.py", "/app/test_reports/pytest/pytest_bulk_invoice.xml"],
+  "action_items": [
+    "Optional: roll back (or flag) the dispatch when the invoice step fails inside the bulk endpoint.",
+    "Optional: on the backend, validate that dispatch_date == today (IST), that the indent status is pending, and de-duplicate indent_ids.",
+    "Optional: scope the latest_mrp aggregation with $match on the relevant product_ids.",
+    "Decide whether the Confirm button should stay disabled at 0 selected or show the 'Select at least one retailer.' toast as the spec says."
+  ],
+  "critical_code_review_comments": [
+    "In submitBulkInvoice, the useCallback dependencies leave out loadIndents/loadDispatches/loadInvoices, so the refresh after submit could use stale closures. The refresh worked in testing.",
+    "RetailerOrders.js (~25.6k lines) and retailer_portal.py (~13.5k lines) are far beyond maintainable size; extract BulkInvoiceModal into its own component.",
+    "Indents are processed one after another, so a large zone means a long request; consider a progress indicator or limited concurrency."
+  ],
+  "updated_files": ["/app/backend/tests/test_bulk_dispatch_invoice.py"],
+  "success_rate": {"backend": "100%", "frontend": "95%"},
+  "test_credentials": "admin@freshflow.com / admin123 (login body field is 'identifier'); retailer jameel@gmail.com / retailer123 used for the 403 test",
+  "seed_data_creation": "None kept. 5 bulk dispatches and invoices were created (WEL/ANJ/ROY/MAT/SAN-INV-14NOV2026-001) and then fully rolled back, including credit notes, counters and indent statuses, verified by snapshot diff.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "The test file consumes real today-pending indents (Pune South Welcom SM and Pune East 1 x3) and changes credit-note adjustments. Snapshot before running and roll back afterwards (pattern: delete the dispatches by indent_id and remarks 'Bulk dispatch via Zone Bulk Invoice', delete the invoices by dispatch_ids, restore retailer_credit_notes, the counters invoice_seq:<PFX>:14NOV2026 and the indent status). When the bulk-invoice modal opens, wait for it with state='attached'; the visibility check is flaky because of the dialog animation."
+}

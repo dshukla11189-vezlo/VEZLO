@@ -9,7 +9,7 @@
  * - Vehicle type selection (Auto/Tempo)
  * - Save and Print functionality
  */
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Calendar, Truck, Save, Printer, RefreshCw, GripVertical, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
@@ -33,7 +33,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 
 // Sortable Retailer Row
-const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly }) => {
+const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateChange }) => {
   const {
     attributes,
     listeners,
@@ -54,6 +54,7 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly }) => {
       ref={setNodeRef}
       style={style}
       className={`border-b hover:bg-gray-50 ${isDragging ? 'bg-blue-50' : ''}`}
+      data-testid={`route-plan-row-${retailer.retailer_id}`}
     >
       <td className="px-2 py-2 text-center">
         {!isReadOnly && (
@@ -70,8 +71,26 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly }) => {
       <td className="px-3 py-2 text-sm font-medium">{retailer.retailer_name}</td>
       <td className="px-3 py-2 text-sm text-gray-600">{retailer.area || '-'}</td>
       <td className="px-3 py-2 text-sm text-center font-semibold">{retailer.qty}</td>
+      <td className="px-2 py-1 text-center">
+        <input
+          type="number"
+          min="0"
+          step="1"
+          value={retailer.crate_count ? retailer.crate_count : ''}
+          disabled={isReadOnly}
+          onChange={(e) => {
+            const raw = e.target.value;
+            const parsed = raw === '' ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+            onCrateChange(retailer.retailer_id, parsed);
+          }}
+          placeholder=""
+          className={`w-16 h-8 text-center text-sm font-bold text-orange-600 border rounded focus:outline-none focus:ring-2 focus:ring-orange-400 ${
+            isReadOnly ? 'bg-gray-100 cursor-not-allowed' : 'bg-white border-orange-200'
+          }`}
+          data-testid={`crate-input-${retailer.retailer_id}`}
+        />
+      </td>
       <td className="px-3 py-2 text-sm text-center">{retailer.assigned_to_name || 'Unassigned'}</td>
-      <td className="px-3 py-2 text-sm text-center font-bold text-orange-600">{retailer.crate_count}</td>
     </tr>
   );
 };
@@ -88,14 +107,18 @@ const DragOverlayItem = ({ retailer }) => (
 );
 
 // Zone Card Component
-const ZoneCard = ({ 
-  zone, 
-  zoneIndex, 
-  isReadOnly, 
-  onVehicleChange, 
+const ZoneCard = ({
+  zone,
+  zoneIndex,
+  isReadOnly,
+  onVehicleChange,
   onRetailersReorder,
+  onCrateChange,
+  onZoneSave,
+  onZonePrint,
   collapsedZones,
-  toggleZoneCollapse 
+  toggleZoneCollapse,
+  autoSaveStatus,
 }) => {
   const zoneColors = {
     'Pune Central': 'bg-blue-50 border-blue-200',
@@ -116,11 +139,12 @@ const ZoneCard = ({
   const bgColor = zoneColors[zone.zone_name] || 'bg-gray-50 border-gray-200';
   const headerColor = headerColors[zone.zone_name] || 'bg-gray-100';
   const isCollapsed = collapsedZones[zone.zone_name];
+  const avgQty = zone.retailers.length > 0 ? Math.round(zone.total_qty / zone.retailers.length) : 0;
 
   return (
     <div className={`rounded-lg border-2 ${bgColor} overflow-hidden mb-4`}>
       {/* Zone Header */}
-      <div 
+      <div
         className={`${headerColor} px-4 py-3 flex items-center justify-between cursor-pointer`}
         onClick={() => toggleZoneCollapse(zone.zone_name)}
       >
@@ -130,25 +154,45 @@ const ZoneCard = ({
           </button>
           <h3 className="text-lg font-bold">{zone.zone_name}</h3>
           <span className="text-sm text-gray-600">
-            {zone.retailers.length} retailers | {zone.total_qty} qty | {zone.total_crates} crates | <span className="font-semibold text-blue-600">{zone.retailers.length > 0 ? Math.round(zone.total_qty / zone.retailers.length) : 0} avg/retailer</span>
+            {zone.retailers.length} retailers | {zone.total_qty} qty | {zone.total_crates} crates | <span className="font-semibold text-blue-600">{avgQty} avg/retailer</span>
           </span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
           <span className="text-sm font-medium">Suggested Vehicle:</span>
           <select
             value={zone.vehicle_type}
             onChange={(e) => onVehicleChange(zoneIndex, e.target.value)}
             disabled={isReadOnly}
             className={`px-3 py-1.5 rounded-lg border font-semibold ${
-              zone.vehicle_type === 'Auto' 
-                ? 'bg-green-100 border-green-300 text-green-800' 
+              zone.vehicle_type === 'Auto'
+                ? 'bg-green-100 border-green-300 text-green-800'
                 : 'bg-orange-100 border-orange-300 text-orange-800'
             } ${isReadOnly ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}
-            onClick={(e) => e.stopPropagation()}
           >
             <option value="Auto">🛺 Auto</option>
             <option value="Tempo">🚛 Tempo</option>
           </select>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onZonePrint(zoneIndex)}
+            disabled={zone.retailers.length === 0}
+            className="h-8 px-3"
+            data-testid={`zone-print-btn-${zone.zone_name}`}
+          >
+            <Printer className="w-3.5 h-3.5 mr-1.5" />
+            Print
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => onZoneSave(zoneIndex)}
+            disabled={isReadOnly || autoSaveStatus === 'saving'}
+            className="h-8 px-3 bg-green-600 hover:bg-green-700 text-white"
+            data-testid={`zone-save-btn-${zone.zone_name}`}
+          >
+            <Save className="w-3.5 h-3.5 mr-1.5" />
+            {autoSaveStatus === 'saving' ? 'Saving…' : 'Save'}
+          </Button>
         </div>
       </div>
 
@@ -163,8 +207,8 @@ const ZoneCard = ({
                 <th className="px-3 py-2 text-left">Retailer Name</th>
                 <th className="px-3 py-2 text-left">Area</th>
                 <th className="px-3 py-2 text-center w-20">Qty</th>
-                <th className="px-3 py-2 text-center">Assigned To</th>
                 <th className="px-3 py-2 text-center w-24">Crates</th>
+                <th className="px-3 py-2 text-center">Assigned To</th>
               </tr>
             </thead>
             <SortableContext
@@ -179,6 +223,7 @@ const ZoneCard = ({
                     index={idx}
                     zoneColor={bgColor}
                     isReadOnly={isReadOnly}
+                    onCrateChange={onCrateChange}
                   />
                 ))}
               </tbody>
@@ -202,6 +247,21 @@ const RoutePlan = ({ userRole = 'admin' }) => {
   const [hasChanges, setHasChanges] = useState(false);
   const [activeId, setActiveId] = useState(null);
   const [collapsedZones, setCollapsedZones] = useState({});
+  // Autosave: 'idle' | 'saving' | 'saved' | 'error'
+  const [autoSaveStatus, setAutoSaveStatus] = useState('idle');
+  const autoSaveTimerRef = useRef(null);
+  const latestPlanRef = useRef(null);
+
+  // Keep a ref in sync with the current plan so the debounced save never
+  // closes over stale state.
+  useEffect(() => {
+    latestPlanRef.current = routePlan;
+  }, [routePlan]);
+
+  // Clear any pending autosave on unmount.
+  useEffect(() => () => {
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+  }, []);
 
   // Check if date is historical (read-only for non-admin)
   const today = new Date().toISOString().split('T')[0];
@@ -265,6 +325,26 @@ const RoutePlan = ({ userRole = 'admin' }) => {
       return updated;
     });
     setHasChanges(true);
+    scheduleAutoSave();
+  };
+
+  // Handle inline crate-count edit for a retailer
+  const handleCrateChange = (retailerId, newCrateCount) => {
+    setRoutePlan(prev => {
+      if (!prev) return prev;
+      const updated = { ...prev, zones: prev.zones.map(z => ({ ...z, retailers: [...z.retailers] })) };
+      for (const zone of updated.zones) {
+        const idx = zone.retailers.findIndex(r => r.retailer_id === retailerId);
+        if (idx !== -1) {
+          zone.retailers[idx] = { ...zone.retailers[idx], crate_count: newCrateCount };
+          zone.total_crates = zone.retailers.reduce((sum, r) => sum + (r.crate_count || 0), 0);
+          break;
+        }
+      }
+      return updated;
+    });
+    setHasChanges(true);
+    scheduleAutoSave();
   };
 
   // Find which zone contains a retailer
@@ -330,6 +410,7 @@ const RoutePlan = ({ userRole = 'admin' }) => {
       return updated;
     });
     setHasChanges(true);
+    scheduleAutoSave();
   };
 
   // Get the active retailer for drag overlay
@@ -342,18 +423,52 @@ const RoutePlan = ({ userRole = 'admin' }) => {
     return null;
   };
 
-  // Save route plan
+  // Debounced autosave. Fires 1 second after the last change.
+  const scheduleAutoSave = useCallback(() => {
+    if (isReadOnly) return;
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      runAutoSave();
+    }, 1000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isReadOnly]);
+
+  const runAutoSave = async () => {
+    const plan = latestPlanRef.current;
+    if (!plan) return;
+    setAutoSaveStatus('saving');
+    try {
+      await api.post('/api/route-plan', {
+        date: plan.date,
+        zones: plan.zones,
+      });
+      setHasChanges(false);
+      setAutoSaveStatus('saved');
+      // Flip back to idle after 1.5s so the "Saved" chip doesn't linger.
+      setTimeout(() => setAutoSaveStatus(prev => (prev === 'saved' ? 'idle' : prev)), 1500);
+    } catch (error) {
+      console.error('Autosave failed:', error);
+      setAutoSaveStatus('error');
+      toast.error('Auto-save failed — click Save to retry');
+    }
+  };
+
+  // Save route plan (manual Save button). Reloads from server to pick up
+  // any server-side transforms.
   const handleSave = async () => {
-    if (!routePlan || !hasChanges) return;
+    if (!routePlan) return;
+    // Cancel any in-flight debounced save so we don't double-write.
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
     setSaving(true);
     try {
       await api.post('/api/route-plan', {
         date: routePlan.date,
-        zones: routePlan.zones
+        zones: routePlan.zones,
       });
       toast.success('Route plan saved successfully');
       setHasChanges(false);
+      setAutoSaveStatus('idle');
       loadRoutePlan(); // Reload to get server state
     } catch (error) {
       console.error('Error saving route plan:', error);
@@ -363,18 +478,56 @@ const RoutePlan = ({ userRole = 'admin' }) => {
     }
   };
 
-  // Print route plan
-  const handlePrint = () => {
-    if (!routePlan || routePlan.zones.length === 0) {
-      toast.error('No data to print');
+  // Save fired from a zone header. Same payload as handleSave but with a
+  // zone-specific toast ("Pune East saved").
+  const handleZoneSave = async (zoneIndex) => {
+    if (!routePlan) return;
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    const zoneName = routePlan.zones[zoneIndex]?.zone_name || 'Zone';
+    setSaving(true);
+    setAutoSaveStatus('saving');
+    try {
+      await api.post('/api/route-plan', {
+        date: routePlan.date,
+        zones: routePlan.zones,
+      });
+      toast.success(`${zoneName} saved`);
+      setHasChanges(false);
+      setAutoSaveStatus('saved');
+      setTimeout(() => setAutoSaveStatus(prev => (prev === 'saved' ? 'idle' : prev)), 1500);
+    } catch (error) {
+      console.error('Zone save failed:', error);
+      setAutoSaveStatus('error');
+      toast.error(error.response?.data?.detail || 'Failed to save zone');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Print a single zone's summary table (current zone only).
+  const handleZonePrint = (zoneIndex) => {
+    if (!routePlan) return;
+    const zone = routePlan.zones[zoneIndex];
+    if (!zone || zone.retailers.length === 0) {
+      toast.error('No retailers in this zone to print');
       return;
     }
+    const content = buildPrintHtml(routePlan.date, [zone]);
+    openPrintWindow(content);
+  };
 
-    const printContent = `
+  // Shared print-HTML builder (used by the global "Print" button and by
+  // each zone's own "Print" button). Pass a subset of zones to print just
+  // those zones.
+  const buildPrintHtml = (planDate, zones) => {
+    const grandRetailers = zones.reduce((s, z) => s + z.retailers.length, 0);
+    const grandQty = zones.reduce((s, z) => s + z.total_qty, 0);
+    const grandCrates = zones.reduce((s, z) => s + (z.total_crates || 0), 0);
+    return `
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Route Plan - ${routePlan.date}</title>
+        <title>Route Plan - ${planDate}</title>
         <style>
           body { font-family: Arial, sans-serif; padding: 20px; }
           h1 { text-align: center; margin-bottom: 5px; }
@@ -397,9 +550,9 @@ const RoutePlan = ({ userRole = 'admin' }) => {
       </head>
       <body>
         <h1>Route Plan</h1>
-        <div class="date">${new Date(routePlan.date).toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div>
-        
-        ${routePlan.zones.map(zone => `
+        <div class="date">${new Date(planDate).toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div>
+
+        ${zones.map(zone => `
           <div class="zone">
             <div class="zone-header">
               <h2>${zone.zone_name}</h2>
@@ -412,8 +565,8 @@ const RoutePlan = ({ userRole = 'admin' }) => {
                   <th>Retailer Name</th>
                   <th>Area</th>
                   <th class="center" style="width: 60px">Qty</th>
-                  <th>Assigned To</th>
                   <th class="center" style="width: 70px">Crates</th>
+                  <th>Assigned To</th>
                 </tr>
               </thead>
               <tbody>
@@ -423,38 +576,49 @@ const RoutePlan = ({ userRole = 'admin' }) => {
                     <td>${r.retailer_name}</td>
                     <td>${r.area || '-'}</td>
                     <td class="center">${r.qty}</td>
+                    <td class="center">${r.crate_count || ''}</td>
                     <td>${r.assigned_to_name || 'Unassigned'}</td>
-                    <td class="center">${r.crate_count}</td>
                   </tr>
                 `).join('')}
                 <tr class="total-row">
                   <td colspan="3">Zone Total</td>
                   <td class="center">${zone.total_qty}</td>
+                  <td class="center">${zone.total_crates || 0}</td>
                   <td></td>
-                  <td class="center">${zone.total_crates}</td>
                 </tr>
               </tbody>
             </table>
           </div>
         `).join('')}
-        
+
         <div style="margin-top: 30px; padding-top: 10px; border-top: 2px solid #333;">
-          <strong>Grand Total:</strong> 
-          ${routePlan.zones.reduce((sum, z) => sum + z.retailers.length, 0)} retailers |
-          ${routePlan.zones.reduce((sum, z) => sum + z.total_qty, 0)} qty |
-          ${routePlan.zones.reduce((sum, z) => sum + z.total_crates, 0)} crates
+          <strong>Grand Total:</strong>
+          ${grandRetailers} retailers |
+          ${grandQty} qty |
+          ${grandCrates} crates
         </div>
       </body>
       </html>
     `;
+  };
 
+  const openPrintWindow = (html) => {
     const printWindow = window.open('', '_blank');
-    printWindow.document.write(printContent);
+    printWindow.document.write(html);
     printWindow.document.close();
     printWindow.focus();
     setTimeout(() => {
       printWindow.print();
     }, 250);
+  };
+
+  // Print route plan (global button - all zones)
+  const handlePrint = () => {
+    if (!routePlan || routePlan.zones.length === 0) {
+      toast.error('No data to print');
+      return;
+    }
+    openPrintWindow(buildPrintHtml(routePlan.date, routePlan.zones));
   };
 
   return (
@@ -500,8 +664,23 @@ const RoutePlan = ({ userRole = 'admin' }) => {
               Historical data (read-only)
             </span>
           )}
-          {hasChanges && !isReadOnly && (
-            <span className="text-sm text-blue-600 bg-blue-50 px-3 py-1 rounded">
+          {!isReadOnly && autoSaveStatus === 'saving' && (
+            <span className="text-sm text-blue-600 bg-blue-50 px-3 py-1 rounded" data-testid="autosave-status">
+              Auto-saving…
+            </span>
+          )}
+          {!isReadOnly && autoSaveStatus === 'saved' && (
+            <span className="text-sm text-green-700 bg-green-50 px-3 py-1 rounded" data-testid="autosave-status">
+              ✓ Auto-saved
+            </span>
+          )}
+          {!isReadOnly && autoSaveStatus === 'error' && (
+            <span className="text-sm text-red-700 bg-red-50 px-3 py-1 rounded" data-testid="autosave-status">
+              Auto-save failed
+            </span>
+          )}
+          {!isReadOnly && autoSaveStatus === 'idle' && hasChanges && (
+            <span className="text-sm text-blue-600 bg-blue-50 px-3 py-1 rounded" data-testid="autosave-status">
               Unsaved changes
             </span>
           )}
@@ -604,8 +783,12 @@ const RoutePlan = ({ userRole = 'admin' }) => {
                 zoneIndex={zoneIndex}
                 isReadOnly={isReadOnly}
                 onVehicleChange={handleVehicleChange}
+                onCrateChange={handleCrateChange}
+                onZoneSave={handleZoneSave}
+                onZonePrint={handleZonePrint}
                 collapsedZones={collapsedZones}
                 toggleZoneCollapse={toggleZoneCollapse}
+                autoSaveStatus={autoSaveStatus}
               />
             ))}
           </div>
@@ -619,7 +802,7 @@ const RoutePlan = ({ userRole = 'admin' }) => {
       {/* Help Text */}
       {!isReadOnly && routePlan && routePlan.zones.length > 0 && (
         <div className="text-xs text-gray-500 text-center">
-          💡 Tip: Drag retailers to reorder within a zone or move between zones. Changes are saved when you click Save.
+          💡 Tip: Drag retailers to reorder within a zone or move between zones. Type the number of crates per retailer — changes auto-save after 1 second. You can also use Save/Print inside each zone header.
         </div>
       )}
     </div>

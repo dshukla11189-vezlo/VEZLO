@@ -47,10 +47,12 @@ class RoutePlanSave(BaseModel):
 # HELPERS
 # ============================================================================
 def calculate_crate_count(qty: float) -> int:
-    """Calculate number of crates needed. 1 crate = 30 qty units."""
-    if qty <= 0:
-        return 0
-    return math.ceil(qty / 30)
+    """Default crate count for a freshly generated route plan.
+
+    Users enter crate counts manually per retailer, so a brand-new plan has
+    no crate data. Historical/saved plans keep whatever value was saved.
+    """
+    return 0
 
 
 def suggest_vehicle(total_crates: int) -> str:

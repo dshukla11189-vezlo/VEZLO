@@ -66,7 +66,8 @@ def test_sep3_total_qty_158(sep3_plan):
 def test_sep3_each_zone_has_vehicle(sep3_plan):
     for z in sep3_plan.get("zones", []):
         assert z.get("vehicle_type") in ("Auto", "Tempo")
-        assert z.get("total_crates", 0) > 0
+        # crates default to 0 now (manual entry); keep vehicle assertion only.
+        assert z.get("total_crates", 0) >= 0
 
 
 def test_sep3_retailers_have_positive_qty(sep3_plan):

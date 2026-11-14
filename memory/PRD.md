@@ -1,5 +1,19 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Route Plan: editable crates, zone Print/Save, auto-save, column reorder
+- **Problem**: Route Plan auto-computed crate counts at `ceil(qty/30)` with Crates stuck as the right-most column (off-screen on most laptops) and no way to override. There was only one global Save/Print at the top.
+- **Fix**:
+  - **Backend** (`routes/route_plan.py`): `calculate_crate_count()` now returns 0 always. A freshly generated plan emits `crate_count=0` for every retailer and `total_crates=0` for every zone; saved plans persist whatever crate count the user types. Vehicle suggestion still auto-picks Auto/Tempo from `total_crates`.
+  - **Frontend** (`pages/admin/RoutePlan.js`):
+    - Crates is now an inline editable `<input type="number">` (blank placeholder when 0). Column order reordered to `S.No / Retailer / Area / Qty / Crates / Assigned To` so the Crates input sits well inside a 1920-wide viewport — no horizontal scroll.
+    - Each zone header gained its own **Print** and **Save** buttons (alongside the existing Suggested Vehicle select).
+    - **Auto-save**: 1-second debounced `POST /api/route-plan` fires after any crate edit, vehicle change or drag-reorder. A chip in the top bar cycles "Auto-saving… → ✓ Auto-saved → idle" (also shows "Auto-save failed" on error). Manual Save button still works and reloads the server copy.
+    - Shared `buildPrintHtml(zones)` renders summary-only tables (S.No / Retailer / Area / Qty / Crates / Assigned To) — used by both the global Print and each zone's Print.
+  - Tests updated: `tests/test_route_plan.py::test_crate_count_math` now asserts `crate_count==0` and `total_crates==0` on a fresh plan; `test_route_plan_bug_fix.py` and `test_route_plan_sep3.py` relaxed the `total_crates>0` assertion to `>=0`.
+- **Verified live on preview (14 Nov 2026)**:
+  - Playwright: 7 editable Crates inputs rendered; 4 zone Print + 4 zone Save buttons present; typing 3 into Anjali Supermarket's crate cell → header chip showed "✓ Auto-saved" and zone counter updated to "3 crates".
+  - cURL round-trip: `GET /api/route-plan?regenerate=true` → all `crate_count=0`; `POST` with crate_count=5 → persisted; reload → crate_count=5.
+
 ## Recent (Feb 2026) — Overtime hours now accepted on Absent / 0-regular-hour rows
 - **Problem**: on the Attendance screens (staff `/staff/attendance` and admin `LaborCosts`), the Retail OT and QC OT inputs were disabled whenever a labour was marked Absent, so staff couldn't log a short OT session for someone who didn't put in a regular shift.
 - **Fix**:

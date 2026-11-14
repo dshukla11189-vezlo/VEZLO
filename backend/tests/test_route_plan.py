@@ -69,18 +69,24 @@ class TestRoutePlanGet:
                     assert field in r_item, f"Missing '{field}' in retailer: {r_item}"
 
     def test_crate_count_math(self, auth_headers):
-        r = requests.get(f"{BASE_URL}/api/route-plan?date={TEST_DATE}", headers=auth_headers, timeout=30)
+        """Freshly generated route plan now defaults crate_count to 0 (blank).
+
+        Users enter crate counts manually per retailer on the UI; saved plans
+        preserve whatever was typed, but the GET (non-saved) response must
+        emit 0 for every retailer and 0 for the zone total.
+        """
+        r = requests.get(f"{BASE_URL}/api/route-plan?date={TEST_DATE}&regenerate=true", headers=auth_headers, timeout=30)
         data = r.json()
         for zone in data.get("zones", []):
-            expected_zone_crates = 0
             for r_item in zone["retailers"]:
-                expected = math.ceil(r_item["qty"] / 30) if r_item["qty"] > 0 else 0
-                assert r_item["crate_count"] == expected, (
-                    f"Retailer {r_item['retailer_name']}: qty={r_item['qty']}, "
-                    f"expected crate_count={expected}, got {r_item['crate_count']}"
+                assert r_item["crate_count"] == 0, (
+                    f"Retailer {r_item['retailer_name']}: expected crate_count=0 (blank default), "
+                    f"got {r_item['crate_count']}"
                 )
-                expected_zone_crates += expected
-            assert zone["total_crates"] == expected_zone_crates
+            assert zone["total_crates"] == 0, (
+                f"Zone {zone['zone_name']}: expected total_crates=0 (blank default), "
+                f"got {zone['total_crates']}"
+            )
 
     def test_vehicle_suggestion(self, auth_headers):
         r = requests.get(f"{BASE_URL}/api/route-plan?date={TEST_DATE}", headers=auth_headers, timeout=30)

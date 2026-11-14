@@ -350,12 +350,42 @@ export default function RetailerOrders() {
   const [invoiceDateCollapsed, setInvoiceDateCollapsed] = useState({});
 
   const ZONE_ORDER = ['Pune Central', 'Pune East', 'Pune South', 'Pune West'];
+
+  // Palette used when a zone isn't in the explicit map below. Hash-picked so
+  // the same zone name always lands on the same colour, even across tabs.
+  const ZONE_PALETTE = [
+    'bg-sky-100 border-sky-300',
+    'bg-emerald-100 border-emerald-300',
+    'bg-amber-100 border-amber-300',
+    'bg-rose-100 border-rose-300',
+    'bg-cyan-100 border-cyan-300',
+    'bg-fuchsia-100 border-fuchsia-300',
+    'bg-lime-100 border-lime-300',
+    'bg-indigo-100 border-indigo-300',
+    'bg-pink-100 border-pink-300',
+    'bg-teal-100 border-teal-300',
+  ];
   const ZONE_BG = {
     'Pune Central': 'bg-blue-100 border-blue-300',
     'Pune East': 'bg-green-100 border-green-300',
     'Pune South': 'bg-yellow-100 border-yellow-300',
     'Pune West': 'bg-purple-100 border-purple-300',
     'Unassigned': 'bg-gray-100 border-gray-300',
+  };
+
+  // Deterministic zone-colour resolver. Honours the explicit map above for
+  // canonical zones, otherwise picks a stable colour from ZONE_PALETTE via a
+  // trivial string hash so "Pune East 1" and "Pune East 2" (and any future
+  // sub-zone) each get their own visible shade across Indent / Dispatch /
+  // Invoice tabs.
+  const zoneBgClass = (zoneName) => {
+    if (!zoneName) return 'bg-gray-100 border-gray-300';
+    if (ZONE_BG[zoneName]) return ZONE_BG[zoneName];
+    let hash = 0;
+    for (let i = 0; i < zoneName.length; i += 1) {
+      hash = (hash * 31 + zoneName.charCodeAt(i)) | 0;
+    }
+    return ZONE_PALETTE[Math.abs(hash) % ZONE_PALETTE.length];
   };
   
   // Pending payments modal (retailers with >2 pending invoices)
@@ -14434,7 +14464,7 @@ export default function RetailerOrders() {
                           const stats = summarizeZoneGroup(items, 'quantity');
                           const isToday = date === todayKey;
                           rows.push(
-                            <tr key={`zone-hdr-indent-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setIndentZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-indent-${zoneKey}`}>
+                            <tr key={`zone-hdr-indent-${zoneKey}`} className={`${zoneBgClass(zone)} border-y cursor-pointer`} onClick={() => setIndentZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-indent-${zoneKey}`}>
                               <td colSpan={8} className="px-4 py-1 pl-8">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -15269,7 +15299,7 @@ export default function RetailerOrders() {
                           const isCollapsed = !!dispatchZoneCollapsed[zoneKey];
                           const stats = summarizeZoneGroup(items, 'supplied_qty');
                           rows.push(
-                            <tr key={`zone-hdr-dispatch-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setDispatchZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-dispatch-${zoneKey}`}>
+                            <tr key={`zone-hdr-dispatch-${zoneKey}`} className={`${zoneBgClass(zone)} border-y cursor-pointer`} onClick={() => setDispatchZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-dispatch-${zoneKey}`}>
                               <td colSpan={11} className="px-4 py-1 pl-8">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -15946,7 +15976,7 @@ export default function RetailerOrders() {
                           const isCollapsed = !!invoiceZoneCollapsed[zoneKey];
                           const stats = summarizeZoneGroup(items, 'quantity');
                           rows.push(
-                            <tr key={`zone-hdr-invoice-${zoneKey}`} className={`${ZONE_BG[zone] || 'bg-gray-100 border-gray-300'} border-y cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-invoice-${zoneKey}`}>
+                            <tr key={`zone-hdr-invoice-${zoneKey}`} className={`${zoneBgClass(zone)} border-y cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-invoice-${zoneKey}`}>
                               <td colSpan={11} className="px-4 py-1 pl-8">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}

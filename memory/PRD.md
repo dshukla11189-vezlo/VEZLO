@@ -1,5 +1,10 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Zone header colours consistent across Indent / Dispatch / Invoice
+- **Problem**: The zone-header map only recognised the canonical names `Pune Central / East / South / West`, so any sub-zone in the retailer data (`Pune East 1`, `Pune East 2`, `Pune South 1`, `Pune North`) fell through to the gray fallback and every sub-zone looked identical across the Indents, Dispatches, and Invoices tabs.
+- **Fix** (`pages/admin/RetailerOrders.js`): Added `zoneBgClass(zoneName)` — honours the explicit `ZONE_BG` map for the four canonical zones, otherwise hashes the zone string and picks a stable class from a 10-colour palette (sky / emerald / amber / rose / cyan / fuchsia / lime / indigo / pink / teal). All three tabs now call `zoneBgClass(zone)` instead of `ZONE_BG[zone] || gray`, so the same zone renders in the same colour everywhere.
+- **Verified live** (Playwright, 14 Nov 2026): Pune South → yellow, Pune West → purple, Pune East 1 → pink, Pune East 2 → indigo, Unassigned → gray — identical across Indents / Dispatches / Invoices.
+
 ## Recent (Feb 2026) — Route Plan: Print guard + null-crate distinction, historical lookup
 - **Print guard**: both the global "Print" button and each zone's "Print" button now refuse to open the print window when **any retailer in the scope has a blank crate count**, and surface a toast listing the offending retailer(s): e.g. *"Fill crate count before printing — blank for: Anjali Supermarket, Handewadi (Pune East 1), ..."*. 0 is treated as a **valid explicit value** per the user's instruction (a retailer can legitimately need 0 crates).
 - **Null vs 0 distinction**:

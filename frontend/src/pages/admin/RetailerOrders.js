@@ -1437,23 +1437,26 @@ export default function RetailerOrders() {
     const rows = [];
     (groupItems || []).forEach(ind => {
       const totalQty = (ind.items || []).reduce((s, it) => s + (parseFloat(it?.quantity) || 0), 0);
+      // The backend now uses Dispatch Planning quantities and supports partial /
+      // subsequent invoicing, so rows with existing dispatches stay eligible:
+      // when the plan is topped up, a re-click invoices just the delta.
+      // Fully-invoiced indents still show the backend's skipped result.
       const hasDispatch = !!ind.dispatch_date || ind.status === 'dispatched' || ind.status === 'invoiced';
-      const disabled = hasDispatch;
-      const disabledReason = hasDispatch ? 'Already dispatched' : '';
       rows.push({
         indent_id: ind.id,
         retailer_id: ind.retailer_id,
         retailer_name: ind.retailer_name || 'Unknown',
         item_count: (ind.items || []).length,
         total_qty: totalQty,
-        disabled,
-        disabledReason,
+        disabled: false,
+        disabledReason: '',
+        hasDispatch,
       });
     });
     rows.sort((a, b) => a.retailer_name.localeCompare(b.retailer_name));
-    // All eligible retailers pre-selected
+    // All rows pre-selected
     const preSel = {};
-    rows.forEach(r => { if (!r.disabled) preSel[r.indent_id] = true; });
+    rows.forEach(r => { preSel[r.indent_id] = true; });
     setBulkInvoiceZone(zone);
     setBulkInvoiceDate(dateKey);
     setBulkInvoiceRows(rows);
@@ -1472,14 +1475,13 @@ export default function RetailerOrders() {
     });
   }, []);
 
-  // Toggle all eligible rows on/off.
+  // Toggle all rows on/off.
   const toggleBulkInvoiceSelectAll = useCallback(() => {
     setBulkInvoiceSelected(prev => {
-      const eligible = bulkInvoiceRows.filter(r => !r.disabled);
-      const allSelected = eligible.length > 0 && eligible.every(r => prev[r.indent_id]);
+      const allSelected = bulkInvoiceRows.length > 0 && bulkInvoiceRows.every(r => prev[r.indent_id]);
       if (allSelected) return {};
       const next = {};
-      eligible.forEach(r => { next[r.indent_id] = true; });
+      bulkInvoiceRows.forEach(r => { next[r.indent_id] = true; });
       return next;
     });
   }, [bulkInvoiceRows]);
@@ -25441,12 +25443,14 @@ export default function RetailerOrders() {
           {!bulkInvoiceResult ? (
             <>
               <p className="text-sm text-gray-600 mb-2">
-                This will <strong>dispatch</strong> (supplied = ordered) and then <strong>invoice</strong>
-                {' '}every selected retailer below in one shot. MRP is picked from today&apos;s rate list,
-                falling back to the latest known price per product.
+                This will <strong>dispatch</strong> and <strong>invoice</strong> each selected
+                retailer using the quantities set in <strong>Dispatch Planning</strong> for today.
+                MRP is picked from the plan row (falling back to today&apos;s rate list, then the
+                latest known price per product).
               </p>
               <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 mb-2">
-                Rows already dispatched are greyed out and cannot be selected.
+                Retailers with no dispatch plan today are skipped. If you add more planned qty
+                later, click Bulk Invoice again &mdash; only the uninvoiced balance will go out.
               </p>
 
               {bulkInvoiceRows.length === 0 ? (
@@ -25462,10 +25466,7 @@ export default function RetailerOrders() {
                           <input
                             type="checkbox"
                             data-testid="bulk-invoice-select-all"
-                            checked={(() => {
-                              const elig = bulkInvoiceRows.filter(r => !r.disabled);
-                              return elig.length > 0 && elig.every(r => bulkInvoiceSelected[r.indent_id]);
-                            })()}
+                            checked={bulkInvoiceRows.length > 0 && bulkInvoiceRows.every(r => bulkInvoiceSelected[r.indent_id])}
                             onChange={toggleBulkInvoiceSelectAll}
                           />
                         </th>
@@ -25479,13 +25480,12 @@ export default function RetailerOrders() {
                       {bulkInvoiceRows.map(r => (
                         <tr
                           key={r.indent_id}
-                          className={`border-b ${r.disabled ? 'bg-gray-100 text-gray-400' : 'hover:bg-emerald-50'}`}
+                          className="border-b hover:bg-emerald-50"
                           data-testid={`bulk-invoice-row-${r.indent_id}`}
                         >
                           <td className="p-2 text-center">
                             <input
                               type="checkbox"
-                              disabled={r.disabled}
                               checked={!!bulkInvoiceSelected[r.indent_id]}
                               onChange={() => toggleBulkInvoiceRow(r.indent_id)}
                               data-testid={`bulk-invoice-row-cb-${r.indent_id}`}
@@ -25495,8 +25495,10 @@ export default function RetailerOrders() {
                           <td className="p-2 text-center">{r.item_count}</td>
                           <td className="p-2 text-center">{Number.isInteger(r.total_qty) ? r.total_qty : r.total_qty.toFixed(1)}</td>
                           <td className="p-2">
-                            {r.disabled ? (
-                              <span className="text-xs bg-gray-200 text-gray-600 rounded px-1.5 py-0.5">{r.disabledReason}</span>
+                            {r.hasDispatch ? (
+                              <span className="text-xs bg-sky-100 text-sky-700 rounded px-1.5 py-0.5" title="Will invoice any uninvoiced qty from Dispatch Planning">
+                                Re-invoice balance
+                              </span>
                             ) : (
                               <span className="text-xs bg-emerald-100 text-emerald-700 rounded px-1.5 py-0.5">Ready</span>
                             )}
@@ -25510,7 +25512,7 @@ export default function RetailerOrders() {
 
               <div className="flex items-center justify-between pt-3 border-t mt-2">
                 <span className="text-sm text-gray-600" data-testid="bulk-invoice-selected-count">
-                  {Object.keys(bulkInvoiceSelected).length} selected / {bulkInvoiceRows.filter(r => !r.disabled).length} eligible
+                  {Object.keys(bulkInvoiceSelected).length} selected / {bulkInvoiceRows.length} total
                 </span>
                 <div className="flex gap-2">
                   <Button

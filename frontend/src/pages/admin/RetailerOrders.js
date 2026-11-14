@@ -14444,7 +14444,7 @@ export default function RetailerOrders() {
                                     <button
                                       type="button"
                                       onClick={(e) => { e.stopPropagation(); openBulkInvoiceModal(zone, date, items); }}
-                                      className="ml-auto flex items-center gap-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded px-2 py-0.5 shadow-sm"
+                                      className="ml-3 inline-flex items-center gap-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded px-2.5 py-1 shadow-sm ring-1 ring-emerald-800/20 whitespace-nowrap"
                                       data-testid={`bulk-invoice-btn-${zoneKey}`}
                                       title="Dispatch & invoice all retailers in this zone (today)"
                                     >
@@ -25545,6 +25545,18 @@ export default function RetailerOrders() {
                   Failed: {bulkInvoiceResult.summary?.failed || 0}
                 </span>
               </div>
+              {(bulkInvoiceResult.summary?.failed || 0) > 0 && (
+                <div
+                  className="mb-3 flex items-start gap-2 bg-red-50 border border-red-200 text-red-800 text-xs rounded px-3 py-2"
+                  data-testid="bulk-invoice-fail-banner"
+                >
+                  <AlertCircle size={14} className="mt-0.5 flex-shrink-0" />
+                  <div>
+                    <strong>{bulkInvoiceResult.summary.failed} invoice{bulkInvoiceResult.summary.failed === 1 ? '' : 's'} failed.</strong>{' '}
+                    Please create {bulkInvoiceResult.summary.failed === 1 ? 'that invoice' : 'those invoices'} individually from the Indents tab (the row-level Dispatch button).
+                  </div>
+                </div>
+              )}
               <div className="overflow-y-auto flex-1 border rounded">
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 sticky top-0 z-10">
@@ -25557,15 +25569,34 @@ export default function RetailerOrders() {
                   </thead>
                   <tbody>
                     {(bulkInvoiceResult.results || []).map((r, idx) => (
-                      <tr key={idx} className="border-b" data-testid={`bulk-invoice-result-${r.indent_id}`}>
+                      <tr key={idx} className={`border-b ${r.status === 'failed' ? 'bg-red-50' : ''}`} data-testid={`bulk-invoice-result-${r.indent_id}`}>
                         <td className="p-2">{r.retailer_name || '-'}</td>
                         <td className="p-2">
                           {r.status === 'success' && <span className="text-xs bg-emerald-100 text-emerald-700 rounded px-1.5 py-0.5">Success</span>}
                           {r.status === 'skipped' && <span className="text-xs bg-amber-100 text-amber-700 rounded px-1.5 py-0.5">Skipped</span>}
-                          {r.status === 'failed' && <span className="text-xs bg-red-100 text-red-700 rounded px-1.5 py-0.5">Failed</span>}
+                          {r.status === 'failed' && <span className="text-xs bg-red-100 text-red-700 rounded px-1.5 py-0.5 font-semibold">Failed</span>}
                         </td>
                         <td className="p-2 font-mono text-xs">{r.invoice_number || '-'}</td>
-                        <td className="p-2 text-xs text-gray-600">{r.error || (r.status === 'success' ? `Net ₹${r.net_payable || 0}` : '')}</td>
+                        <td className="p-2 text-xs">
+                          {r.status === 'success' && (
+                            <span className="text-gray-600">Net ₹{r.net_payable || 0}</span>
+                          )}
+                          {r.status === 'skipped' && (
+                            <span className="text-amber-700">{r.error || 'Skipped'}</span>
+                          )}
+                          {r.status === 'failed' && (
+                            <div className="text-red-700">
+                              <div className="font-semibold" data-testid={`bulk-invoice-fail-msg-${r.indent_id}`}>
+                                Invoice creation failed - please create this invoice individually.
+                              </div>
+                              {r.error && (
+                                <div className="text-[11px] text-red-600 mt-0.5 break-words">
+                                  Reason: {r.error}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

@@ -1,5 +1,14 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Bulk Invoice qty bug: multi-variant plan was dividing fractionally
+- **Bug** (reported from production on Sanmati SM, Pashan invoice SAN-INV-15NOV2026-001): Dispatch Planning had **Bottle Gourd 1 @ 300+gm + 1 @ 600+gm**, but the invoice came out as 1 + **0.5** instead of 1 + 1. Same pattern on Cauliflower.
+- **Root cause** (`bulk_dispatch_and_invoice`): the old code computed `budget = min(remaining_plan, indent_qty − dispatched)` and then split that budget *proportionally* across the plan variants using `share = pe.planned_qty / total_planned`. When plan qty exceeded indent qty (e.g. plan 2, indent 1), the proportional split produced fractional qtys per variant (0.5 + 0.5). Even when they were equal (plan 2, indent 2) the `round(share × budget, 3)` call could lose a half-unit on one variant if invoiced history was non-zero.
+- **Fix**: dropped the indent-based cap entirely (user's standing rule: "ONLY dispatch quantities that exist in the Dispatch planning data"). Budget per product is now simply `planned_total − already_invoiced`. The per-variant loop iterates plan entries, dispatches **exactly** `pe.planned_qty` from a running budget that is decremented as each variant is consumed. No more proportional rounding, no more half-units. Removed the now-unused `retailer_dispatches` Mongo roundtrip.
+- **Verified live** (cURL, 15 Nov 2026): Set up a Sanmati-shaped scenario in preview — 1 indent for "Test Bottle Gourd" qty 2 @ 300+gm; plan for same retailer `1 @ 300+gm (₹18) + 1 @ 600+gm (₹36)`. After bulk invoice:
+  - Before fix: 0.5 + 0.5 (total ₹27)
+  - After fix: `qty=1.0, mrp=18.0` + `qty=1.0, mrp=36.0` → net_payable **₹54** ✅ matches the plan exactly.
+- The earlier `test_bulk_invoice_plan_e2e.py` test suite still applies (plan-driven budgets with delta on second bulk run); no assertions needed updating.
+
 ## Recent (Feb 2026) — Bulk Invoice hard-block on unresolved Dispatch Planning rows
 - **Ask**: If a product in today's Dispatch Planning has neither a qty entered nor "Not available" ticked, the whole Bulk Invoice run must refuse to start and list every such product so the admin can finish planning first.
 - **Fix** (`backend/routes/retailer_portal.py::bulk_dispatch_and_invoice`): Added a pre-check right after `plans_today` is loaded. For every plan doc on that date:

@@ -1820,19 +1820,17 @@ async def bulk_dispatch_and_invoice(
                 raw = it.get("supplied_qty") if it.get("supplied_qty") is not None else it.get("quantity")
                 invoiced_by_pid[pid] = invoiced_by_pid.get(pid, 0.0) + float(raw or 0)
 
-        # 4) Already-dispatched qty for THIS indent, keyed by product_id, so
-        #    we also respect the indent's own cap (indent_qty - dispatched).
-        indent_dispatches = await db.retailer_dispatches.find({"indent_id": indent_id}, {"_id": 0}).to_list(200)
-        dispatched_by_pid: dict[str, float] = {}
-        for d in indent_dispatches:
-            for it in (d.get("items") or []):
-                pid = it.get("product_id") or ""
-                if not pid:
-                    continue
-                dispatched_by_pid[pid] = dispatched_by_pid.get(pid, 0.0) + float(it.get("supplied_qty") or 0)
+        # (Prior iteration also fetched `retailer_dispatches` to cap by
+        # `indent_qty - dispatched`, but the plan-driven rule means we no
+        # longer need that cap, so that extra Mongo roundtrip was removed.)
 
-        # 5) Compute the dispatch budget per product_id.
-        #    budget = min(planned_total - invoiced, indent_qty - dispatched)
+        # 5) Compute the dispatch budget per product_id — **plan-driven**.
+        #    budget = planned_total − already-invoiced for this (retailer, day,
+        #    product). The indent quantity is intentionally NOT a cap here:
+        #    the user ask is that the invoice honours whatever qty the
+        #    planner entered in Dispatch Planning, even when it exceeds the
+        #    retailer's original indent (over-supply / partial-supply are the
+        #    planner's prerogative).
         budget_by_pid: dict[str, float] = {}
         pids_not_on_indent: list[str] = []
         for pid, planned_total in planned_total_by_pid.items():
@@ -1840,36 +1838,29 @@ async def bulk_dispatch_and_invoice(
                 pids_not_on_indent.append(pid)
                 continue
             remaining_plan = planned_total - invoiced_by_pid.get(pid, 0.0)
-            indent_remaining = indent_qty_by_pid[pid] - dispatched_by_pid.get(pid, 0.0)
-            budget = min(remaining_plan, indent_remaining)
-            if budget > _QTY_EPS:
-                budget_by_pid[pid] = budget
+            if remaining_plan > _QTY_EPS:
+                budget_by_pid[pid] = remaining_plan
 
-        # Count plan entries per product_id (to decide single-variant vs multi-variant split).
-        pe_count_by_pid: dict[str, int] = {}
-        for pe in plan_entries:
-            pe_count_by_pid[pe["product_id"]] = pe_count_by_pid.get(pe["product_id"], 0) + 1
-
-        # 6) Build dispatch lines. One line per plan entry, qty is the plan
-        #    entry's proportional share of the product budget (keeps the
-        #    planner's per-variant MRP distinct on the dispatch + invoice).
+        # 6) Build dispatch lines. One line per plan entry; the qty is
+        #    exactly what the planner entered for that variant, bounded by
+        #    whatever is left of the product's plan-driven budget.  We
+        #    decrement the running budget per variant so the planner's
+        #    per-variant qtys are preserved instead of being proportionally
+        #    re-distributed (iteration-after-iteration-91 BUG: 1 + 1 plan
+        #    on a 2-unit indent used to invoice 0.5 + 0.5 due to the
+        #    `share * budget` rounding).
+        remaining_budget_by_pid: dict[str, float] = dict(budget_by_pid)
         dispatch_items: list[RetailerDispatchItem] = []
         missing_mrp_names: list[str] = []
         for pe in plan_entries:
             pid = pe["product_id"]
-            remaining_budget = budget_by_pid.get(pid, 0.0)
+            remaining_budget = remaining_budget_by_pid.get(pid, 0.0)
             if remaining_budget <= _QTY_EPS:
                 continue
-            total_planned = planned_total_by_pid[pid]
-            # Single-variant case (overwhelmingly common): full budget goes to
-            # that line. Multi-variant case: proportional split.
-            if pe_count_by_pid.get(pid, 0) == 1 or total_planned <= _QTY_EPS:
-                qty_to_dispatch = remaining_budget
-            else:
-                share = pe["planned_qty"] / total_planned
-                qty_to_dispatch = min(round(share * remaining_budget, 3), remaining_budget)
+            qty_to_dispatch = min(pe["planned_qty"], remaining_budget)
             if qty_to_dispatch <= _QTY_EPS:
                 continue
+            remaining_budget_by_pid[pid] = remaining_budget - qty_to_dispatch
             mrp = pe["plan_mrp"] or _lookup_mrp(pid, pe["variant_id"] or "")
             if mrp <= 0:
                 missing_mrp_names.append(pe["product_name"] or pid)

@@ -9885,10 +9885,13 @@ export default function RetailerOrders() {
       : invoice.commission_amount;
     const netPayable = isUpfront100 ? (grossValue - commissionAmount) : invoice.net_payable;
 
-    // Per-page header & footer (position:fixed so Chrome repeats them on
-    // every printed page — fixes the "stacks of multi-page invoices mixed
-    // up" pain point).
-    const pageHeader = `
+    // Per-page header & footer. Wrapping everything in a <table> whose
+    // <thead> / <tfoot> use display: table-header-group / table-footer-group
+    // is the ONLY cross-browser reliable way to make headers & footers
+    // repeat on every printed page (Chrome's `position:fixed` approach is
+    // flaky across versions). Each invoice gets its own wrapper table so a
+    // bulk print carries the correct retailer per invoice.
+    const pageHeaderCell = `
       <div class="page-header">
         <strong>Invoice:</strong> ${invoice.invoice_number}
         &nbsp;|&nbsp;
@@ -9896,16 +9899,14 @@ export default function RetailerOrders() {
         &nbsp;|&nbsp;
         <strong>Date:</strong> ${formatDate(invoice.invoice_date)}
       </div>`;
-    const pageFooter = `
+    const pageFooterCell = `
       <div class="page-footer">
         <strong>${retailerDisplayName}</strong>
         &nbsp;·&nbsp; ${invoice.invoice_number}
         &nbsp;·&nbsp; ${formatDate(invoice.invoice_date)}
       </div>`;
 
-    return `
-      ${pageHeader}
-      ${pageFooter}
+    const body = `
       <div class="brand-block">
         <div class="brand-left">
           <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
@@ -10006,35 +10007,48 @@ export default function RetailerOrders() {
         </div>
       </div>
     `;
+
+    // Wrap the body in a table whose <thead> & <tfoot> the browser will
+    // repeat on every printed page — the only reliable cross-browser way
+    // to get per-page headers/footers.
+    return `
+      <table class="print-page-wrapper">
+        <thead><tr><td>${pageHeaderCell}</td></tr></thead>
+        <tfoot><tr><td>${pageFooterCell}</td></tr></tfoot>
+        <tbody><tr><td>${body}</td></tr></tbody>
+      </table>
+    `;
   };
 
-  // Shared CSS block for invoice prints (single + bulk). Uses `position:
-  // fixed` for the repeating page header/footer and `page-break-after`
-  // between invoices in bulk mode so each retailer starts on a new sheet.
+  // Shared CSS block for invoice prints (single + bulk). The repeating
+  // page-header / page-footer live inside a <table>'s <thead> / <tfoot>
+  // so browsers render them on every printed page (reliable in Chrome,
+  // Firefox and Safari; `position:fixed` was flaky).
   const INVOICE_PRINT_CSS = `
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: Arial, 'Noto Sans Devanagari', sans-serif; padding: 20px 20px 20px 20px; max-width: 850px; margin: 0 auto; background: white; font-size: 12px; }
-    .invoice-page { padding-top: 32px; padding-bottom: 32px; }
+    .invoice-page { }
     .invoice-page + .invoice-page { page-break-before: always; }
 
+    /* Repeating-header table wrapper. The browser prints <thead> on every
+       page of a multi-page table and <tfoot> at the bottom of each page. */
+    .print-page-wrapper { width: 100%; border-collapse: collapse; }
+    .print-page-wrapper > thead { display: table-header-group; }
+    .print-page-wrapper > tfoot { display: table-footer-group; }
+    .print-page-wrapper > thead > tr > td,
+    .print-page-wrapper > tfoot > tr > td,
+    .print-page-wrapper > tbody > tr > td { padding: 0; border: none; }
     .page-header, .page-footer {
-      display: none;
+      font-size: 10px;
+      color: #333;
+      padding: 4px 2px;
+      background: #fff;
     }
+    .page-header { border-bottom: 1px solid #999; margin-bottom: 6px; }
+    .page-footer { border-top: 1px solid #999; margin-top: 6px; text-align: right; }
+
     @media print {
-      .page-header, .page-footer {
-        display: block;
-        position: fixed;
-        left: 0;
-        right: 0;
-        font-size: 10px;
-        background: #fff;
-        padding: 4px 16px;
-        color: #333;
-        z-index: 10;
-      }
-      .page-header { top: 0; border-bottom: 1px solid #999; }
-      .page-footer { bottom: 0; border-top: 1px solid #999; text-align: right; }
-      body { padding: 28px 10px 28px 10px; }
+      body { padding: 6px 10px; }
       .print-btn { display: none; }
     }
 

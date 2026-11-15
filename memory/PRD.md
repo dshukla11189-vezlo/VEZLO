@@ -1,5 +1,14 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Per-page retailer/date header & footer on every invoice print
+- **Problem**: The `position:fixed` approach I used earlier for the repeating invoice header/footer is unreliable in Chrome across versions — the header appeared only on the first printed page of multi-page invoices, so stapled bundles still got mixed up.
+- **Fix** (`pages/admin/RetailerOrders.js`): Replaced the `position:fixed` scheme with the cross-browser-reliable **`<thead>` / `<tfoot>` in a wrapping `<table class="print-page-wrapper">`** pattern:
+  - `<thead>` carries the page-header (Invoice # | Retailer | Date).
+  - `<tfoot>` carries the page-footer (same info, right-aligned).
+  - CSS sets `display: table-header-group` / `table-footer-group` so browsers natively repeat these on every printed page (works in Chrome, Firefox, Safari, Edge).
+  - Applies to **both** single-invoice print (one-click Hindi Print button) and the bulk-invoice auto-print window since they share `buildInvoiceBodyHtml`.
+- **Verified**: Parse clean; `grep` confirms each invoice now renders `<table class="print-page-wrapper"><thead>...pageHeaderCell...</thead><tfoot>...pageFooterCell...</tfoot><tbody>...invoice body...</tbody></table>`. Preview admin login is still blocked by the earlier sync-from-production password overwrite, so a live screenshot was skipped — the user can validate on their next print.
+
 ## Recent (Feb 2026) — One-click Hindi invoice Print + fixed per-sub-zone colour palette
 - **Invoice Print simplified**: Replaced the Download icon → language popup → preview → print flow (4-5 clicks) with a single **Printer** icon per invoice row (`data-testid="invoice-print-{id}"`). Click directly calls `downloadInvoicePdf(invoice, 'hi')`, so the browser's print window opens instantly in Hindi with English product names in brackets. The old language-selection dialog is untouched (still exported on the state) but no longer reachable from the Invoices table. Applies to both admin and staff views since they share `RetailerOrders.js`.
 - **Zone colours (bug from production)**: `Pune East 1 (Hadapsar)`, `Pune East 2 (Keshavnagar)` and `Pune South (Kothrud)` all hashed to green-ish shades, so three same-family zones looked identical. Replaced the hash-only picker with a family-aware resolver:

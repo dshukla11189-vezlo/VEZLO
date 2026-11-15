@@ -152,14 +152,15 @@ def test_partial_delta_and_skip(H, ctx, db):
 
     _save_plan(H, a, item, iq, mrp)
     r2 = _bulk(H, [a["id"]])["results"][0]
-    assert r2["status"] == "success", r2
-    assert r2["invoice_number"] != r1["invoice_number"]
-    d2 = db.retailer_dispatches.find_one({"id": r2["dispatch_id"]}, {"_id": 0})
-    assert abs(d2["items"][0]["supplied_qty"] - (iq - half)) < 1e-3
+    # Strict duplicate guard (Feb 2026): a second Bulk Invoice click skips
+    # the retailer entirely once an invoice exists for the day, even if
+    # the plan was topped up afterwards. No delta re-invoicing.
+    assert r2["status"] == "skipped", r2
+    assert "already exists" in (r2.get("error") or "").lower(), r2
 
     r3 = _bulk(H, [a["id"]])["results"][0]
     assert r3["status"] == "skipped"
-    assert "already invoiced" in r3["error"].lower()
+    assert "already exists" in (r3.get("error") or "").lower()
 
 
 # --- plan mrp override, foreign product ignored, not_available ignored ---

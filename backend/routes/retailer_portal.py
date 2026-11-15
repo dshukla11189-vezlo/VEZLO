@@ -1747,6 +1747,31 @@ async def bulk_dispatch_and_invoice(
         retailer_id = indent.get("retailer_id")
         retailer_name = indent.get("retailer_name")
 
+        # 0) Duplicate-invoice guard (strict, user ask 15 Feb 2026):
+        #    One invoice per (retailer, date). If any invoice already exists
+        #    for this retailer on the dispatch day we skip the whole indent
+        #    rather than creating a delta/top-up invoice. Prevents the
+        #    "click Bulk Invoice twice by accident" problem on production.
+        existing_invoice = await db.retailer_invoices.find_one(
+            {"retailer_id": retailer_id, "invoice_date": dispatch_day},
+            {"_id": 0, "invoice_number": 1},
+        )
+        if existing_invoice:
+            results.append({
+                "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
+                "status": "skipped",
+                "dispatch_id": None,
+                "invoice_id": None,
+                "invoice_number": existing_invoice.get("invoice_number"),
+                "net_payable": None,
+                "final_payable": None,
+                "error": (
+                    f"Invoice {existing_invoice.get('invoice_number')} already exists "
+                    f"for this retailer on {dispatch_day}. Skipped to avoid a duplicate."
+                ),
+            })
+            continue
+
         # 1) Collect every plan row for THIS retailer today. Rows stay keyed
         #    by their plan variant (so we can honour the planner's per-variant
         #    MRP), but all the "how much is still due" aggregates are keyed by

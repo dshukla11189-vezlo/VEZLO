@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Bulk Invoice: strict one-invoice-per-retailer-per-day guard
+- **User ask**: a second Bulk Invoice click should never create a duplicate invoice for a retailer that already has one for the day — even if more plan qty was added in between.
+- **Fix** (`bulk_dispatch_and_invoice`): added a pre-check at the top of every indent iteration: `db.retailer_invoices.find_one({"retailer_id", "invoice_date": dispatch_day})`. If a match exists, the row is pushed into `results` as `status: "skipped"` with `invoice_number` echoed back and `error: "Invoice ‹number› already exists for this retailer on ‹date›. Skipped to avoid a duplicate."`. No dispatch / invoice is created.
+- **Behaviour change**: previous "partial → delta" flow is intentionally gone per the user's strict requirement. The e2e test `test_bulk_invoice_plan_e2e.py::test_partial_delta_and_skip` was updated — second bulk after a plan top-up now asserts `skipped` with `"already exists"` instead of a delta success.
+- **Verified live** (cURL, 15 Nov 2026): Set up `retailer=Wholesale`, pre-inserted `invoice DUP-PRE-001` for 2026-11-15, created a plan + indent for a fresh product. Bulk endpoint returned HTTP 200 with:
+  `{"status":"skipped","invoice_number":"DUP-PRE-001","error":"Invoice DUP-PRE-001 already exists for this retailer on 2026-11-15. Skipped to avoid a duplicate."}`. No new invoice or dispatch was created.
+
 ## Recent (Feb 2026) — Bulk Invoice qty bug: multi-variant plan was dividing fractionally
 - **Bug** (reported from production on Sanmati SM, Pashan invoice SAN-INV-15NOV2026-001): Dispatch Planning had **Bottle Gourd 1 @ 300+gm + 1 @ 600+gm**, but the invoice came out as 1 + **0.5** instead of 1 + 1. Same pattern on Cauliflower.
 - **Root cause** (`bulk_dispatch_and_invoice`): the old code computed `budget = min(remaining_plan, indent_qty − dispatched)` and then split that budget *proportionally* across the plan variants using `share = pe.planned_qty / total_planned`. When plan qty exceeded indent qty (e.g. plan 2, indent 1), the proportional split produced fractional qtys per variant (0.5 + 0.5). Even when they were equal (plan 2, indent 2) the `round(share × budget, 3)` call could lose a half-unit on one variant if invoiced history was non-zero.

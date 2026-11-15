@@ -1702,6 +1702,37 @@ async def bulk_dispatch_and_invoice(
     # only touched once per bulk request.
     plans_today = await db.dispatch_plans.find({"plan_date": dispatch_day}, {"_id": 0}).to_list(5000)
 
+    # Hard-block guard: if ANY product in today's dispatch planning is
+    # unresolved (planned_total_qty is 0/blank AND it hasn't been marked
+    # "Not available"), refuse the whole bulk run so the admin knows to
+    # finish the plan first. User ask (14 Feb 2026).
+    unresolved_products: list[str] = []
+    for p in plans_today:
+        if p.get("not_available"):
+            continue
+        variants = p.get("variants") or []
+        planned_total = sum(float(v.get("planned_qty") or 0) for v in variants) if variants \
+            else float(p.get("planned_total_qty") or 0)
+        if planned_total <= 0:
+            unresolved_products.append(p.get("product_name") or p.get("product_id") or "?")
+    if unresolved_products:
+        # De-dupe while preserving order so the error is stable.
+        seen = set()
+        unique_names = []
+        for n in unresolved_products:
+            if n not in seen:
+                seen.add(n)
+                unique_names.append(n)
+        preview = ", ".join(unique_names[:5])
+        extra = f" and {len(unique_names) - 5} more" if len(unique_names) > 5 else ""
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Please enter quantity in Dispatch Planning or tick \"Not available\" for: "
+                f"{preview}{extra}. Then retry Bulk Invoice."
+            ),
+        )
+
     results = []
     for indent_id in input.indent_ids:
         indent = await db.retailer_indents.find_one({"id": indent_id}, {"_id": 0})

@@ -1,5 +1,17 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Bulk Invoice hard-block on unresolved Dispatch Planning rows
+- **Ask**: If a product in today's Dispatch Planning has neither a qty entered nor "Not available" ticked, the whole Bulk Invoice run must refuse to start and list every such product so the admin can finish planning first.
+- **Fix** (`backend/routes/retailer_portal.py::bulk_dispatch_and_invoice`): Added a pre-check right after `plans_today` is loaded. For every plan doc on that date:
+  - `not_available == True` → ignored (resolved)
+  - Otherwise compute `planned_total = sum(v.planned_qty for v in variants) or planned_total_qty`
+  - If `planned_total <= 0` → the product is unresolved
+  If the unresolved list is non-empty, the endpoint raises HTTP 400 with: *"Please enter quantity in Dispatch Planning or tick 'Not available' for: ‹Prod A›, ‹Prod B› and N more. Then retry Bulk Invoice."* No dispatches/invoices are created for anyone.
+- **Verified** (preview, 15 Nov 2026):
+  - Inserted a dummy plan `{planned_total_qty: 0, not_available: False, product_name: "Test Potato (Unresolved)"}` → bulk endpoint returned 400 with the exact message above.
+  - Inserted `{planned_total_qty: 0, not_available: True}` → bulk endpoint returned 200 (guard correctly skips `not_available=True` rows).
+  - Clean state (no saved plan docs) → bulk endpoint ran normally, per-retailer `"No dispatch plan found"` skips still emitted for retailers without a plan.
+
 ## Recent (Feb 2026) — Per-page retailer/date header & footer on every invoice print
 - **Problem**: The `position:fixed` approach I used earlier for the repeating invoice header/footer is unreliable in Chrome across versions — the header appeared only on the first printed page of multi-page invoices, so stapled bundles still got mixed up.
 - **Fix** (`pages/admin/RetailerOrders.js`): Replaced the `position:fixed` scheme with the cross-browser-reliable **`<thead>` / `<tfoot>` in a wrapping `<table class="print-page-wrapper">`** pattern:

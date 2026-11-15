@@ -1,5 +1,14 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — One-click Hindi invoice Print + fixed per-sub-zone colour palette
+- **Invoice Print simplified**: Replaced the Download icon → language popup → preview → print flow (4-5 clicks) with a single **Printer** icon per invoice row (`data-testid="invoice-print-{id}"`). Click directly calls `downloadInvoicePdf(invoice, 'hi')`, so the browser's print window opens instantly in Hindi with English product names in brackets. The old language-selection dialog is untouched (still exported on the state) but no longer reachable from the Invoices table. Applies to both admin and staff views since they share `RetailerOrders.js`.
+- **Zone colours (bug from production)**: `Pune East 1 (Hadapsar)`, `Pune East 2 (Keshavnagar)` and `Pune South (Kothrud)` all hashed to green-ish shades, so three same-family zones looked identical. Replaced the hash-only picker with a family-aware resolver:
+  1. Strip family prefix (`Pune Central | East | South | West | North`) via regex.
+  2. Use the numeric sub-zone suffix (`1`, `2`) to pick a slot in that family's palette.
+  3. Fall back to the hash picker only for truly unknown zones.
+  New palettes per family (3 slots each): Central = blue / sky / indigo, East = green / emerald-200 / lime, South = yellow / amber / orange, West = purple / fuchsia / violet, North = pink / rose.
+- **Verified**: Node simulation confirms `Pune East 1 (Hadapsar)` → green, `Pune East 2 (Keshavnagar)` → emerald-200, `Pune South (Kothrud)` → yellow, `Pune West (Baner)` → purple — four visibly distinct colours across the Indent/Dispatch/Invoice tabs. Parse check clean. (Preview admin UI-smoke-test was blocked because an earlier `sync-from-production-full` overwrote the preview admin password hash — unrelated to this change.)
+
 ## Recent (Feb 2026) — Invoice print: per-page header/footer & Hindi-default bulk auto-print
 - **Problem 1**: Multi-page invoices were getting mixed up on the print table because only the first page showed the retailer / invoice number.
 - **Problem 2**: Bulk Invoice (from Indents) only generated invoices — admin then had to open each invoice and print it individually. Field staff needed Hindi product names with the English name in brackets on the printout.

@@ -1570,6 +1570,28 @@ export default function RetailerOrders() {
       }
       // Refresh lists so the newly-invoiced rows disappear from Indents / appear in Invoices.
       try { await Promise.all([loadIndents?.(), loadDispatches?.(), loadInvoices?.()]); } catch (_) { /* best-effort */ }
+
+      // Auto-print every freshly-generated invoice in one print window,
+      // in Hindi by default (user ask: default bulk-invoice language = Hindi).
+      const successes = (data.results || []).filter(r => r.status === 'success' && r.invoice_id);
+      if (successes.length > 0) {
+        try {
+          const invResps = await Promise.all(
+            successes.map(r =>
+              api.get(`/api/retailer-invoices/${r.invoice_id}`).catch(() => null)
+            )
+          );
+          const fullInvoices = invResps
+            .filter(r => r && r.data)
+            .map(r => r.data);
+          if (fullInvoices.length > 0) {
+            printInvoicesBulk(fullInvoices, 'hi');
+          }
+        } catch (printErr) {
+          console.error('Bulk-invoice auto-print failed', printErr);
+          toast.info('Invoices generated; auto-print window could not open — use per-invoice print.');
+        }
+      }
     } catch (error) {
       console.error('Bulk invoice failed', error);
       toast.error(error?.response?.data?.detail || 'Bulk invoice failed. Please try again.');
@@ -9793,16 +9815,15 @@ export default function RetailerOrders() {
     printWindow.document.close();
   };
 
-  const downloadInvoicePdf = (invoice, lang = 'en') => {
-    // Create a printable invoice using standard format with borders
-    const printWindow = window.open('', '_blank');
+  // Build the raw HTML body for a single invoice (headers, items table,
+  // credit-note block, footer). Separated out so both `downloadInvoicePdf`
+  // (single invoice) and the bulk-invoice auto-print path can reuse the
+  // exact same markup for consistency.
+  const buildInvoiceBodyHtml = (invoice, lang = 'en') => {
     const retailer = retailers.find(r => r.id === invoice.retailer_id) || {};
     const retailerDisplayName = retailer.company_name || invoice.retailer_name;
-    
-    // Check if this is a 100% upfront retailer
     const isUpfront100 = retailer?.upfront_collection_percentage === 100;
-    
-    // Helper to get product name based on selected language
+
     const getItemDisplayName = (item) => {
       const productId = item.product_id || item.productId;
       let product = productMap.get(productId);
@@ -9810,340 +9831,244 @@ export default function RetailerOrders() {
         const itemName = item.product_name || item.productName || item.name;
         product = productMap.get(itemName);
       }
-      
-      // Get translated name
-      let displayName = item.product_name || item.name || '';
+      const englishName = product?.name || item.product_name || item.name || '';
+      let displayName = englishName;
       if (product) {
-        if (lang === 'hi' && product.name_hi) displayName = product.name_hi;
-        else if (lang === 'mr' && product.name_mr) displayName = product.name_mr;
-        else displayName = product.name;
+        if (lang === 'hi' && product.name_hi) {
+          // Hindi primary; English in brackets just below so a shopkeeper
+          // reading the Hindi invoice can still spot the SKU quickly.
+          displayName = `${product.name_hi}<br/><span style="font-size:10px;color:#555">(${englishName})</span>`;
+        } else if (lang === 'mr' && product.name_mr) {
+          displayName = `${product.name_mr}<br/><span style="font-size:10px;color:#555">(${englishName})</span>`;
+        } else {
+          displayName = englishName;
+        }
       }
-      
-      // Add variant name if exists
-      if (item.variant_name) {
-        displayName += ` (${item.variant_name})`;
-      }
-      
-      // Get storage type
+      if (item.variant_name) displayName += ` (${item.variant_name})`;
       const storageType = product?.storage_type || 'Outdoor';
       displayName += `<br/><span style="font-size: 9px; color: ${storageType === 'Fridge' ? '#1d4ed8' : '#b45309'}; font-style: italic;">(Storage - ${storageType})</span>`;
-      
       return displayName;
     };
-    
-    // Calculate totals - simple quantity and amount
+
     const totals = invoice.items.reduce((acc, item) => {
       const qty = item.supplied_qty || item.quantity || 0;
       const amount = qty * (item.mrp || 0);
-      return {
-        qty: acc.qty + qty,
-        amount: acc.amount + amount
-      };
+      return { qty: acc.qty + qty, amount: acc.amount + amount };
     }, { qty: 0, amount: 0 });
-    
-    // For 100% upfront retailers: use gross value (no rejection deduction)
-    // For others: use total_mrp_value (after rejections)
+
     const grossValue = invoice.gross_value || totals.amount;
     const totalMrpValue = isUpfront100 ? grossValue : (invoice.total_mrp_value || grossValue);
-    
-    // Calculate commission based on the correct value
-    const commissionAmount = isUpfront100 
+    const commissionAmount = isUpfront100
       ? (grossValue * (invoice.commission_percentage || 0) / 100)
       : invoice.commission_amount;
-    
-    // Calculate net payable
-    const netPayable = isUpfront100
-      ? (grossValue - commissionAmount)
-      : invoice.net_payable;
-    
+    const netPayable = isUpfront100 ? (grossValue - commissionAmount) : invoice.net_payable;
+
+    // Per-page header & footer (position:fixed so Chrome repeats them on
+    // every printed page — fixes the "stacks of multi-page invoices mixed
+    // up" pain point).
+    const pageHeader = `
+      <div class="page-header">
+        <strong>Invoice:</strong> ${invoice.invoice_number}
+        &nbsp;|&nbsp;
+        <strong>Retailer:</strong> ${retailerDisplayName}
+        &nbsp;|&nbsp;
+        <strong>Date:</strong> ${formatDate(invoice.invoice_date)}
+      </div>`;
+    const pageFooter = `
+      <div class="page-footer">
+        <strong>${retailerDisplayName}</strong>
+        &nbsp;·&nbsp; ${invoice.invoice_number}
+        &nbsp;·&nbsp; ${formatDate(invoice.invoice_date)}
+      </div>`;
+
+    return `
+      ${pageHeader}
+      ${pageFooter}
+      <div class="brand-block">
+        <div class="brand-left">
+          <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
+          <div class="brand-text">
+            <span class="brand-name">VEZLO</span>
+            <span class="brand-tag">FRESH PACKS. DAILY.</span>
+          </div>
+        </div>
+        <div class="tax-invoice-title">Tax Invoice</div>
+      </div>
+
+      <div class="header-section">
+        <div class="header-row">
+          <div class="header-cell">
+            <div class="label">Bill To:</div>
+            <strong>${retailerDisplayName}</strong><br/>
+            ${retailer.address || ''}
+          </div>
+          <div class="header-cell">
+            <div class="label">Invoice Details:</div>
+            Invoice No: <strong>${invoice.invoice_number}</strong><br/>
+            Date: ${formatDate(invoice.invoice_date)}<br/>
+            Place Of Supply: 27-Maharashtra
+          </div>
+        </div>
+      </div>
+
+      <div class="items-section">
+        <table class="items-table">
+          <thead>
+            <tr>
+              <th style="width: 25px;">#</th>
+              <th style="width: 250px; text-align: left;">Product Name</th>
+              <th style="width: 80px;">Quantity</th>
+              <th style="width: 80px;">MRP</th>
+              <th style="width: 100px;">Total Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${invoice.items.map((item, idx) => {
+              const qty = item.supplied_qty || item.quantity || 0;
+              const rate = item.mrp || 0;
+              const amount = qty * rate;
+              return `
+                <tr>
+                  <td>${idx + 1}</td>
+                  <td class="text-left">${getItemDisplayName(item)}</td>
+                  <td>${qty}</td>
+                  <td class="text-right">₹${rate.toFixed(2)}</td>
+                  <td class="text-right">₹${amount.toFixed(2)}</td>
+                </tr>
+              `;
+            }).join('')}
+            <tr class="total-row">
+              <td></td>
+              <td class="text-left"><strong>Total</strong></td>
+              <td><strong>${totals.qty}</strong></td>
+              <td></td>
+              <td class="text-right"><strong>₹${totalMrpValue.toFixed(2)}</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="items-section" style="padding: 10px;">
+        <div style="display: flex; justify-content: flex-end; gap: 20px;">
+          <div style="text-align: right;">
+            <div style="margin-bottom: 5px;">Total MRP Value: <strong>₹${totalMrpValue.toFixed(2)}</strong></div>
+            <div style="margin-bottom: 5px; color: #15803d;">Commission (${invoice.commission_percentage}%): <strong>-₹${commissionAmount.toFixed(2)}</strong></div>
+            <div style="font-size: 14px; font-weight: bold; border-top: 2px solid #14532D; padding-top: 5px;">Invoice Amount: ₹${Math.round(netPayable || 0).toLocaleString('en-IN')}</div>
+            ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
+              <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #999;">
+                <div style="margin-bottom: 5px; color: #c62828; font-weight: bold;">(-) Credit Notes Adjusted: <strong>-₹${invoice.total_credit_adjusted.toFixed(2)}</strong></div>
+                <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${Math.round((invoice.final_payable ?? netPayable) || 0).toLocaleString('en-IN')}</div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="amount-words-section">
+        <strong>Total Amount in words:</strong> ${numberToWords(Math.round((invoice.final_payable ?? invoice.net_payable) || 0))}
+      </div>
+
+      <div class="footer-section">
+        <div class="footer-left">
+          <div class="terms-header">Terms &amp; Conditions:</div>
+          Thanks for doing business with us!
+          <br/><br/>
+          VEZLO (M.NO. 1638),<br/>
+          Taleranwadi, Kesnand Taluka - Haveli<br/>
+          Pune - 412207, Maharashtra<br/>
+          Phone: 9145000250
+        </div>
+        <div class="footer-right">
+          <div class="signatory-label">For Vezlo</div>
+          <div class="signatory-name">Authorized Signatory</div>
+        </div>
+      </div>
+    `;
+  };
+
+  // Shared CSS block for invoice prints (single + bulk). Uses `position:
+  // fixed` for the repeating page header/footer and `page-break-after`
+  // between invoices in bulk mode so each retailer starts on a new sheet.
+  const INVOICE_PRINT_CSS = `
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: Arial, 'Noto Sans Devanagari', sans-serif; padding: 20px 20px 20px 20px; max-width: 850px; margin: 0 auto; background: white; font-size: 12px; }
+    .invoice-page { padding-top: 32px; padding-bottom: 32px; }
+    .invoice-page + .invoice-page { page-break-before: always; }
+
+    .page-header, .page-footer {
+      display: none;
+    }
+    @media print {
+      .page-header, .page-footer {
+        display: block;
+        position: fixed;
+        left: 0;
+        right: 0;
+        font-size: 10px;
+        background: #fff;
+        padding: 4px 16px;
+        color: #333;
+        z-index: 10;
+      }
+      .page-header { top: 0; border-bottom: 1px solid #999; }
+      .page-footer { bottom: 0; border-top: 1px solid #999; text-align: right; }
+      body { padding: 28px 10px 28px 10px; }
+      .print-btn { display: none; }
+    }
+
+    .tax-invoice-title { text-align: right; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; }
+    .company-name { text-align: center; font-size: 22px; font-weight: bold; color: #1a1a2e; margin-bottom: 15px; }
+    .brand-block { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; }
+    .brand-block .brand-left { display: flex; align-items: center; gap: 12px; }
+    .brand-block img { height: 54px; width: auto; display: block; }
+    .brand-block .brand-text { display: flex; flex-direction: column; line-height: 1.1; text-align: left; }
+    .brand-block .brand-name { font-size: 24px; font-weight: 700; color: #14532D; letter-spacing: 2px; }
+    .brand-block .brand-tag { font-size: 9px; color: #6b7280; letter-spacing: 2.5px; margin-top: 2px; }
+
+    .header-section { border: 1px solid #000; margin-bottom: 15px; }
+    .header-row { display: flex; border-bottom: 1px solid #000; }
+    .header-row:last-child { border-bottom: none; }
+    .header-cell { padding: 10px; flex: 1; }
+    .header-cell:first-child { border-right: 1px solid #000; }
+    .header-cell .label { font-weight: bold; font-size: 10px; color: #333; margin-bottom: 5px; }
+
+    .items-section { border: 1px solid #000; margin-bottom: 15px; }
+    .items-table { width: 100%; border-collapse: collapse; }
+    .items-table th { background: #fff; border-bottom: 1px solid #000; padding: 10px 6px; font-size: 10px; font-weight: bold; text-align: center; }
+    .items-table th:not(:last-child) { border-right: 1px solid #000; }
+    .items-table td { padding: 8px 6px; font-size: 11px; text-align: center; border-bottom: 1px solid #000; }
+    .items-table td:not(:last-child) { border-right: 1px solid #000; }
+    .items-table td.text-left { text-align: left; }
+    .items-table td.text-right { text-align: right; }
+    .items-table tr:last-child td { border-bottom: none; }
+    .items-table .total-row { background: #f5f5f5; font-weight: bold; }
+
+    .amount-words-section { border: 1px solid #000; padding: 10px; margin-bottom: 15px; font-size: 11px; }
+
+    .footer-section { border: 1px solid #000; display: flex; }
+    .footer-left { flex: 1; padding: 10px; border-right: 1px solid #000; font-size: 10px; line-height: 1.6; }
+    .footer-right { width: 200px; padding: 10px; text-align: right; font-size: 10px; }
+    .footer-left .terms-header { font-weight: bold; margin-bottom: 8px; }
+    .footer-right .signatory-label { font-weight: bold; margin-bottom: 50px; }
+    .footer-right .signatory-name { font-weight: bold; }
+
+    .print-btn { margin-top: 20px; padding: 10px 20px; font-size: 14px; cursor: pointer; }
+  `;
+
+  const downloadInvoicePdf = (invoice, lang = 'en') => {
+    const printWindow = window.open('', '_blank');
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
       <head>
         <title>Invoice ${invoice.invoice_number}</title>
-        <style>
-          * { margin: 0; padding: 0; box-sizing: border-box; }
-          body { font-family: Arial, sans-serif; padding: 20px; max-width: 850px; margin: 0 auto; background: white; font-size: 12px; }
-          
-          .tax-invoice-title { text-align: right; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; }
-          .company-name { text-align: center; font-size: 22px; font-weight: bold; color: #1a1a2e; margin-bottom: 15px; }
-          .brand-block { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e5e7eb; }
-          .brand-block .brand-left { display: flex; align-items: center; gap: 12px; }
-          .brand-block img { height: 54px; width: auto; display: block; }
-          .brand-block .brand-text { display: flex; flex-direction: column; line-height: 1.1; text-align: left; }
-          .brand-block .brand-name { font-size: 24px; font-weight: 700; color: #14532D; letter-spacing: 2px; }
-          .brand-block .brand-tag { font-size: 9px; color: #6b7280; letter-spacing: 2.5px; margin-top: 2px; }
-          
-          .header-section { border: 1px solid #000; margin-bottom: 15px; }
-          .header-row { display: flex; border-bottom: 1px solid #000; }
-          .header-row:last-child { border-bottom: none; }
-          .header-cell { padding: 10px; flex: 1; }
-          .header-cell:first-child { border-right: 1px solid #000; }
-          .header-cell .label { font-weight: bold; font-size: 10px; color: #333; margin-bottom: 5px; }
-          
-          .items-section { border: 1px solid #000; margin-bottom: 15px; }
-          .items-table { width: 100%; border-collapse: collapse; }
-          .items-table th { background: #fff; border-bottom: 1px solid #000; padding: 10px 6px; font-size: 10px; font-weight: bold; text-align: center; }
-          .items-table th:not(:last-child) { border-right: 1px solid #000; }
-          .items-table td { padding: 8px 6px; font-size: 11px; text-align: center; border-bottom: 1px solid #000; }
-          .items-table td:not(:last-child) { border-right: 1px solid #000; }
-          .items-table td.text-left { text-align: left; }
-          .items-table td.text-right { text-align: right; }
-          .items-table tr:last-child td { border-bottom: none; }
-          .items-table .total-row { background: #f5f5f5; font-weight: bold; }
-          
-          .amount-words-section { border: 1px solid #000; padding: 10px; margin-bottom: 15px; font-size: 11px; }
-          
-          .footer-section { border: 1px solid #000; display: flex; }
-          .footer-left { flex: 1; padding: 10px; border-right: 1px solid #000; font-size: 10px; line-height: 1.6; }
-          .footer-right { width: 200px; padding: 10px; text-align: right; font-size: 10px; }
-          .footer-left .terms-header { font-weight: bold; margin-bottom: 8px; }
-          .footer-right .signatory-label { font-weight: bold; margin-bottom: 50px; }
-          .footer-right .signatory-name { font-weight: bold; }
-          
-          .print-btn { margin-top: 20px; padding: 10px 20px; font-size: 14px; cursor: pointer; }
-          @media print { .print-btn { display: none; } body { padding: 10px; } }
-        </style>
+        <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;700&display=swap" rel="stylesheet">
+        <style>${INVOICE_PRINT_CSS}</style>
       </head>
       <body>
-        <div class="brand-block">
-          <div class="brand-left">
-            <img src="https://customer-assets-lxgj4vgw.emergentagent.net/job_harvest-hub-384/artifacts/ouyg8w1d_vezlo_logo_PRINT_300dpi.webp" alt="Vezlo" />
-            <div class="brand-text">
-              <span class="brand-name">VEZLO</span>
-              <span class="brand-tag">FRESH PACKS. DAILY.</span>
-            </div>
-          </div>
-          <div class="tax-invoice-title">Tax Invoice</div>
+        <div class="invoice-page">
+          ${buildInvoiceBodyHtml(invoice, lang)}
         </div>
-        
-        <div class="header-section">
-          <div class="header-row">
-            <div class="header-cell">
-              <div class="label">Bill To:</div>
-              <strong>${retailerDisplayName}</strong><br/>
-              ${retailer.address || ''}
-            </div>
-            <div class="header-cell">
-              <div class="label">Invoice Details:</div>
-              Invoice No: <strong>${invoice.invoice_number}</strong><br/>
-              Date: ${formatDate(invoice.invoice_date)}<br/>
-              Place Of Supply: 27-Maharashtra
-            </div>
-          </div>
-        </div>
-        
-        <div class="items-section">
-          <table class="items-table">
-            <thead>
-              <tr>
-                <th style="width: 25px;">#</th>
-                <th style="width: 250px; text-align: left;">Product Name</th>
-                <th style="width: 80px;">Quantity</th>
-                <th style="width: 80px;">MRP</th>
-                <th style="width: 100px;">Total Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${invoice.items.map((item, idx) => {
-                const qty = item.supplied_qty || item.quantity || 0;
-                const rate = item.mrp || 0;
-                const amount = qty * rate;
-                return `
-                  <tr>
-                    <td>${idx + 1}</td>
-                    <td class="text-left">${getItemDisplayName(item)}</td>
-                    <td>${qty}</td>
-                    <td class="text-right">₹${rate.toFixed(2)}</td>
-                    <td class="text-right">₹${amount.toFixed(2)}</td>
-                  </tr>
-                `;
-              }).join('')}
-              <tr class="total-row">
-                <td></td>
-                <td class="text-left"><strong>Total</strong></td>
-                <td><strong>${totals.qty}</strong></td>
-                <td></td>
-                <td class="text-right"><strong>₹${totalMrpValue.toFixed(2)}</strong></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        
-        <div class="items-section" style="padding: 10px;">
-          <div style="display: flex; justify-content: flex-end; gap: 20px;">
-            <div style="text-align: right;">
-              <div style="margin-bottom: 5px;">Total MRP Value: <strong>₹${totalMrpValue.toFixed(2)}</strong></div>
-              <div style="margin-bottom: 5px; color: #15803d;">Commission (${invoice.commission_percentage}%): <strong>-₹${commissionAmount.toFixed(2)}</strong></div>
-              <div style="font-size: 14px; font-weight: bold; border-top: 2px solid #14532D; padding-top: 5px;">Invoice Amount: ₹${Math.round(netPayable || 0).toLocaleString('en-IN')}</div>
-              ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
-                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px dashed #999;">
-                  <div style="margin-bottom: 5px; color: #c62828; font-weight: bold;">(-) Credit Notes Adjusted: <strong>-₹${invoice.total_credit_adjusted.toFixed(2)}</strong></div>
-                  <div style="font-size: 16px; font-weight: bold; color: #2e7d32; background: #e8f5e9; padding: 8px; border-radius: 4px;">FINAL PAYABLE: ₹${Math.round((invoice.final_payable ?? netPayable) || 0).toLocaleString('en-IN')}</div>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-        </div>
-        
-        ${(invoice.credit_note_adjustments?.length > 0 && invoice.total_credit_adjusted > 0) ? `
-        <div class="items-section" style="margin-top: 15px;">
-          <div style="background: #e3f2fd; padding: 8px 10px; font-weight: bold; font-size: 12px; border-bottom: 1px solid #000;">
-            Credit Notes Adjusted in this Invoice
-          </div>
-          
-          ${(() => {
-            // Group credit notes by original invoice
-            const groupedByInvoice = {};
-            invoice.credit_note_adjustments.forEach(adj => {
-              // Look up additional info from creditNotes state
-              const matchingCN = creditNotes.find(cn => cn.id === adj.credit_note_id || cn.credit_note_number === adj.credit_note_number);
-              const origInvNum = adj.original_invoice_number || (matchingCN ? matchingCN.original_invoice_number : null) || 'Unknown Invoice';
-              const rejDateRaw = adj.rejection_date || (matchingCN ? matchingCN.rejection_date : null);
-              
-              if (!groupedByInvoice[origInvNum]) {
-                groupedByInvoice[origInvNum] = {
-                  invoiceNumber: origInvNum,
-                  rejectionDate: rejDateRaw,
-                  creditNotes: []
-                };
-              }
-              groupedByInvoice[origInvNum].creditNotes.push({
-                ...adj,
-                credit_note_date: adj.credit_note_date || (matchingCN ? matchingCN.created_at : null),
-                rejection_date: rejDateRaw
-              });
-            });
-            
-            // Sort by rejection date
-            const sortedGroups = Object.values(groupedByInvoice).sort((a, b) => {
-              const dateA = a.rejectionDate ? new Date(a.rejectionDate) : new Date(0);
-              const dateB = b.rejectionDate ? new Date(b.rejectionDate) : new Date(0);
-              return dateA - dateB;
-            });
-            
-            // Helper to extract date from invoice number like SAV-INV-30MAY2026-001
-            const extractDateFromInvoiceNum = (invNum) => {
-              if (!invNum) return null;
-              const match = invNum.match(/(\d{1,2})([A-Z]{3})(\d{4})/i);
-              if (match) {
-                const months = {JAN:'Jan',FEB:'Feb',MAR:'Mar',APR:'Apr',MAY:'May',JUN:'Jun',JUL:'Jul',AUG:'Aug',SEP:'Sep',OCT:'Oct',NOV:'Nov',DEC:'Dec'};
-                const day = match[1];
-                const month = months[match[2].toUpperCase()] || match[2];
-                const year = match[3];
-                return day + ' ' + month + ' ' + year;
-              }
-              return null;
-            };
-            
-            return sortedGroups.map(group => {
-              const rejDateTime = group.rejectionDate ? new Date(group.rejectionDate) : null;
-              // Try rejection date first, then extract from invoice number
-              let displayDate = '-';
-              let displayTime = '';
-              if (rejDateTime && !isNaN(rejDateTime.getTime())) {
-                displayDate = rejDateTime.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-                displayTime = rejDateTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-              } else {
-                // Extract date from invoice number
-                const extractedDate = extractDateFromInvoiceNum(group.invoiceNumber);
-                if (extractedDate) {
-                  displayDate = extractedDate;
-                }
-              }
-              
-              // Calculate total rejection amount for this invoice group
-              const groupTotal = group.creditNotes.reduce((sum, cn) => sum + (cn.adjusted_amount || 0), 0);
-              
-              return '<div style="border: 1px solid #1565c0; margin: 10px 0; border-radius: 6px; overflow: hidden;">' +
-                '<div style="background: #1565c0; color: white; padding: 10px 12px; font-size: 11px;">' +
-                  '<div style="display: flex; justify-content: space-between; align-items: center;">' +
-                    '<div style="display: flex; align-items: center; gap: 20px;">' +
-                      '<div><strong>' + displayDate + (displayTime ? ' at ' + displayTime : '') + '</strong></div>' +
-                      '<div style="color: #bbdefb;">|</div>' +
-                      '<div>' + group.invoiceNumber + '</div>' +
-                    '</div>' +
-                    '<div style="font-weight: bold; font-size: 13px; color: #ffcdd2;">Total: -₹' + groupTotal.toFixed(2) + '</div>' +
-                  '</div>' +
-                '</div>' +
-                group.creditNotes.map(adj => {
-                  const cnNumber = adj.credit_note_number || '-';
-                  const cnDateRaw = adj.credit_note_date;
-                  const cnDate = cnDateRaw ? new Date(cnDateRaw).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
-                  const cnTime = cnDateRaw ? new Date(cnDateRaw).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : '';
-                  const amount = adj.adjusted_amount || 0;
-                  const sourceLabel = adj.source === 'excess_payment' ? 'Excess Payment' : 'Rejection';
-                  const rejectionDetails = adj.rejection_details || [];
-                  
-                  return '<div style="border-top: 1px solid #ddd;">' +
-                    '<div style="background: #f5f5f5; padding: 8px 12px; display: flex; justify-content: space-between; align-items: center;">' +
-                      '<div>' +
-                        '<span style="font-weight: bold; color: #1565c0; font-size: 12px;">' + cnNumber + '</span>' +
-                        '<span style="margin-left: 15px; color: #666; font-size: 10px;">Created: ' + cnDate + (cnTime ? ' ' + cnTime : '') + '</span>' +
-                        '<span style="margin-left: 15px; padding: 2px 8px; border-radius: 3px; font-size: 9px; background: ' + (adj.source === 'excess_payment' ? '#fff3e0; color: #e65100;' : '#ffebee; color: #c62828;') + '">' + sourceLabel + '</span>' +
-                      '</div>' +
-                      '<div style="font-weight: bold; color: #c62828; font-size: 12px;">-₹' + amount.toFixed(2) + '</div>' +
-                    '</div>' +
-                    (adj.source === 'excess_payment' ? 
-                      '<div style="padding: 8px 12px; color: #1565c0; font-style: italic; font-size: 10px; background: #fafafa;">Excess payment received from retailer.</div>' :
-                      (rejectionDetails.length > 0 ? 
-                        '<table style="width: 100%; border-collapse: collapse; font-size: 9px;">' +
-                          '<thead><tr style="background: #fafafa;">' +
-                            '<th style="padding: 5px 10px; text-align: left; border-bottom: 1px solid #eee;">Product</th>' +
-                            '<th style="padding: 5px 10px; text-align: center; border-bottom: 1px solid #eee;">Qty</th>' +
-                            '<th style="padding: 5px 10px; text-align: center; border-bottom: 1px solid #eee;">Variant</th>' +
-                            '<th style="padding: 5px 10px; text-align: center; border-bottom: 1px solid #eee;">Reason</th>' +
-                            '<th style="padding: 5px 10px; text-align: right; border-bottom: 1px solid #eee;">Value</th>' +
-                          '</tr></thead>' +
-                          '<tbody>' +
-                            rejectionDetails.map(d => 
-                              '<tr>' +
-                                '<td style="padding: 4px 10px; border-bottom: 1px solid #f0f0f0;">' + (d.product_name || '-') + '</td>' +
-                                '<td style="padding: 4px 10px; text-align: center; border-bottom: 1px solid #f0f0f0;">' + (d.quantity || '-') + '</td>' +
-                                '<td style="padding: 4px 10px; text-align: center; border-bottom: 1px solid #f0f0f0;">' + (d.variant_name || '-') + '</td>' +
-                                '<td style="padding: 4px 10px; text-align: center; border-bottom: 1px solid #f0f0f0; color: #c62828;">' + (d.reason || '-') + '</td>' +
-                                '<td style="padding: 4px 10px; text-align: right; border-bottom: 1px solid #f0f0f0;">₹' + ((d.value || d.mrp || 0).toFixed ? (d.value || d.mrp || 0).toFixed(2) : (d.value || d.mrp || 0)) + '</td>' +
-                              '</tr>'
-                            ).join('') +
-                          '</tbody>' +
-                        '</table>'
-                      : '<div style="padding: 8px 12px; color: #888; font-size: 10px; background: #fafafa;">No product details available</div>')
-                    ) +
-                  '</div>';
-                }).join('') +
-              '</div>';
-            }).join('');
-          })()}
-          
-          <div style="display: flex; justify-content: flex-end; padding: 10px; background: #e8f5e9; border-top: 2px solid #4caf50;">
-            <div style="text-align: right;">
-              <span style="font-weight: bold; margin-right: 20px;">Total Credit Adjusted:</span>
-              <span style="font-weight: bold; color: #c62828; font-size: 14px;">-₹${invoice.total_credit_adjusted.toFixed(2)}</span>
-            </div>
-          </div>
-        </div>
-        ` : ''}
-        
-        <div class="amount-words-section">
-          <strong>Total Amount in words:</strong> ${numberToWords(Math.round((invoice.final_payable ?? invoice.net_payable) || 0))}
-        </div>
-        
-        <div class="footer-section">
-          <div class="footer-left">
-            <div class="terms-header">Terms & Conditions:</div>
-            Thanks for doing business with us!
-            <br/><br/>
-            VEZLO (M.NO. 1638),<br/>
-            Taleranwadi, Kesnand Taluka - Haveli<br/>
-            Pune - 412207, Maharashtra<br/>
-            Phone: 9145000250
-          </div>
-          <div class="footer-right">
-            <div class="signatory-label">For Vezlo</div>
-            <div class="signatory-name">Authorized Signatory</div>
-          </div>
-        </div>
-        
         <button class="print-btn" onclick="window.print()">Print Invoice</button>
       </body>
       </html>
@@ -10151,10 +10076,37 @@ export default function RetailerOrders() {
     printWindow.document.close();
   };
 
+  // Open a single print window containing several invoices, one per page.
+  // Used by the Bulk Invoice flow so the admin can hit "Print" once and get
+  // every retailer's invoice in a single stack.
+  const printInvoicesBulk = (invoiceList, lang = 'hi') => {
+    if (!invoiceList || invoiceList.length === 0) return;
+    const printWindow = window.open('', '_blank');
+    printWindow.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Bulk Invoices (${invoiceList.length})</title>
+        <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;700&display=swap" rel="stylesheet">
+        <style>${INVOICE_PRINT_CSS}</style>
+      </head>
+      <body>
+        ${invoiceList.map(inv => `<div class="invoice-page">${buildInvoiceBodyHtml(inv, lang)}</div>`).join('')}
+        <button class="print-btn" onclick="window.print()">Print All Invoices</button>
+      </body>
+      </html>
+    `);
+    printWindow.document.close();
+    // Auto-trigger the browser print dialog once the document is laid out.
+    setTimeout(() => {
+      try { printWindow.focus(); printWindow.print(); } catch (_) { /* popup blocked */ }
+    }, 600);
+  };
+
   // Open language selection dialog before printing invoice
   const openPrintLanguageDialog = (invoice) => {
     setInvoiceToPrint(invoice);
-    setPrintLanguage('en');
+    setPrintLanguage('hi'); // user wants Hindi as the default for invoices
     setShowPrintLanguageDialog(true);
   };
 

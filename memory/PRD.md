@@ -1,5 +1,18 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Invoice print: per-page header/footer & Hindi-default bulk auto-print
+- **Problem 1**: Multi-page invoices were getting mixed up on the print table because only the first page showed the retailer / invoice number.
+- **Problem 2**: Bulk Invoice (from Indents) only generated invoices — admin then had to open each invoice and print it individually. Field staff needed Hindi product names with the English name in brackets on the printout.
+- **Fix** (`pages/admin/RetailerOrders.js`):
+  - Refactored `downloadInvoicePdf` to extract `buildInvoiceBodyHtml(invoice, lang)` (reusable body markup) and a single `INVOICE_PRINT_CSS` block.
+  - Repeating `position:fixed` **page-header** ("Invoice: XYZ | Retailer: ABC | Date: 14 Nov 2026") and **page-footer** rendered on every printed page via `@media print`. Body padding adjusted so content doesn't overlap.
+  - Added `printInvoicesBulk(invoices, lang='hi')` — opens one print window containing every invoice separated by `page-break-before: always`, auto-triggers the browser print dialog.
+  - Hindi (and Marathi) rendering now shows `<Hindi name><br/><small>(English name)</small>` so a shopkeeper reading a Hindi invoice can still cross-check the SKU. Google Fonts "Noto Sans Devanagari" is embedded in the print CSS.
+  - `submitBulkInvoice`: after backend success, fetches every freshly-created invoice via `/api/retailer-invoices/{invoice_id}` and feeds them into `printInvoicesBulk(invoices, 'hi')`.
+  - Single-invoice language dialog now **defaults to Hindi** (previously English) per the same user ask.
+- **Fix** (`backend/routes/retailer_portal.py::bulk_dispatch_and_invoice`): each `success` entry in the response now carries `invoice_id` alongside `invoice_number` so the frontend can hydrate the invoice for printing without an extra lookup.
+- **Verified live** (Playwright, 15 Nov 2026): Clicking the per-row download icon on WHO-INV-13NOV2026-002 opened the Print Invoice dialog with "हिं Hindi" preselected (orange ring). Confirming printed to a popup whose HTML carried `class="page-header"`, `class="page-footer"`, Devanagari glyphs (आलू / प्याज / etc.), and the inline bracketed-English markup (`font-size:10px;color:#555` inside the product cell). Backend GET `/api/retailer-invoices/{id}` returns full `items`+`credit_note_adjustments` needed for the bulk print.
+
 ## Recent (Feb 2026) — Rejection Loss modal: shop names, churned toggle, search
 - **Problems** (all three called out in the same user message):
   1. Rows showed owner names (Chelaram, Maya Mane) instead of shop names for retailers that had been churned — because the main `retailers` state is seeded from `/api/retailers` which excludes churned, so the lookup fell back to `rej.retailer_name` (owner).

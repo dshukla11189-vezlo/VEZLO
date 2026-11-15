@@ -1944,6 +1944,7 @@ async def bulk_dispatch_and_invoice(
                 "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
                 "status": "success",
                 "dispatch_id": dispatch_id,
+                "invoice_id": invoice_res.get("id"),
                 "invoice_number": invoice_res.get("invoice_number"),
                 "net_payable": invoice_res.get("net_payable"),
                 "final_payable": invoice_res.get("final_payable"),

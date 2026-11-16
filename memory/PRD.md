@@ -1,5 +1,11 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Retailer Orders dashboard: Tomorrow's Orders chip now auto-loads
+- **Bug**: The "Tomorrow's Orders" summary chip on the Retailer Orders page always showed `Indents: 0 (0 qty)` on load; numbers only appeared after the admin went to the Indents tab and expanded the tomorrow's-date row (which triggered a widened date fetch).
+- **Root cause** (`pages/admin/RetailerOrders.js`): `indentDateTo` default was `today` (IST). The initial `GET /api/retailer-indents?start_date=…&end_date=today` payload therefore excluded tomorrow's rows, so `dashboardStats.tomorrowIndentsCount/Qty` computed off that state were zero.
+- **Fix**: Default `indentDateTo` is now `getISTDateWithOffset(1)` (tomorrow). Initial payload grows by one day, the Tomorrow chip populates on page load without the admin touching anything. The collapse-by-date default is unchanged, so the Indents tab view behaviour is unchanged for the other dates.
+- **Verified**: Backend returns tomorrow's indent when `end_date` includes it (1 indent for 2026-11-16 in preview); parse clean.
+
 ## Recent (Feb 2026) — Bulk Invoice: strict one-invoice-per-retailer-per-day guard
 - **User ask**: a second Bulk Invoice click should never create a duplicate invoice for a retailer that already has one for the day — even if more plan qty was added in between.
 - **Fix** (`bulk_dispatch_and_invoice`): added a pre-check at the top of every indent iteration: `db.retailer_invoices.find_one({"retailer_id", "invoice_date": dispatch_day})`. If a match exists, the row is pushed into `results` as `status: "skipped"` with `invoice_number` echoed back and `error: "Invoice ‹number› already exists for this retailer on ‹date›. Skipped to avoid a duplicate."`. No dispatch / invoice is created.

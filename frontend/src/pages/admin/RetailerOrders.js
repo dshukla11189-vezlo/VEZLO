@@ -424,9 +424,11 @@ export default function RetailerOrders() {
   const [dispatchDateFilter, setDispatchDateFilter] = useState(today);
   
   // Indent tab filter state (From/To dates + searchable retailer dropdown)
-  // Default: last 3 days including today - keeps initial payload tight.
+  // Default: last 3 days PLUS tomorrow — gives the "Tomorrow's Orders"
+  // summary chip real numbers on page load, even before the user expands
+  // the tomorrow row (user ask, Feb 2026).
   const [indentDateFrom, setIndentDateFrom] = useState(threeDaysAgo);
-  const [indentDateTo, setIndentDateTo] = useState(today);
+  const [indentDateTo, setIndentDateTo] = useState(getISTDateWithOffset(1));
   const [indentRetailerFilter, setIndentRetailerFilter] = useState('');
   const [indentRetailerSearch, setIndentRetailerSearch] = useState('');
   const [showIndentRetailerDropdown, setShowIndentRetailerDropdown] = useState(false);

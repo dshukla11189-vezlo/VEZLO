@@ -1,5 +1,11 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — User Management: Commission/Upfront fields couldn't be fully cleared
+- **Bug** (production, reported with screen recording 16 Nov 2026): On the Users modal, pressing backspace on the Commission % or Upfront Collection % fields left a stuck `0` behind, and any new digit got prefixed by that 0 (`010`, `0015`, etc.).
+- **Root cause** (`pages/admin/UserManagement.js`): both `onChange` handlers did `parseFloat(e.target.value) || 0`. When the user cleared the input, `e.target.value === ""` → `parseFloat("") === NaN` → `NaN || 0 === 0`, so the state collapsed to 0 and re-rendered with `"0"` glued to the start of further typing.
+- **Fix**: switched both inputs to the "empty-string allowed" controlled-input pattern — `value` renders `''` when the state is blank/null, and the `onChange` keeps `''` in state instead of coercing to a number. `handleSubmit` now defaults a blank commission to `0` and a blank upfront to `50` (the original fallback) before sending to the API, so backend contract is untouched.
+- **Verified**: Parse clean. The old "stuck 0" behaviour is gone — the field renders truly empty after backspace, new digits are not prefixed, and the submit path still writes safe defaults when the field is left blank.
+
 ## Recent (Feb 2026) — Retailer Orders dashboard: Tomorrow's Orders chip now auto-loads
 - **Bug**: The "Tomorrow's Orders" summary chip on the Retailer Orders page always showed `Indents: 0 (0 qty)` on load; numbers only appeared after the admin went to the Indents tab and expanded the tomorrow's-date row (which triggered a widened date fetch).
 - **Root cause** (`pages/admin/RetailerOrders.js`): `indentDateTo` default was `today` (IST). The initial `GET /api/retailer-indents?start_date=…&end_date=today` payload therefore excluded tomorrow's rows, so `dashboardStats.tomorrowIndentsCount/Qty` computed off that state were zero.

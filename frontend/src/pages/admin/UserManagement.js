@@ -155,6 +155,17 @@ export default function UserManagement() {
     try {
       // Clean up form data - remove empty strings for optional numeric fields
       const cleanFormData = { ...formData };
+
+      // Commission / Upfront can now be blank in local state (user cleared
+      // the input with backspace). Default to safe values at submit time:
+      //  - commission: 0 (no commission)
+      //  - upfront collection: 50 (existing historical default)
+      if (cleanFormData.commission_percentage === '' || cleanFormData.commission_percentage == null || Number.isNaN(cleanFormData.commission_percentage)) {
+        cleanFormData.commission_percentage = 0;
+      }
+      if (cleanFormData.upfront_collection_percentage === '' || cleanFormData.upfront_collection_percentage == null || Number.isNaN(cleanFormData.upfront_collection_percentage)) {
+        cleanFormData.upfront_collection_percentage = 50;
+      }
       
       // Convert empty strings to null for optional numeric fields
       if (cleanFormData.latitude === '' || cleanFormData.latitude === null) {
@@ -968,8 +979,18 @@ export default function UserManagement() {
                           min="0"
                           max="100"
                           step="0.5"
-                          value={formData.commission_percentage}
-                          onChange={(e) => setFormData(prev => ({ ...prev, commission_percentage: parseFloat(e.target.value) || 0 }))}
+                          value={formData.commission_percentage === '' || formData.commission_percentage == null ? '' : formData.commission_percentage}
+                          onChange={(e) => {
+                            // Keep an empty string in state when the user
+                            // clears the input so backspace actually blanks
+                            // the field (old code collapsed "" -> 0, which
+                            // left a stuck "0" prefixing further typing).
+                            const raw = e.target.value;
+                            setFormData(prev => ({
+                              ...prev,
+                              commission_percentage: raw === '' ? '' : parseFloat(raw),
+                            }));
+                          }}
                           placeholder="e.g., 20"
                           data-testid="user-commission-input"
                         />
@@ -1027,13 +1048,17 @@ export default function UserManagement() {
                           min="0"
                           max="100"
                           step="10"
-                          value={formData.upfront_collection_percentage}
+                          value={formData.upfront_collection_percentage === '' || formData.upfront_collection_percentage == null ? '' : formData.upfront_collection_percentage}
                           onChange={(e) => {
-                            const newValue = parseFloat(e.target.value) || 50;
+                            // Keep an empty string in state on clear so the
+                            // user can actually blank the field — see the
+                            // Commission handler just above for the same
+                            // rationale.
+                            const raw = e.target.value;
+                            const newValue = raw === '' ? '' : parseFloat(raw);
                             setFormData(prev => {
-                              // Auto-fill model_changed_at with today's date if switching to 100% and field is empty
                               const shouldAutoFillDate = newValue === 100 && !prev.model_changed_at;
-                              const todayDate = new Date().toISOString().split('T')[0]; // YYYY-MM-DD format
+                              const todayDate = new Date().toISOString().split('T')[0];
                               return {
                                 ...prev,
                                 upfront_collection_percentage: newValue,

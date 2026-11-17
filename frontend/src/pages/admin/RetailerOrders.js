@@ -1573,6 +1573,37 @@ export default function RetailerOrders() {
       toast.error('Select at least one retailer.');
       return;
     }
+
+    // Pre-open the print window SYNCHRONOUSLY from the click handler so
+    // production browsers treat it as a user-initiated popup. Once the API
+    // call returns we rewrite this same window with the generated invoices,
+    // and a script inside it auto-fires the print dialog. Opening the window
+    // after the `await` below is blocked by every modern browser.
+    let printWindow = null;
+    try {
+      printWindow = window.open('', '_blank');
+      if (printWindow) {
+        printWindow.document.write(`
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <title>Generating invoices…</title>
+            <style>
+              body{font-family:Arial,sans-serif;padding:60px;text-align:center;color:#111}
+              .spinner{display:inline-block;width:36px;height:36px;border:4px solid #e5e7eb;border-top-color:#2563eb;border-radius:50%;animation:spin 1s linear infinite;margin-bottom:16px}
+              @keyframes spin{to{transform:rotate(360deg)}}
+            </style>
+          </head>
+          <body>
+            <div class="spinner"></div>
+            <h2>Generating invoices…</h2>
+            <p>Please wait, the print dialog will open automatically.</p>
+          </body>
+          </html>
+        `);
+      }
+    } catch (_) { /* popup blocked / cross-origin — handled below */ }
+
     setBulkInvoiceSubmitting(true);
     setBulkInvoiceResult(null);
     try {
@@ -1609,16 +1640,26 @@ export default function RetailerOrders() {
             .filter(r => r && r.data)
             .map(r => r.data);
           if (fullInvoices.length > 0) {
-            printInvoicesBulk(fullInvoices, 'hi');
+            // Reuses the pre-opened window; if it was blocked we fall back to
+            // opening a new one (which may itself be blocked — then we toast).
+            printInvoicesBulk(fullInvoices, 'hi', printWindow);
+            printWindow = null; // ownership transferred
+          } else if (printWindow) {
+            try { printWindow.close(); } catch (_) { /* ignore */ }
           }
         } catch (printErr) {
           console.error('Bulk-invoice auto-print failed', printErr);
           toast.info('Invoices generated; auto-print window could not open — use per-invoice print.');
+          try { printWindow?.close(); } catch (_) { /* ignore */ }
         }
+      } else if (printWindow) {
+        // No successful invoices → close the placeholder window.
+        try { printWindow.close(); } catch (_) { /* ignore */ }
       }
     } catch (error) {
       console.error('Bulk invoice failed', error);
       toast.error(error?.response?.data?.detail || 'Bulk invoice failed. Please try again.');
+      try { printWindow?.close(); } catch (_) { /* ignore */ }
     } finally {
       setBulkInvoiceSubmitting(false);
     }
@@ -10117,10 +10158,22 @@ export default function RetailerOrders() {
   // Open a single print window containing several invoices, one per page.
   // Used by the Bulk Invoice flow so the admin can hit "Print" once and get
   // every retailer's invoice in a single stack.
-  const printInvoicesBulk = (invoiceList, lang = 'hi') => {
-    if (!invoiceList || invoiceList.length === 0) return;
-    const printWindow = window.open('', '_blank');
-    printWindow.document.write(`
+  // Render N invoices into a print window and auto-trigger the OS print dialog.
+  // Pass `existingWin` when the caller has already opened the popup
+  // synchronously (required after an `await`, otherwise production browsers
+  // block the popup because it is no longer tied to a user gesture).
+  const printInvoicesBulk = (invoiceList, lang = 'hi', existingWin = null) => {
+    if (!invoiceList || invoiceList.length === 0) {
+      if (existingWin) { try { existingWin.close(); } catch (_) { /* ignore */ } }
+      return;
+    }
+    const printWindow = existingWin || window.open('', '_blank');
+    if (!printWindow) {
+      // Popup blocked — fall back to a toast; nothing else we can do.
+      toast.info('Please allow popups to auto-print bulk invoices.');
+      return;
+    }
+    const html = `
       <!DOCTYPE html>
       <html>
       <head>
@@ -10131,14 +10184,25 @@ export default function RetailerOrders() {
       <body>
         ${invoiceList.map(inv => `<div class="invoice-page">${buildInvoiceBodyHtml(inv, lang)}</div>`).join('')}
         <button class="print-btn" onclick="window.print()">Print All Invoices</button>
+        <script>
+          (function(){
+            var done = false;
+            function doPrint(){
+              if (done) return; done = true;
+              try { window.focus(); window.print(); } catch(_) {}
+            }
+            // Wait for fonts + layout before firing the dialog.
+            function schedule(){ setTimeout(doPrint, 500); }
+            if (document.readyState === 'complete') { schedule(); }
+            else { window.addEventListener('load', schedule); }
+          })();
+        </script>
       </body>
       </html>
-    `);
+    `;
+    try { printWindow.document.open(); } catch (_) { /* ignore */ }
+    printWindow.document.write(html);
     printWindow.document.close();
-    // Auto-trigger the browser print dialog once the document is laid out.
-    setTimeout(() => {
-      try { printWindow.focus(); printWindow.print(); } catch (_) { /* popup blocked */ }
-    }, 600);
   };
 
   // Open language selection dialog before printing invoice

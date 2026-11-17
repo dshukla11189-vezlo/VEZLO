@@ -1,5 +1,16 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Bulk Invoice auto-print popup blocked in production
+- **Bug** (reported from production, Feb 2026): Clicking "Dispatch & Invoice" in the Bulk Invoice modal created the invoices on the backend but no print dialog opened afterwards. Nothing reached the printer.
+- **Root cause** (`pages/admin/RetailerOrders.js::submitBulkInvoice` / `printInvoicesBulk`): `window.open('', '_blank')` was called **after** `await api.post(...)` — i.e. in a later microtask, no longer inside the user-gesture callstack. Chrome/Safari/Edge in production block that popup silently (worked in preview only because popup blockers are lax over HTTP localhost).
+- **Fix**:
+  1. In `submitBulkInvoice`, open the popup **synchronously** at the very start of the click handler (before `await`), paint a "Generating invoices…" spinner placeholder in it, then keep the handle for later.
+  2. After the bulk API call returns and the per-invoice details are fetched, reuse the same handle to rewrite the window with the full invoices HTML.
+  3. Moved the `window.print()` trigger from a parent-side `setTimeout` to an inline `<script>` inside the child window that listens on `load` and prints 500ms after layout. This survives fonts being slow and parent navigation.
+  4. `printInvoicesBulk(invoices, lang, existingWin=null)` now accepts an optional pre-opened window; falls back to `window.open` for other callers.
+  5. Error paths close the placeholder window; no successful invoices → close it; popup blocked → toast "Please allow popups to auto-print bulk invoices."
+- **Verified**: Frontend compiled cleanly (only pre-existing eslint warnings). User to confirm the print dialog opens automatically after the next bulk run in production.
+
 ## Recent (Feb 2026) — User Management: Commission/Upfront fields couldn't be fully cleared
 - **Bug** (production, reported with screen recording 16 Nov 2026): On the Users modal, pressing backspace on the Commission % or Upfront Collection % fields left a stuck `0` behind, and any new digit got prefixed by that 0 (`010`, `0015`, etc.).
 - **Root cause** (`pages/admin/UserManagement.js`): both `onChange` handlers did `parseFloat(e.target.value) || 0`. When the user cleared the input, `e.target.value === ""` → `parseFloat("") === NaN` → `NaN || 0 === 0`, so the state collapsed to 0 and re-rendered with `"0"` glued to the start of further typing.

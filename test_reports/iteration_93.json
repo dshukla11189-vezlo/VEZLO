@@ -1,0 +1,17 @@
+{
+  "summary": "Focused frontend re-test of overpayment_on_regeneration CN label in admin UI. Seeded TEST_INV_ITER93 (Bagwan, excess-paid, with a credit_note_adjustment of source=overpayment_on_regeneration) and TEST_CN_OVR93 (source=overpayment_on_regeneration, pending, original_invoice_id=TEST invoice). All 4 spots verified via Playwright: (1) Payment Details > Credit Notes card > Pending Credit Notes list shows 'Excess Payment'; (2) invoice-row expanded 'Credit Notes Adjusted in this Invoice' shows amber 'EXCESS PAYMENT' chip (bg-amber-100 text-amber-700) + italic blue 'Excess Payment'; (3) 'Credit Notes Created from this Invoice' shows amber chip + italic 'Excess Payment'; (4) Payment History modal 'Credit Notes Created (from this invoice)' shows amber pill (bg-amber-100 text-amber-800) + italic 'Excess Payment'. No 'REJECTION' text in any of these. Smoke: excess-paid invoice row has only 'View' (no CN button), Cleanup Bogus button absent, Delete button enabled on pending 0-adjusted seeded CN in Credit Notes tab. Code grep: no remaining excess_payment-only source checks in frontend/src. Seeded data deleted by id (verified 0 remain).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/seed_iter93_overpayment_cn.py"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "The source check `source === 'excess_payment' || source === 'overpayment_on_regeneration'` is now copied in 4+ places in RetailerOrders.js (25.9k lines). Pull it into one helper like isExcessSource(src) so a new source value only needs one change.",
+    "RetailerOrders.js is ~25.9k lines, far past the 700-line guideline. It should be split into modules."
+  ],
+  "updated_files": ["/app/backend/tests/seed_iter93_overpayment_cn.py"],
+  "success_rate": {"backend": "N/A (not requested)", "frontend": "100% (4/4 label spots + 3 smoke checks)"},
+  "seed_data_creation": "Temporary TEST_INV_ITER93 (id test-iter93-inv-0001) and TEST_CN_OVR93 (id test-iter93-cn-0001) inserted directly in Mongo for Bagwan (jameel). Both deleted by id at the end; verified 0 remain. To reseed: python3 /app/backend/tests/seed_iter93_overpayment_cn.py seed|cleanup",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The Pending Credit Notes (purple) list only renders when no retailer is selected (All Retailers) or when the selected retailer's upfront is below 100%; jameel and sunil are both 100% upfront. Open it by clicking the text 'credit note(s)' on the Payment Details Credit Notes card. The Payment History modal is a plain div.fixed.inset-0, not role=dialog. In the Credit Notes tab, CNs without original_invoice_date are grouped under 'Unknown Date' and need a click to expand. The disabled-Delete-on-adjusted-CN case was not re-checked this time because no adjusted CN was in the default date window; iteration 92 verified it."
+}

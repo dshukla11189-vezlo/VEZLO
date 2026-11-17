@@ -4501,7 +4501,7 @@ async def create_retailer_credit_note(
         "original_invoice_id": input.get("original_invoice_id"),
         "original_invoice_number": original_invoice.get("invoice_number", ""),
         "rejection_id": input.get("rejection_id"),
-        "rejection_date": datetime.now(timezone.utc),
+        "rejection_date": datetime.now(timezone.utc).isoformat(),
         "rejection_value": round(rejection_value, 2),  # Original MRP value
         "commission_percentage": commission_pct,
         "commission_deducted": round(rejection_value * commission_pct / 100, 2),
@@ -4513,7 +4513,7 @@ async def create_retailer_credit_note(
         "adjusted_against_invoices": [],
         "remarks": input.get("remarks"),
         "created_by": current_user["user_id"],
-        "created_at": datetime.now(timezone.utc)
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     
     await db.retailer_credit_notes.insert_one(credit_note)
@@ -4525,7 +4525,7 @@ async def create_retailer_credit_note(
             "$set": {
                 "has_credit_note": True,
                 "credit_note_amount": round(credit_amount, 2),
-                "updated_at": datetime.now(timezone.utc)
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         }
     )
@@ -4563,16 +4563,16 @@ async def create_credit_note_from_excess(
     if not retailer:
         raise HTTPException(status_code=404, detail="Retailer not found")
     
-    # Duplicate check: same invoice + source + amount (rounded to 2 dp).
-    # This is stricter than the previous per-invoice-only check, so the same
-    # invoice can generate multiple excess credit notes if their amounts
-    # legitimately differ (e.g. after a partial reversal), while a second
-    # accidental submit of the *same* amount is blocked.
-    rounded_amount = round(float(excess_amount), 2)
+    # Hard block when any excess/overpayment credit note already exists for
+    # this invoice. We no longer allow multiple CNs for the same excess on
+    # the same invoice: either the earlier CN is still pending (and should
+    # be adjusted) or it has already been fully adjusted - in either case,
+    # a new CN would be a duplicate. Sources we treat as "excess" today:
+    # - `excess_payment`: manually created via this endpoint
+    # - `overpayment_on_regeneration`: auto-created on invoice regeneration
     existing_cn = await db.retailer_credit_notes.find_one({
         "original_invoice_id": invoice_id,
-        "source": "excess_payment",
-        "amount": rounded_amount,
+        "source": {"$in": ["excess_payment", "overpayment_on_regeneration"]},
     })
     if existing_cn:
         created_at = existing_cn.get("created_at")
@@ -4583,7 +4583,7 @@ async def create_credit_note_from_excess(
         raise HTTPException(
             status_code=409,
             detail={
-                "message": "A credit note for this invoice's excess payment already exists with the same amount.",
+                "message": "An excess-payment credit note already exists for this invoice.",
                 "credit_note_number": existing_cn.get("credit_note_number"),
                 "amount": existing_cn.get("amount"),
                 "created_at": created_at_str,
@@ -4616,9 +4616,9 @@ async def create_credit_note_from_excess(
         "adjusted_amount": 0,
         "pending_amount": round(excess_amount, 2),
         "adjusted_against_invoices": [],
-        "remarks": remarks or f"Excess payment on invoice {invoice.get('invoice_number', '')}",
+        "remarks": remarks or "Excess Payment",
         "created_by": current_user["user_id"],
-        "created_at": datetime.now(timezone.utc)
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     
     await db.retailer_credit_notes.insert_one(credit_note)
@@ -4631,7 +4631,7 @@ async def create_credit_note_from_excess(
                 "has_excess_credit_note": True,
                 "excess_credit_note_id": credit_note["id"],
                 "excess_credit_note_amount": round(excess_amount, 2),
-                "updated_at": datetime.now(timezone.utc)
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         }
     )
@@ -4774,7 +4774,13 @@ async def adjust_credit_note(
 
 @router.delete("/retailer-credit-notes/{credit_note_id}")
 async def delete_credit_note(credit_note_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete a credit note (only if not adjusted)"""
+    """Delete a credit note.
+    
+    Allowed only when the credit note is still fully pending — i.e. its
+    status is `pending` AND nothing has been adjusted yet. For excess /
+    overpayment-on-regeneration CNs we additionally unset the invoice's
+    excess-CN flags so the invoice row no longer deep-links to a deleted CN.
+    """
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can delete credit notes")
     
@@ -4783,22 +4789,54 @@ async def delete_credit_note(credit_note_id: str, current_user: dict = Depends(g
         raise HTTPException(status_code=404, detail="Credit note not found")
     
     if credit_note.get("status") != "pending":
-        raise HTTPException(status_code=400, detail="Cannot delete adjusted credit notes")
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot delete a credit note that is partial or adjusted."
+        )
+    adjusted_amount = float(credit_note.get("adjusted_amount") or 0)
+    if adjusted_amount > 0.001:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot delete: ₹{round(adjusted_amount, 2)} has already been "
+                "adjusted against another invoice."
+            ),
+        )
     
     # Remove credit note
     await db.retailer_credit_notes.delete_one({"id": credit_note_id})
     
-    # Update original invoice
-    await db.retailer_invoices.update_one(
-        {"id": credit_note.get("original_invoice_id")},
-        {
-            "$set": {
-                "has_credit_note": False,
-                "credit_note_amount": 0,
-                "updated_at": datetime.now(timezone.utc)
-            }
-        }
-    )
+    # Clear the matching flags on the original invoice. Excess/overpayment
+    # CNs live under `has_excess_credit_note`; rejection-sourced CNs live
+    # under `has_credit_note`. We clear whichever bucket this CN belongs to.
+    original_invoice_id = credit_note.get("original_invoice_id")
+    source = credit_note.get("source")
+    if original_invoice_id:
+        if source in ("excess_payment", "overpayment_on_regeneration"):
+            await db.retailer_invoices.update_one(
+                {"id": original_invoice_id},
+                {
+                    "$set": {
+                        "has_excess_credit_note": False,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    "$unset": {
+                        "excess_credit_note_id": "",
+                        "excess_credit_note_amount": "",
+                    },
+                },
+            )
+        else:
+            await db.retailer_invoices.update_one(
+                {"id": original_invoice_id},
+                {
+                    "$set": {
+                        "has_credit_note": False,
+                        "credit_note_amount": 0,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                },
+            )
     
     return {"message": "Credit note deleted successfully"}
 
@@ -5412,104 +5450,6 @@ async def reconcile_100_upfront_credit_notes(
             "skipped_before_model_change": skipped_before_model_change
         },
         "created": created_details[:50]  # Limit to first 50
-    }
-
-
-@router.post("/retailer-credit-notes/cleanup-bogus-reconciliation")
-async def cleanup_bogus_reconciliation_credit_notes(
-    confirm: bool = False,
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    ONE-TIME CLEANUP: Delete bogus credit notes created on June 26, 2026 at 10:58 UTC
-    for Jai Bhawani and Savtamali retailers.
-    
-    These credit notes were wrongly created by the reconciliation process before
-    model_changed_at dates were set on these retailers.
-    
-    Query params:
-        confirm=false (default): Dry run - only counts, doesn't delete
-        confirm=true: Actually deletes the bogus credit notes
-    
-    IMPORTANT: created_at is stored as ISO string, not Date object.
-    """
-    if current_user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can run cleanup")
-    
-    # The two retailers whose credit notes were wrongly created
-    # (they switched from 50% to 100% upfront on June 18, but model_changed_at wasn't set)
-    bogus_retailer_ids = [
-        "f77940fb-3852-4155-9ad1-d90e5d7120ab",  # Jai Bhawani
-        "d36a4f17-bed0-4d8e-bb35-3e83825a0ce8"   # Savtamali
-    ]
-    
-    # Cutoff timestamp - credit notes created at or after this are bogus
-    # Using string comparison since created_at is stored as ISO string
-    cutoff_timestamp = "2026-06-26T10:58:00"
-    
-    # Filter criteria for bogus credit notes
-    filter_criteria = {
-        "auto_generated": True,
-        "status": "pending",
-        "created_at": {"$gte": cutoff_timestamp},
-        "retailer_id": {"$in": bogus_retailer_ids}
-    }
-    
-    # Count bogus credit notes
-    bogus_count = await db.retailer_credit_notes.count_documents(filter_criteria)
-    
-    # Count per retailer for details
-    jai_bhawani_count = await db.retailer_credit_notes.count_documents({
-        **filter_criteria,
-        "retailer_id": "f77940fb-3852-4155-9ad1-d90e5d7120ab"
-    })
-    savtamali_count = await db.retailer_credit_notes.count_documents({
-        **filter_criteria,
-        "retailer_id": "d36a4f17-bed0-4d8e-bb35-3e83825a0ce8"
-    })
-    
-    # Current total
-    current_total = await db.retailer_credit_notes.count_documents({})
-    
-    if not confirm:
-        # Dry run - just return the count
-        return {
-            "dry_run": True,
-            "message": f"Found {bogus_count} bogus credit notes to delete",
-            "bogus_count": bogus_count,
-            "breakdown": {
-                "jai_bhawani": jai_bhawani_count,
-                "savtamali": savtamali_count
-            },
-            "current_total": current_total,
-            "expected_total_after_delete": current_total - bogus_count
-        }
-    
-    # Actually delete
-    if bogus_count == 0:
-        return {
-            "dry_run": False,
-            "message": "No bogus credit notes found. Nothing to delete.",
-            "deleted_count": 0,
-            "new_total": current_total
-        }
-    
-    result = await db.retailer_credit_notes.delete_many(filter_criteria)
-    deleted_count = result.deleted_count
-    
-    # Verify new total
-    new_total = await db.retailer_credit_notes.count_documents({})
-    
-    return {
-        "dry_run": False,
-        "message": f"Successfully deleted {deleted_count} bogus credit notes",
-        "deleted_count": deleted_count,
-        "breakdown": {
-            "jai_bhawani": jai_bhawani_count,
-            "savtamali": savtamali_count
-        },
-        "previous_total": current_total,
-        "new_total": new_total
     }
 
 
@@ -8529,6 +8469,11 @@ async def regenerate_retailer_invoice(
                 "original_invoice_id": invoice_id,
                 "original_invoice_number": invoice_number,
                 "revision_number": new_revision_number,
+                # User ask: show "Excess Payment" wherever this CN surfaces
+                # (admin + retailer portals read `remarks` for the headline
+                # label and fall back to `source`). Keep the forensic notes
+                # separate in `notes`.
+                "remarks": "Excess Payment",
                 "notes": (
                     f"Auto-generated due to overpayment after invoice regeneration. "
                     f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}, "
@@ -8541,6 +8486,26 @@ async def regenerate_retailer_invoice(
                 "created_by": current_user.get("user_id"),
             }
             await db.retailer_credit_notes.insert_one(overpayment_cn)
+            # Flag the invoice as having an excess credit note so the admin
+            # Invoices row hides the manual "CN" action (removed in this
+            # change) and both portals can deep-link to the auto-created CN.
+            try:
+                await db.retailer_invoices.update_one(
+                    {"id": invoice_id},
+                    {
+                        "$set": {
+                            "has_excess_credit_note": True,
+                            "excess_credit_note_id": overpayment_cn_id,
+                            "excess_credit_note_amount": amt,
+                        }
+                    }
+                )
+            except Exception as _mark_err:
+                # Non-fatal: the CN exists either way; the flag is a UX hint.
+                logger.warning(
+                    f"Could not mark invoice {invoice_number} as having excess CN "
+                    f"{overpayment_cn_number}: {_mark_err}"
+                )
             logger.info(
                 f"Created overpayment CN {overpayment_cn_number} for ₹{amt} "
                 f"on invoice {invoice_number} rev {new_revision_number} "

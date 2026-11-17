@@ -2552,7 +2552,11 @@ export default function RetailerDashboard({
                   const cnDate = cnDateRaw ? new Date(cnDateRaw).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
                   const cnTime = cnDateRaw ? new Date(cnDateRaw).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : '';
                   const amount = adj.adjusted_amount || 0;
-                  const sourceLabel = adj.source === 'excess_payment' ? 'Excess Payment' : 'Rejection';
+                  // Treat both the manual excess-payment CN and the auto
+                  // "overpayment on regeneration" CN as the same thing
+                  // in the UI - user ask: show "Excess Payment" for both.
+                  const isExcess = adj.source === 'excess_payment' || adj.source === 'overpayment_on_regeneration';
+                  const sourceLabel = isExcess ? 'Excess Payment' : 'Rejection';
                   const rejectionDetails = adj.rejection_details || [];
                   
                   return '<div style="border-top: 1px solid #eee;">' +
@@ -2560,11 +2564,11 @@ export default function RetailerDashboard({
                       '<div>' +
                         '<span style="font-weight: bold; color: #1565c0; font-size: 12px;">' + cnNumber + '</span>' +
                         '<span style="margin-left: 15px; color: #666; font-size: 10px;">Created: ' + cnDate + (cnTime ? ' ' + cnTime : '') + '</span>' +
-                        '<span style="margin-left: 15px; padding: 2px 8px; border-radius: 3px; font-size: 9px; background: ' + (adj.source === 'excess_payment' ? '#fff3e0; color: #e65100;' : '#ffebee; color: #c62828;') + '">' + sourceLabel + '</span>' +
+                        '<span style="margin-left: 15px; padding: 2px 8px; border-radius: 3px; font-size: 9px; background: ' + (isExcess ? '#fff3e0; color: #e65100;' : '#ffebee; color: #c62828;') + '">' + sourceLabel + '</span>' +
                       '</div>' +
                       '<div style="font-weight: bold; color: #c62828; font-size: 12px;">-₹' + amount.toFixed(2) + '</div>' +
                     '</div>' +
-                    (adj.source === 'excess_payment' ? 
+                    (isExcess ? 
                       '<div style="padding: 8px 12px; color: #1565c0; font-style: italic; font-size: 10px; background: #fafafa;">Excess payment received from retailer.</div>' :
                       (rejectionDetails.length > 0 ? 
                         '<table style="width: 100%; border-collapse: collapse; font-size: 9px;">' +
@@ -7563,7 +7567,7 @@ export default function RetailerDashboard({
                                       <tr key={cnIdx} className="border-t border-gray-100">
                                         <td className="px-2 py-1.5 font-medium text-blue-600">{cn.credit_note_number}</td>
                                         <td className="px-2 py-1.5 text-gray-500 italic">
-                                          {cn.source === 'excess_payment' ? 'Excess Payment' : '-'}
+                                          {(cn.source === 'excess_payment' || cn.source === 'overpayment_on_regeneration') ? 'Excess Payment' : '-'}
                                         </td>
                                         <td className="px-2 py-1.5 text-center text-gray-500">-</td>
                                         <td className="px-2 py-1.5 text-gray-600">

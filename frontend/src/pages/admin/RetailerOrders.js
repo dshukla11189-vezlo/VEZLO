@@ -652,16 +652,6 @@ export default function RetailerOrders() {
     message: ''
   });
   
-  // Duplicate excess-credit-note dialog state (409 from /from-excess endpoint)
-  const [excessCnDupDialog, setExcessCnDupDialog] = useState({
-    open: false,
-    credit_note_number: '',
-    amount: 0,
-    created_at: '',
-    original_invoice_number: '',
-    message: ''
-  });
-  
   // Invoice Print Language Selection state
   const [showPrintLanguageDialog, setShowPrintLanguageDialog] = useState(false);
   const [invoiceToPrint, setInvoiceToPrint] = useState(null);
@@ -676,7 +666,6 @@ export default function RetailerOrders() {
   const [isFixingCNSync, setIsFixingCNSync] = useState(false);
   const [cnSyncDiagnostics, setCnSyncDiagnostics] = useState(null);
   const [isReconciling100UpfrontCNs, setIsReconciling100UpfrontCNs] = useState(false);
-  const [isCleaningBogusCNs, setIsCleaningBogusCNs] = useState(false);
   const [isSettingModelDates, setIsSettingModelDates] = useState(false);
   
   // Rejection Analytics state (for the Rejection Loss block)
@@ -1959,6 +1948,38 @@ export default function RetailerOrders() {
     }
   }, [selectedRetailer]);
 
+  // Row-level "delete this credit note" action on the admin Credit Notes list.
+  // Backend blocks non-pending or partially-adjusted CNs; this helper handles
+  // the confirm + toast + list refresh. Called from the Actions column of the
+  // Credit Notes table.
+  const handleDeleteCreditNoteRow = useCallback(async (cn) => {
+    if (!cn || !cn.id) return;
+    if (cn.status !== 'pending') {
+      toast.error(`Cannot delete: credit note is ${cn.status}.`);
+      return;
+    }
+    if ((cn.adjusted_amount || 0) > 0.001) {
+      toast.error(`Cannot delete: ₹${(cn.adjusted_amount || 0).toLocaleString()} already adjusted.`);
+      return;
+    }
+    const confirmMsg =
+      `Delete credit note ${cn.credit_note_number} (₹${(cn.amount || 0).toLocaleString()})?\n\n` +
+      `This cannot be undone.`;
+    if (!window.confirm(confirmMsg)) return;
+    try {
+      await api.delete(`/api/retailer-credit-notes/${cn.id}`);
+      toast.success(`Credit note ${cn.credit_note_number} deleted.`);
+      await loadCreditNotes();
+      // Keep invoice flags in sync (deleting an excess CN clears
+      // has_excess_credit_note on the invoice backend-side).
+      try { await loadInvoices?.(); } catch (_) { /* best-effort */ }
+    } catch (error) {
+      console.error('Failed to delete credit note:', error);
+      const detail = error.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Failed to delete credit note');
+    }
+  }, [loadCreditNotes]);
+
   // Scoped refresh: after create/update/delete for a single retailer, re-fetch
   // ONLY that retailer's rows for the given collection instead of dragging the
   // whole visible dataset back over the wire. The current date range still
@@ -2351,53 +2372,6 @@ export default function RetailerOrders() {
   };
 
   // ONE-TIME CLEANUP: Delete bogus credit notes from June 26 reconciliation
-  const cleanupBogusCreditNotes = async () => {
-    setIsCleaningBogusCNs(true);
-    try {
-      // First, dry run to get count
-      const dryRunResponse = await api.post('/api/retailer-credit-notes/cleanup-bogus-reconciliation?confirm=false');
-      const data = dryRunResponse.data;
-      
-      if (data.bogus_count === 0) {
-        toast.info('No bogus credit notes found. Cleanup already done or not needed.');
-        return;
-      }
-      
-      const breakdown = data.breakdown || {};
-      const confirmMessage = `Found ${data.bogus_count} bogus credit notes to delete:\n\n` +
-        `• Jai Bhawani: ${breakdown.jai_bhawani || 0}\n` +
-        `• Savtamali: ${breakdown.savtamali || 0}\n\n` +
-        `These are the wrong credit notes created on June 26 for pre-June-18 rejections ` +
-        `(before these retailers switched to 100% upfront model).\n\n` +
-        `Current total: ${data.current_total}\n` +
-        `After deletion: ${data.expected_total_after_delete}\n\n` +
-        `Proceed with deletion?`;
-      
-      if (!window.confirm(confirmMessage)) {
-        toast.info('Cleanup cancelled.');
-        return;
-      }
-      
-      // Actually delete
-      const deleteResponse = await api.post('/api/retailer-credit-notes/cleanup-bogus-reconciliation?confirm=true');
-      const deleteData = deleteResponse.data;
-      
-      toast.success(
-        `Successfully deleted ${deleteData.deleted_count} bogus credit notes!\n` +
-        `New total: ${deleteData.new_total}`,
-        { duration: 8000 }
-      );
-      
-      loadCreditNotes(); // Refresh
-      loadRejections();
-    } catch (error) {
-      console.error('Failed to cleanup bogus CNs:', error);
-      toast.error('Failed: ' + (error.response?.data?.detail || error.message));
-    } finally {
-      setIsCleaningBogusCNs(false);
-    }
-  };
-
   // ONE-TIME: Set model_changed_at dates for Jai Bhawani and Savtamali
   const setModelChangeDates = async () => {
     const confirmMessage = 
@@ -9545,48 +9519,6 @@ export default function RetailerOrders() {
   };
 
   // Create credit note for excess payment
-  const handleCreateExcessCreditNote = async (invoice, excessAmount) => {
-    const retailerName = getRetailerNameById(invoice.retailer_id) || invoice.retailer_name || 'Unknown';
-    const confirmMsg = `Create Credit Note for ₹${excessAmount.toFixed(2)} excess payment on invoice ${invoice.invoice_number} (${retailerName})?\n\nThis credit note can be adjusted against future invoices.`;
-    
-    if (!window.confirm(confirmMsg)) return;
-    
-    try {
-      const response = await api.post('/api/retailer-credit-notes/from-excess', {
-        invoice_id: invoice.id,
-        excess_amount: excessAmount,
-        remarks: `Excess payment on invoice ${invoice.invoice_number}`
-      });
-      
-      toast.success(response.data.message || 'Credit note created successfully');
-      loadInvoices(); // Refresh invoices to show updated status
-      loadCreditNotes(); // Refresh credit notes to show in expanded view
-    } catch (error) {
-      console.error('Error creating credit note:', error);
-      const detail = error.response?.data?.detail;
-      // Backend returns a structured 409 payload when an identical excess
-      // credit note already exists. Show it in a dedicated modal so the
-      // user can see the CN number, amount, and when it was created.
-      if (
-        error.response?.status === 409
-        && detail
-        && typeof detail === 'object'
-        && detail.credit_note_number
-      ) {
-        setExcessCnDupDialog({
-          open: true,
-          credit_note_number: detail.credit_note_number,
-          amount: detail.amount || 0,
-          created_at: detail.created_at || '',
-          original_invoice_number: detail.original_invoice_number || invoice.invoice_number || '',
-          message: detail.message || 'A matching credit note already exists.',
-        });
-      } else {
-        toast.error(typeof detail === 'string' ? detail : 'Failed to create credit note');
-      }
-    }
-  };
-
   // Number to words function for invoice
   const numberToWords = (num) => {
     if (num === 0) return 'Zero Rupees Only';
@@ -16339,29 +16271,18 @@ export default function RetailerOrders() {
                             <td className="p-3 text-center" onClick={e => e.stopPropagation()}>
                               <div className="flex items-center justify-center gap-1">
                                 {isExcessPaid ? (
-                                  // Excess Paid - show View and Credit Note button
-                                  <>
-                                    <Button 
-                                      size="sm" 
-                                      variant="outline" 
-                                      className="text-blue-600 border-blue-300 hover:bg-blue-50"
-                                      onClick={() => openPaymentHistoryModal(invoice)}
-                                      title="View Payment Details"
-                                    >
-                                      <Eye size={14} className="mr-1" /> View
-                                    </Button>
-                                    {!invoice.has_excess_credit_note && (
-                                      <Button 
-                                        size="sm" 
-                                        variant="outline" 
-                                        className="text-purple-600 border-purple-300 hover:bg-purple-50"
-                                        onClick={() => handleCreateExcessCreditNote(invoice, excessAmount)}
-                                        title="Create Credit Note for Excess Amount"
-                                      >
-                                        <FileText size={14} className="mr-1" /> CN
-                                      </Button>
-                                    )}
-                                  </>
+                                  // Excess Paid - show View only; the manual "CN" shortcut
+                                  // is retired now that the overpayment-on-regeneration
+                                  // flow auto-creates the excess credit note.
+                                  <Button 
+                                    size="sm" 
+                                    variant="outline" 
+                                    className="text-blue-600 border-blue-300 hover:bg-blue-50"
+                                    onClick={() => openPaymentHistoryModal(invoice)}
+                                    title="View Payment Details"
+                                  >
+                                    <Eye size={14} className="mr-1" /> View
+                                  </Button>
                                 ) : status === 'paid' ? (
                                   <Button 
                                     size="sm" 
@@ -17696,24 +17617,6 @@ export default function RetailerOrders() {
                       <Button 
                         size="sm" 
                         variant="outline" 
-                        onClick={cleanupBogusCreditNotes}
-                        disabled={isCleaningBogusCNs}
-                        className="border-red-500 bg-red-50 text-red-700 hover:bg-red-100 flex-shrink-0"
-                        title="ONE-TIME: Delete bogus CNs created on June 26 for Jai Bhawani & Savtamali"
-                      >
-                        {isCleaningBogusCNs ? (
-                          <>
-                            <RefreshCw className="h-3 w-3 mr-1 animate-spin" /> Cleaning...
-                          </>
-                        ) : (
-                          <>
-                            <Trash2 className="h-3 w-3 mr-1" /> Cleanup Bogus CNs
-                          </>
-                        )}
-                      </Button>
-                      <Button 
-                        size="sm" 
-                        variant="outline" 
                         onClick={setModelChangeDates}
                         disabled={isSettingModelDates}
                         className="border-orange-500 bg-orange-50 text-orange-700 hover:bg-orange-100 flex-shrink-0"
@@ -18106,18 +18009,22 @@ export default function RetailerOrders() {
                                         <th className="p-2 text-left text-blue-600">Against Invoice</th>
                                         <th className="p-2 text-right text-amber-600">Pending</th>
                                         <th className="p-2 text-center">Status</th>
+                                        <th className="p-2 text-center">Actions</th>
                                       </tr>
                                     </thead>
                                     <tbody>
                                       {group.creditNotes.map(cn => {
                                         const details = cn.rejection_details?.[0] || {};
+                                        const isExcessSource = cn.source === 'excess_payment' || cn.source === 'overpayment_on_regeneration';
+                                        const adjustedAmt = cn.adjusted_amount || 0;
+                                        const canDelete = cn.status === 'pending' && adjustedAmt <= 0.001;
                                         return (
                                           <tr key={cn.id} className="border-t hover:bg-gray-50">
                                             <td className="p-2 font-medium text-purple-700">{cn.credit_note_number}</td>
                                             <td className="p-2">{cn.retailer_name}</td>
                                             <td className="p-2">
-                                              {cn.source === 'excess_payment' ? (
-                                                <span className="text-blue-600 italic">Excess Payment Credit</span>
+                                              {isExcessSource ? (
+                                                <span className="text-blue-600 italic">Excess Payment</span>
                                               ) : (
                                                 <>
                                                   {details.product_name || '-'} {details.variant_name ? `(${details.variant_name})` : ''}
@@ -18125,7 +18032,7 @@ export default function RetailerOrders() {
                                               )}
                                             </td>
                                             <td className="p-2 text-center">
-                                              {cn.source === 'excess_payment' ? '-' : (details.quantity || '-')}
+                                              {isExcessSource ? '-' : (details.quantity || '-')}
                                             </td>
                                             <td className="p-2 text-right">
                                               <div className="font-medium">₹{cn.amount?.toLocaleString()}</div>
@@ -18135,7 +18042,7 @@ export default function RetailerOrders() {
                                                 </div>
                                               )}
                                             </td>
-                                            <td className="p-2 text-right text-green-600">₹{(cn.adjusted_amount || 0).toLocaleString()}</td>
+                                            <td className="p-2 text-right text-green-600">₹{adjustedAmt.toLocaleString()}</td>
                                             <td className="p-2 text-left text-blue-600 text-xs">
                                               {/* Check both adjusted_against_invoices and adjusted_in_invoices */}
                                               {(() => {
@@ -18170,6 +18077,28 @@ export default function RetailerOrders() {
                                               }`}>
                                                 {cn.status}
                                               </span>
+                                            </td>
+                                            <td className="p-2 text-center">
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDeleteCreditNoteRow(cn)}
+                                                disabled={!canDelete}
+                                                title={canDelete
+                                                  ? `Delete ${cn.credit_note_number}`
+                                                  : (adjustedAmt > 0.001
+                                                    ? `Cannot delete - ₹${adjustedAmt.toLocaleString()} already adjusted`
+                                                    : `Cannot delete - credit note is ${cn.status}`)
+                                                }
+                                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium border transition-colors ${
+                                                  canDelete
+                                                    ? 'text-red-600 border-red-300 hover:bg-red-50 cursor-pointer'
+                                                    : 'text-gray-400 border-gray-200 cursor-not-allowed bg-gray-50'
+                                                }`}
+                                                data-testid={`cn-delete-btn-${cn.id}`}
+                                              >
+                                                <Trash2 size={12} />
+                                                Delete
+                                              </button>
                                             </td>
                                           </tr>
                                         );
@@ -24879,73 +24808,6 @@ export default function RetailerOrders() {
             <AlertDialogAction 
               onClick={() => setRejectionErrorDialog({ open: false, title: '', message: '' })}
               className="bg-red-600 hover:bg-red-700 w-full sm:w-auto"
-            >
-              OK
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      
-      {/* Duplicate Excess Credit Note Dialog - shown when backend returns 409
-          because an identical excess credit note already exists. */}
-      <AlertDialog
-        open={excessCnDupDialog.open}
-        onOpenChange={(open) => setExcessCnDupDialog(prev => ({ ...prev, open }))}
-      >
-        <AlertDialogContent className="max-w-md" data-testid="excess-cn-duplicate-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-amber-600 flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5" />
-              Credit Note Already Exists
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-left text-gray-700">
-              {excessCnDupDialog.message}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm space-y-1">
-            <div className="flex justify-between">
-              <span className="text-gray-600">Credit Note</span>
-              <span
-                className="font-semibold text-gray-900"
-                data-testid="excess-cn-duplicate-cn-number"
-              >
-                {excessCnDupDialog.credit_note_number}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">Amount</span>
-              <span className="font-semibold text-gray-900">
-                ₹{Number(excessCnDupDialog.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
-            </div>
-            {excessCnDupDialog.original_invoice_number && (
-              <div className="flex justify-between">
-                <span className="text-gray-600">Invoice</span>
-                <span className="font-medium text-gray-900">{excessCnDupDialog.original_invoice_number}</span>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <span className="text-gray-600">Created</span>
-              <span className="font-medium text-gray-900">
-                {(() => {
-                  const ts = excessCnDupDialog.created_at;
-                  if (!ts) return '-';
-                  try {
-                    return new Date(ts).toLocaleString('en-IN', {
-                      day: '2-digit', month: 'short', year: 'numeric',
-                      hour: '2-digit', minute: '2-digit', hour12: true,
-                      timeZone: 'Asia/Kolkata'
-                    });
-                  } catch (e) { return ts; }
-                })()}
-              </span>
-            </div>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogAction
-              onClick={() => setExcessCnDupDialog(prev => ({ ...prev, open: false }))}
-              className="bg-amber-600 hover:bg-amber-700 w-full sm:w-auto"
-              data-testid="excess-cn-duplicate-ok-btn"
             >
               OK
             </AlertDialogAction>

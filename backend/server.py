@@ -1254,6 +1254,37 @@ async def startup_event():
         except Exception as e:
             logger.warning(f"Credit notes adjusted_amount migration warning: {e}")
         
+        # One-time migration (Feb 2026): Coerce `created_at` and sibling
+        # datetime fields stored as BSON Date on retailer_credit_notes into
+        # ISO-8601 strings. This matches how every CN write path now stores
+        # the field (see POST /retailer-credit-notes and /from-excess) and
+        # lets range queries use string comparison without ambiguity.
+        try:
+            date_fields = ["created_at", "updated_at", "rejection_date"]
+            total_coerced = 0
+            for field in date_fields:
+                # Mongo's $type:"date" matches BSON Date values only (ISO
+                # strings are $type:"string"), so this is safely idempotent.
+                legacy = await db.retailer_credit_notes.find(
+                    {field: {"$type": "date"}},
+                    {"_id": 1, "id": 1, field: 1},
+                ).to_list(10000)
+                for cn in legacy:
+                    val = cn.get(field)
+                    if hasattr(val, "isoformat"):
+                        await db.retailer_credit_notes.update_one(
+                            {"_id": cn["_id"]},
+                            {"$set": {field: val.isoformat()}},
+                        )
+                        total_coerced += 1
+            if total_coerced:
+                logger.info(
+                    f"Credit-note date-field migration: coerced {total_coerced} "
+                    f"BSON Date value(s) to ISO strings across {len(date_fields)} field(s)."
+                )
+        except Exception as e:
+            logger.warning(f"Credit-note date-field ISO migration warning: {e}")
+        
         # One-time data alignment for pack-size weights (ticket #265853)
         try:
             from migrations.pack_weight_alignment_2026_09 import run as run_pack_weight_alignment

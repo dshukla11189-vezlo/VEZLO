@@ -1,5 +1,21 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Invoices tab: per-zone Bulk Print
+- **User ask**: Mirror the Indents-tab "Bulk Invoice" button on every Invoice zone header, centered. Clicking it pops a modal listing all retailers whose invoices are under that zone/date (all checkboxes pre-ticked). Hitting Print pushes every selected invoice into the browser's print queue in one shot (Hindi + English in brackets).
+- **UI** (`pages/admin/RetailerOrders.js`, zone-header around line 16183): added a **sky-blue "Bulk Print" button** absolutely centered (`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2`) on every Invoices zone header, with the left-stats row reserving `pr-36` padding so the stats and button never collide. `data-testid="bulk-print-inv-btn-{zoneKey}"`.
+- **Modal** (`data-testid="bulk-print-inv-modal"`):
+  - Title: `Bulk Print — {zone} (date)`
+  - Table: Retailer · Invoice # · Items · Net Payable, one row per invoice under that zone/date.
+  - Row click or per-row checkbox toggles selection. Header checkbox is a Select-All toggle (all pre-ticked on open).
+  - Footer counter "N selected / M total" + Cancel + "Print N invoice(s)" primary button.
+- **Print flow** (`submitBulkPrintInvoices`): pre-opens the print popup SYNCHRONOUSLY from the click (same prod-popup-blocker rule as the Bulk-Invoice auto-print), paints a "Preparing invoices…" spinner, fetches each `/api/retailer-invoices/{id}` in parallel, then hands the stack to the shared `printInvoicesBulk(invoices, 'hi', existingWin)`. The child window's inline script auto-fires `window.print()` on load.
+- **Verified** on preview (03 Nov 2026 · Pune East 1, 13 invoices):
+  - Modal row count: 13 ✓
+  - Default selected: 13/13 ✓
+  - Submit label: "Print 13 invoices" ✓
+  - Select-All toggle: 13 → 0 → 13 ✓
+  - Zone header shows Bulk Print on every zone across the Invoices tab.
+
 ## Recent (Feb 2026) — Bulk Invoice auto-print popup blocked in production
 - **Bug** (reported from production, Feb 2026): Clicking "Dispatch & Invoice" in the Bulk Invoice modal created the invoices on the backend but no print dialog opened afterwards. Nothing reached the printer.
 - **Root cause** (`pages/admin/RetailerOrders.js::submitBulkInvoice` / `printInvoicesBulk`): `window.open('', '_blank')` was called **after** `await api.post(...)` — i.e. in a later microtask, no longer inside the user-gesture callstack. Chrome/Safari/Edge in production block that popup silently (worked in preview only because popup blockers are lax over HTTP localhost).

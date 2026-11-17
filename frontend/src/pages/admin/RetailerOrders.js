@@ -540,6 +540,21 @@ export default function RetailerOrders() {
   const [bulkInvoiceSubmitting, setBulkInvoiceSubmitting] = useState(false);
   const [bulkInvoiceResult, setBulkInvoiceResult] = useState(null);  // { results, summary } after submit
 
+  // ============================================================================
+  // Bulk Print Invoices (Zone shortcut) state
+  // ----------------------------------------------------------------------------
+  // Fired from the "Bulk Print" button on a Zone header in the Invoices tab.
+  // Opens a modal listing every invoice already generated for that zone/date and
+  // lets the admin choose whom to print. Submitting fires one combined print
+  // window with every selected invoice stacked back-to-back (Hindi+English).
+  // ============================================================================
+  const [showBulkPrintInvModal, setShowBulkPrintInvModal] = useState(false);
+  const [bulkPrintInvZone, setBulkPrintInvZone] = useState('');
+  const [bulkPrintInvDate, setBulkPrintInvDate] = useState('');  // YYYY-MM-DD of the zone group
+  const [bulkPrintInvRows, setBulkPrintInvRows] = useState([]);  // [{invoice_id, invoice_number, retailer_name, items_count, net_payable}]
+  const [bulkPrintInvSelected, setBulkPrintInvSelected] = useState({});  // {invoice_id: true}
+  const [bulkPrintInvSubmitting, setBulkPrintInvSubmitting] = useState(false);
+
   // Statement/Ledger state
   const [statementData, setStatementData] = useState(null);
   const [statementLoading, setStatementLoading] = useState(false);
@@ -1664,6 +1679,114 @@ export default function RetailerOrders() {
       setBulkInvoiceSubmitting(false);
     }
   }, [bulkInvoiceSelected, bulkInvoiceDate, bulkInvoiceZone]);
+
+  // ============================================================================
+  // Bulk Print Invoices helpers
+  // ============================================================================
+  // Open the Bulk Print modal for a zone/date pair. `invoiceItems` is the list
+  // of invoice rows currently grouped under that zone header in the Invoices tab.
+  const openBulkPrintInvoicesModal = useCallback((zone, dateKey, invoiceItems) => {
+    const rows = (invoiceItems || []).map((inv) => {
+      const r = retailers.find(x => x.id === inv.retailer_id);
+      return {
+        invoice_id: inv.id,
+        invoice_number: inv.invoice_number || '-',
+        retailer_name: getRetailerDisplayName(r) || inv.retailer_name || '-',
+        items_count: inv.items?.length || 0,
+        net_payable: inv.net_payable || 0,
+      };
+    });
+    // User ask: all retailers pre-selected on open.
+    const preSel = {};
+    rows.forEach(r => { preSel[r.invoice_id] = true; });
+    setBulkPrintInvZone(zone);
+    setBulkPrintInvDate(dateKey);
+    setBulkPrintInvRows(rows);
+    setBulkPrintInvSelected(preSel);
+    setShowBulkPrintInvModal(true);
+  }, [retailers]);
+
+  const toggleBulkPrintInvRow = useCallback((invoice_id) => {
+    setBulkPrintInvSelected(prev => {
+      const next = { ...prev };
+      if (next[invoice_id]) delete next[invoice_id]; else next[invoice_id] = true;
+      return next;
+    });
+  }, []);
+
+  const toggleBulkPrintInvSelectAll = useCallback(() => {
+    setBulkPrintInvSelected(prev => {
+      const allSelected = bulkPrintInvRows.length > 0 && bulkPrintInvRows.every(r => prev[r.invoice_id]);
+      if (allSelected) return {};
+      const next = {};
+      bulkPrintInvRows.forEach(r => { next[r.invoice_id] = true; });
+      return next;
+    });
+  }, [bulkPrintInvRows]);
+
+  // Submit = fetch the full invoice payload for every selected row and feed
+  // them into `printInvoicesBulk`. The popup is opened SYNCHRONOUSLY at the
+  // top of the handler (same reason as submitBulkInvoice — otherwise prod
+  // browsers block it because it's no longer tied to a user gesture).
+  const submitBulkPrintInvoices = useCallback(async () => {
+    const invoice_ids = Object.keys(bulkPrintInvSelected);
+    if (invoice_ids.length === 0) {
+      toast.error('Select at least one invoice to print.');
+      return;
+    }
+
+    let printWindow = null;
+    try {
+      printWindow = window.open('', '_blank');
+      if (printWindow) {
+        printWindow.document.write(`
+          <!DOCTYPE html>
+          <html>
+          <head>
+            <title>Preparing invoices…</title>
+            <style>
+              body{font-family:Arial,sans-serif;padding:60px;text-align:center;color:#111}
+              .spinner{display:inline-block;width:36px;height:36px;border:4px solid #e5e7eb;border-top-color:#2563eb;border-radius:50%;animation:spin 1s linear infinite;margin-bottom:16px}
+              @keyframes spin{to{transform:rotate(360deg)}}
+            </style>
+          </head>
+          <body>
+            <div class="spinner"></div>
+            <h2>Preparing invoices…</h2>
+            <p>Fetching ${invoice_ids.length} invoice${invoice_ids.length === 1 ? '' : 's'}, the print dialog will open automatically.</p>
+          </body>
+          </html>
+        `);
+      }
+    } catch (_) { /* popup blocked — toast below */ }
+
+    setBulkPrintInvSubmitting(true);
+    try {
+      const invResps = await Promise.all(
+        invoice_ids.map(id =>
+          api.get(`/api/retailer-invoices/${id}`).catch(() => null)
+        )
+      );
+      const fullInvoices = invResps
+        .filter(r => r && r.data)
+        .map(r => r.data);
+      if (fullInvoices.length === 0) {
+        toast.error('Could not load the selected invoices.');
+        try { printWindow?.close(); } catch (_) { /* ignore */ }
+        return;
+      }
+      printInvoicesBulk(fullInvoices, 'hi', printWindow);
+      printWindow = null; // ownership transferred to the print window
+      setShowBulkPrintInvModal(false);
+      toast.success(`Sent ${fullInvoices.length} invoice${fullInvoices.length === 1 ? '' : 's'} to print.`);
+    } catch (err) {
+      console.error('Bulk-print invoices failed', err);
+      toast.error('Could not open the print window. Please allow popups and try again.');
+      try { printWindow?.close(); } catch (_) { /* ignore */ }
+    } finally {
+      setBulkPrintInvSubmitting(false);
+    }
+  }, [bulkPrintInvSelected]);
 
   // Load retailer statement/ledger
   const loadStatement = useCallback(async (retailerId, startDate, endDate) => {
@@ -16061,14 +16184,24 @@ export default function RetailerOrders() {
                           const stats = summarizeZoneGroup(items, 'quantity');
                           rows.push(
                             <tr key={`zone-hdr-invoice-${zoneKey}`} className={`${zoneBgClass(zone)} border-y cursor-pointer`} onClick={() => setInvoiceZoneCollapsed(p => ({ ...p, [zoneKey]: !p[zoneKey] }))} data-testid={`zone-header-invoice-${zoneKey}`}>
-                              <td colSpan={11} className="px-4 py-1 pl-8">
-                                <div className="flex items-center gap-2 flex-wrap">
+                              <td colSpan={11} className="px-4 py-1 pl-8 relative">
+                                <div className="flex items-center gap-2 flex-wrap pr-36">
                                   {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                                   <h3 className="text-sm font-bold text-gray-900">{zone}</h3>
                                   <span className="text-xs text-gray-700">{items.length} invoice{items.length === 1 ? '' : 's'}</span>
                                   <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Qty {stats.totalQtyLabel}</span>
                                   <span className="text-xs text-gray-700 bg-white/60 rounded px-1.5 py-0.5">Avg {stats.avgLabel}/retailer</span>
                                 </div>
+                                {/* Centered Bulk Print button (user ask: center of the row). */}
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); openBulkPrintInvoicesModal(zone, date, items); }}
+                                  className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 inline-flex items-center gap-1 text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white rounded px-2.5 py-1 shadow-sm ring-1 ring-sky-800/20 whitespace-nowrap"
+                                  data-testid={`bulk-print-inv-btn-${zoneKey}`}
+                                  title="Print every selected invoice in this zone in one go"
+                                >
+                                  <Printer size={12} /> Bulk Print
+                                </button>
                               </td>
                             </tr>
                           );
@@ -25825,6 +25958,105 @@ export default function RetailerOrders() {
               </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk Print Invoices Modal — fires from the Zone header in the Invoices tab. */}
+      <Dialog
+        open={showBulkPrintInvModal}
+        onOpenChange={(open) => {
+          if (!open && !bulkPrintInvSubmitting) setShowBulkPrintInvModal(false);
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-hidden flex flex-col" data-testid="bulk-print-inv-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sky-700">
+              <Printer size={20} />
+              Bulk Print — {bulkPrintInvZone}
+              <span className="text-xs text-gray-500 font-normal ml-1">({bulkPrintInvDate ? formatDate(bulkPrintInvDate) : ''})</span>
+            </DialogTitle>
+          </DialogHeader>
+
+          <p className="text-sm text-gray-600 mb-2">
+            Tick the retailers whose invoices should be printed. All selected invoices
+            will open in one print window (Hindi with English names in brackets) and the
+            print dialog will fire automatically.
+          </p>
+
+          {bulkPrintInvRows.length === 0 ? (
+            <div className="text-center py-6 text-gray-500 text-sm">
+              No invoices to print in this zone.
+            </div>
+          ) : (
+            <div className="overflow-y-auto flex-1 border rounded">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 sticky top-0 z-10">
+                  <tr className="border-b">
+                    <th className="p-2 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        data-testid="bulk-print-inv-select-all"
+                        checked={bulkPrintInvRows.length > 0 && bulkPrintInvRows.every(r => bulkPrintInvSelected[r.invoice_id])}
+                        onChange={toggleBulkPrintInvSelectAll}
+                      />
+                    </th>
+                    <th className="p-2 text-left font-medium text-gray-600">Retailer</th>
+                    <th className="p-2 text-left font-medium text-gray-600">Invoice #</th>
+                    <th className="p-2 text-center font-medium text-gray-600">Items</th>
+                    <th className="p-2 text-right font-medium text-gray-600">Net Payable</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkPrintInvRows.map(r => (
+                    <tr
+                      key={r.invoice_id}
+                      className="border-b hover:bg-sky-50 cursor-pointer"
+                      onClick={() => toggleBulkPrintInvRow(r.invoice_id)}
+                      data-testid={`bulk-print-inv-row-${r.invoice_id}`}
+                    >
+                      <td className="p-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={!!bulkPrintInvSelected[r.invoice_id]}
+                          onChange={() => toggleBulkPrintInvRow(r.invoice_id)}
+                          onClick={(e) => e.stopPropagation()}
+                          data-testid={`bulk-print-inv-row-cb-${r.invoice_id}`}
+                        />
+                      </td>
+                      <td className="p-2">{r.retailer_name}</td>
+                      <td className="p-2 font-mono text-xs text-blue-600">{r.invoice_number}</td>
+                      <td className="p-2 text-center">{r.items_count}</td>
+                      <td className="p-2 text-right font-semibold">{formatCurrencyWhole(r.net_payable)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-3 border-t mt-2">
+            <span className="text-sm text-gray-600" data-testid="bulk-print-inv-selected-count">
+              {Object.keys(bulkPrintInvSelected).length} selected / {bulkPrintInvRows.length} total
+            </span>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setShowBulkPrintInvModal(false)}
+                disabled={bulkPrintInvSubmitting}
+                data-testid="bulk-print-inv-cancel-btn"
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={submitBulkPrintInvoices}
+                disabled={bulkPrintInvSubmitting || Object.keys(bulkPrintInvSelected).length === 0}
+                className="bg-sky-600 hover:bg-sky-700 text-white"
+                data-testid="bulk-print-inv-confirm-btn"
+              >
+                {bulkPrintInvSubmitting ? 'Preparing…' : `Print ${Object.keys(bulkPrintInvSelected).length} invoice${Object.keys(bulkPrintInvSelected).length === 1 ? '' : 's'}`}
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 

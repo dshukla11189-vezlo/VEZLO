@@ -1272,6 +1272,11 @@ async def startup_event():
                 for cn in legacy:
                     val = cn.get(field)
                     if hasattr(val, "isoformat"):
+                        # Attach UTC when the stored datetime is naive so
+                        # the ISO string carries a timezone suffix that
+                        # downstream string-comparison queries can rely on.
+                        if getattr(val, "tzinfo", None) is None:
+                            val = val.replace(tzinfo=timezone.utc)
                         await db.retailer_credit_notes.update_one(
                             {"_id": cn["_id"]},
                             {"$set": {field: val.isoformat()}},

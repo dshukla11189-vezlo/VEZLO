@@ -1,0 +1,43 @@
+{
+  "summary": "Credit Note cleanup feature set tested end-to-end. Backend: 14/14 pytest pass (created_at ISO string on POST /retailer-credit-notes and /from-excess; /from-excess 409 on 2nd call with full detail incl. stringified created_at; 409 when an overpayment_on_regeneration CN exists (even with BSON Date created_at); DELETE allowed only for pending+0 adjusted, clears has_excess_credit_note/excess_credit_note_id for excess+overpayment CNs and has_credit_note for rejection CNs; DELETE 400 for partial/adjusted/pending-with-adjusted; 404 unknown; cleanup-bogus endpoint returns 404/405). Migration: inserted TEST CN with BSON Date created_at/updated_at, restarted backend -> logged 'coerced 2 BSON Date value(s)', second restart logged nothing and changed nothing (idempotent). All 13.6k CNs have string created_at. Admin UI: Cleanup Bogus button gone; excess-paid invoice row shows only 'View' (no CN button); CN expanded table has Actions column, delete enabled (red) for pending/0-adjusted and disabled (gray, tooltip reason) for adjusted>0 or status!=pending; delete via confirm -> toast + row removed + invoice flag cleared; Excess Payment italic blue label + '-' Qty for both sources. Retailer portal: label code verified by code review + API (summary returns source); UI could not be rendered because retailer role gets 403 on the Credit Notes tab (pre-existing bug, see below).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/retailer-credit-notes/summary/{retailer_id}", "issue": "PRE-EXISTING: returns 403 'Not authorized' for role=retailer (only admin/staff/field_team allowed). Retailer portal Dashboard.js loadCreditNotesData always calls this endpoint, so a logged-in retailer (jameel@gmail.com) can never see the Credit Notes tab (stays 'Loading credit notes...' / error toast). The new 'Excess Payment' label on the retailer CN table therefore cannot be seen by retailers themselves.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "server.py startup migration", "issue": "Coerced values lose timezone: Motor returns naive datetimes, so val.isoformat() yields '2026-11-17T09:25:48.657000' (no +00:00) while new writes are '...+00:00'. Browsers parse offset-less ISO as LOCAL time -> CN dates/times shown shifted by -5:30 in IST. Fix: if val.tzinfo is None: val = val.replace(tzinfo=timezone.utc) before isoformat()."},
+      {"endpoint": "POST /api/retailer-credit-notes/adjust", "issue": "Still writes CN updated_at as datetime object (BSON Date) - reintroduces Date fields after the migration (also invoice updated_at). Use .isoformat()."},
+      {"endpoint": "DELETE /api/retailer-credit-notes/{id}", "issue": "For rejection CNs it unconditionally sets invoice has_credit_note=False / credit_note_amount=0 even if other rejection CNs still exist for the same invoice. Should recompute from remaining CNs."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Admin RetailerOrders - Payment Details modal (Invoices -> View) 'Credit Notes Created' cards", "issue": "CN with source=overpayment_on_regeneration shows 'REJECTION' badge instead of 'EXCESS PAYMENT' (checks only source==='excess_payment'). Same pattern at RetailerOrders.js L12803, L16694-16703, L16742-16758, L23963-23989.", "selector": "Payment Details dialog", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Retailer portal -> Credit Notes tab (retailer role)", "issue": "403 from /api/retailer-credit-notes/summary/{id}; should use /api/retailer-credit-notes/my-summary for role=retailer or allow retailer for own id.", "affected_selectors": ["credit-invoice-{invoice_number}"]}
+    ],
+    "design_issues": [
+      {"screen": "Admin Credit Notes / Invoices filters", "issues": ["From/To date filters use native browser date picker instead of shadcn calendar (pre-existing)"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_credit_note_cleanup.py", "/app/test_reports/pytest/cn_cleanup.xml"],
+  "action_items": [
+    "Fix retailer-role 403 on GET /api/retailer-credit-notes/summary/{retailer_id} (or switch retailer portal to /my-summary) so retailers can see Credit Notes + new Excess Payment label",
+    "Treat overpayment_on_regeneration as Excess Payment in admin Payment Details modal and other places at RetailerOrders.js L12803, L16694-16758, L23963-23989",
+    "Startup migration: attach UTC tzinfo to naive datetimes before isoformat()",
+    "POST /retailer-credit-notes/adjust: store updated_at as ISO string",
+    "DELETE rejection CN: recompute has_credit_note from remaining CNs instead of forcing False"
+  ],
+  "critical_code_review_comments": [
+    "handleDeleteCreditNoteRow useCallback deps omit loadInvoices (stale closure risk); add it to deps",
+    "Test-created CNs consume the per-retailer CN number sequence (get_next_credit_note_number) - Bagwan's CN numbering has gaps from test runs; consider this when testing against real data",
+    "retailer_portal.py is 13.6k lines and RetailerOrders.js ~24k lines - should be split"
+  ],
+  "updated_files": ["/app/backend/tests/test_credit_note_cleanup.py", "/app/frontend/src/pages/admin/RetailerOrders.js (added data-testid=view-payment-{id} to the excess-paid View button, which was missing it)"],
+  "success_rate": {"backend": "100% (14/14) for requested features", "frontend": "~90% - admin flows all pass; retailer-portal label verified via code/API only (blocked by pre-existing 403); overpayment label missing in admin Payment Details modal"},
+  "seed_data_creation": "Temporary TEST_INV_* invoices and TEST_CN_* credit notes for Bagwan Fruit Shop (jameel) inserted and all deleted by id after tests (verified 0 remain).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: REACT_APP_BACKEND_URL=<url> pytest /app/backend/tests/test_credit_note_cleanup.py (self-cleaning, uses direct Mongo inserts for TEST_ invoices). Admin CN tab: CNs without invoice date group under 'Unknown Date' group header; click text to expand. Excess-paid detection in Invoices tab for 100% upfront retailers uses gross_value, so seeded invoices need gross_value set. Retailer portal tabs are behind the hamburger (≡) at top-left. Field-team portfolio click on retailer card failed (element outside viewport in hidden list)."
+}

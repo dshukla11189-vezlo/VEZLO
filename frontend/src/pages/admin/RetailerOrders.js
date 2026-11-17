@@ -1978,7 +1978,7 @@ export default function RetailerOrders() {
       const detail = error.response?.data?.detail;
       toast.error(typeof detail === 'string' ? detail : 'Failed to delete credit note');
     }
-  }, [loadCreditNotes]);
+  }, [loadCreditNotes, loadInvoices]);
 
   // Scoped refresh: after create/update/delete for a single retailer, re-fetch
   // ONLY that retailer's rows for the given collection instead of dragging the
@@ -12800,7 +12800,7 @@ export default function RetailerOrders() {
                         <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 text-[10px]">
                           {cn.credit_note_number}
                         </span>
-                        <span className="text-gray-700">{cn.source === 'excess_payment' ? 'Excess Payment' : 'Rejection'}</span>
+                        <span className="text-gray-700">{(cn.source === 'excess_payment' || cn.source === 'overpayment_on_regeneration') ? 'Excess Payment' : 'Rejection'}</span>
                         <span className="text-gray-400">({new Date(cn.created_at).toLocaleDateString('en-IN', {day: '2-digit', month: 'short'})})</span>
                       </div>
                       <span className="font-bold text-purple-600">{formatCurrency(cn.pending_amount || cn.amount)}</span>
@@ -16280,6 +16280,7 @@ export default function RetailerOrders() {
                                     className="text-blue-600 border-blue-300 hover:bg-blue-50"
                                     onClick={() => openPaymentHistoryModal(invoice)}
                                     title="View Payment Details"
+                                    data-testid={`view-payment-${invoice.id}`}
                                   >
                                     <Eye size={14} className="mr-1" /> View
                                   </Button>
@@ -16684,24 +16685,26 @@ export default function RetailerOrders() {
                                       Credit Notes Adjusted in this Invoice
                                     </h4>
                                     <div className="space-y-2">
-                                      {invoice.credit_note_adjustments.map((adj, adjIdx) => (
+                                      {invoice.credit_note_adjustments.map((adj, adjIdx) => {
+                                        const adjIsExcess = adj.source === 'excess_payment' || adj.source === 'overpayment_on_regeneration';
+                                        return (
                                         <div key={adjIdx} className="bg-white rounded border p-2 text-xs">
                                           <div className="flex justify-between items-center">
                                             <div className="flex items-center gap-2">
                                               <span className="font-semibold text-green-700">{adj.credit_note_number}</span>
                                               <span className={`px-1.5 py-0.5 rounded text-[10px] ${
-                                                adj.source === 'excess_payment' 
+                                                adjIsExcess
                                                   ? 'bg-amber-100 text-amber-700' 
                                                   : 'bg-red-100 text-red-700'
                                               }`}>
-                                                {adj.source === 'excess_payment' ? 'EXCESS PAYMENT' : 'REJECTION'}
+                                                {adjIsExcess ? 'EXCESS PAYMENT' : 'REJECTION'}
                                               </span>
                                             </div>
                                             <span className="font-bold text-red-600">- {formatCurrency(adj.adjusted_amount)}</span>
                                           </div>
-                                          {adj.source === 'excess_payment' ? (
+                                          {adjIsExcess ? (
                                             <div className="mt-1 text-blue-600 italic text-sm">
-                                              Excess Payment Credit
+                                              Excess Payment
                                             </div>
                                           ) : adj.rejection_details?.length > 0 ? (
                                             <div className="mt-1 text-gray-600">
@@ -16710,7 +16713,8 @@ export default function RetailerOrders() {
                                             </div>
                                           ) : null}
                                         </div>
-                                      ))}
+                                        );
+                                      })}
                                       <div className="flex justify-between items-center pt-2 border-t border-green-200">
                                         <span className="font-semibold text-green-700">Total Adjusted:</span>
                                         <span className="font-bold text-red-600">- {formatCurrency(invoice.total_credit_adjusted || 0)}</span>
@@ -16732,17 +16736,19 @@ export default function RetailerOrders() {
                                         Credit Notes Created from this Invoice
                                       </h4>
                                       <div className="space-y-2">
-                                        {invoiceCNs.map((cn, cnIdx) => (
+                                        {invoiceCNs.map((cn, cnIdx) => {
+                                          const cnIsExcess = cn.source === 'excess_payment' || cn.source === 'overpayment_on_regeneration';
+                                          return (
                                           <div key={cnIdx} className="bg-white rounded border p-2 text-xs">
                                             <div className="flex justify-between items-center">
                                               <div className="flex items-center gap-2">
                                                 <span className="font-semibold text-blue-700">{cn.credit_note_number}</span>
                                                 <span className={`px-1.5 py-0.5 rounded text-[10px] ${
-                                                  cn.source === 'excess_payment' 
+                                                  cnIsExcess
                                                     ? 'bg-amber-100 text-amber-700' 
                                                     : 'bg-red-100 text-red-700'
                                                 }`}>
-                                                  {cn.source === 'excess_payment' ? 'EXCESS PAYMENT' : 'REJECTION'}
+                                                  {cnIsExcess ? 'EXCESS PAYMENT' : 'REJECTION'}
                                                 </span>
                                                 <span className={`px-1.5 py-0.5 rounded text-[10px] ${
                                                   cn.status === 'settled' ? 'bg-green-100 text-green-700' : 
@@ -16754,9 +16760,9 @@ export default function RetailerOrders() {
                                               </div>
                                               <span className="font-bold text-blue-700">{formatCurrency(cn.amount)}</span>
                                             </div>
-                                            {cn.source === 'excess_payment' ? (
+                                            {cnIsExcess ? (
                                               <div className="mt-1 text-blue-600 italic text-sm">
-                                                Excess Payment Credit
+                                                Excess Payment
                                               </div>
                                             ) : cn.rejection_details?.length > 0 ? (
                                               <div className="mt-1 text-gray-600">
@@ -16771,7 +16777,8 @@ export default function RetailerOrders() {
                                               </div>
                                             )}
                                           </div>
-                                        ))}
+                                          );
+                                        })}
                                       </div>
                                     </div>
                                   );
@@ -23953,17 +23960,19 @@ export default function RetailerOrders() {
                       <span className="text-xs font-normal text-gray-500">(from this invoice)</span>
                     </h4>
                     <div className="space-y-2">
-                      {invoiceOriginatedCreditNotes.map((cn, idx) => (
+                      {invoiceOriginatedCreditNotes.map((cn, idx) => {
+                        const cnIsExcess = cn.source === 'excess_payment' || cn.source === 'overpayment_on_regeneration';
+                        return (
                         <div key={cn.id || idx} className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm">
                           <div className="flex justify-between items-start">
                             <div>
                               <span className="text-lg font-bold text-blue-700">{formatCurrency(cn.amount)}</span>
                               <span className={`ml-2 px-2 py-0.5 text-xs rounded-full ${
-                                cn.source === 'excess_payment' 
+                                cnIsExcess
                                   ? 'bg-amber-100 text-amber-800' 
                                   : 'bg-red-100 text-red-800'
                               }`}>
-                                {cn.source === 'excess_payment' ? 'EXCESS PAYMENT' : 'REJECTION'}
+                                {cnIsExcess ? 'EXCESS PAYMENT' : 'REJECTION'}
                               </span>
                               <span className={`ml-1 px-2 py-0.5 text-xs rounded-full ${
                                 cn.status === 'settled' ? 'bg-green-100 text-green-800' : 
@@ -23985,9 +23994,9 @@ export default function RetailerOrders() {
                                 {new Date(cn.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
                               </span>
                             </div>
-                            {cn.source === 'excess_payment' ? (
+                            {cnIsExcess ? (
                               <div className="col-span-2">
-                                <span className="text-blue-600 italic">Excess Payment Credit</span>
+                                <span className="text-blue-600 italic">Excess Payment</span>
                               </div>
                             ) : cn.rejection_details?.length > 0 ? (
                               <div className="col-span-2">
@@ -24011,7 +24020,8 @@ export default function RetailerOrders() {
                             )}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

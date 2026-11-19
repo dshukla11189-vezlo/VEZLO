@@ -378,6 +378,44 @@ export default function UserManagement() {
   const toggleZoneCollapsed = useCallback((zoneKey) => {
     setCollapsedZones(prev => ({ ...prev, [zoneKey]: !prev[zoneKey] }));
   }, []);
+  // Sort state for Sequence Num + Onboarding Date columns (user ask).
+  // Click once → asc, click again → desc, click a third time → clear sort.
+  // Applies both to the grouped (Retailer tab) view (sorts inside each
+  // zone) and the flat view (sorts the whole table).
+  const [retailerSort, setRetailerSort] = useState({ column: null, dir: 'asc' });
+  const toggleRetailerSort = useCallback((column) => {
+    setRetailerSort(prev => {
+      if (prev.column !== column) return { column, dir: 'asc' };
+      if (prev.dir === 'asc') return { column, dir: 'desc' };
+      return { column: null, dir: 'asc' };
+    });
+  }, []);
+  // Sort comparator for the two new columns. Nulls / undefined values
+  // always sort to the bottom regardless of direction so empty rows don't
+  // dominate the top when the admin clicks "ascending".
+  const compareUsersBy = useCallback((a, b, column, dir) => {
+    const sign = dir === 'desc' ? -1 : 1;
+    if (column === 'seq') {
+      const av = a.delivery_sequence_num;
+      const bv = b.delivery_sequence_num;
+      const aNull = av == null || av === '';
+      const bNull = bv == null || bv === '';
+      if (aNull && bNull) return 0;
+      if (aNull) return 1;
+      if (bNull) return -1;
+      return (Number(av) - Number(bv)) * sign;
+    }
+    if (column === 'onboarding') {
+      const av = a.created_at;
+      const bv = b.created_at;
+      if (!av && !bv) return 0;
+      if (!av) return 1;
+      if (!bv) return -1;
+      return (new Date(av) - new Date(bv)) * sign;
+    }
+    return 0;
+  }, []);
+
   const retailerZoneGroups = useMemo(() => {
     if (filterRole !== 'retailer') return null;
     const buckets = {};
@@ -394,9 +432,24 @@ export default function UserManagement() {
     });
     return names.map(name => ({
       zone: name,
-      retailers: buckets[name].sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+      retailers: buckets[name].sort((a, b) => {
+        // Apply the chosen column sort if active; otherwise keep the
+        // previous alphabetical-by-name ordering as the stable default.
+        if (retailerSort.column) {
+          const c = compareUsersBy(a, b, retailerSort.column, retailerSort.dir);
+          if (c !== 0) return c;
+        }
+        return (a.name || '').localeCompare(b.name || '');
+      }),
     }));
-  }, [filterRole, filteredUsers]);
+  }, [filterRole, filteredUsers, retailerSort, compareUsersBy]);
+
+  // Flat list used by the non-retailer tabs. Sorts across everyone when
+  // the admin clicks one of the two sortable headers.
+  const sortedFlatUsers = useMemo(() => {
+    if (!retailerSort.column) return filteredUsers;
+    return filteredUsers.slice().sort((a, b) => compareUsersBy(a, b, retailerSort.column, retailerSort.dir));
+  }, [filteredUsers, retailerSort, compareUsersBy]);
 
   return (
     <Layout title="User Management">
@@ -549,6 +602,36 @@ export default function UserManagement() {
                     <th className="p-3 text-left font-medium text-gray-500">COMPANY/CITY</th>
                     <th className="p-3 text-center font-medium text-gray-500">COMMISSION</th>
                     <th className="p-3 text-center font-medium text-gray-500">UPFRONT %</th>
+                    {/* Two new sortable columns: Sequence Num + Onboarding
+                        Date. Clicking cycles asc → desc → off. */}
+                    <th
+                      className="p-3 text-center font-medium text-gray-500 cursor-pointer hover:text-gray-900 select-none"
+                      onClick={() => toggleRetailerSort('seq')}
+                      data-testid="th-sort-seq"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        SEQUENCE NUM
+                        {retailerSort.column === 'seq' ? (
+                          retailerSort.dir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />
+                        ) : (
+                          <span className="opacity-30 text-[10px]">↕</span>
+                        )}
+                      </span>
+                    </th>
+                    <th
+                      className="p-3 text-center font-medium text-gray-500 cursor-pointer hover:text-gray-900 select-none"
+                      onClick={() => toggleRetailerSort('onboarding')}
+                      data-testid="th-sort-onboarding"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        ONBOARDING DATE
+                        {retailerSort.column === 'onboarding' ? (
+                          retailerSort.dir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />
+                        ) : (
+                          <span className="opacity-30 text-[10px]">↕</span>
+                        )}
+                      </span>
+                    </th>
                     <th className="p-3 text-center font-medium text-gray-500">REFERRAL</th>
                     <th className="p-3 text-center font-medium text-gray-500">ACTIONS</th>
                   </tr>
@@ -556,13 +639,13 @@ export default function UserManagement() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={11} className="p-8 text-center text-gray-400">
+                      <td colSpan={13} className="p-8 text-center text-gray-400">
                         Loading users...
                       </td>
                     </tr>
                   ) : filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="p-8 text-center text-gray-400">
+                      <td colSpan={13} className="p-8 text-center text-gray-400">
                         No users found
                       </td>
                     </tr>
@@ -624,6 +707,29 @@ export default function UserManagement() {
                                 {user.upfront_collection_percentage ?? 50}%
                               </span>
                             ) : user.role === 'field_team' ? '' : '-'}
+                          </td>
+                          {/* Sequence Num + Onboarding Date (sortable). */}
+                          <td className="p-3 text-center tabular-nums">
+                            {user.role === 'retailer' ? (
+                              user.delivery_sequence_num != null && user.delivery_sequence_num !== '' ? (
+                                <span className="px-2 py-1 bg-indigo-50 text-indigo-700 rounded text-xs font-medium">
+                                  {user.delivery_sequence_num}
+                                </span>
+                              ) : (
+                                <span className="text-gray-300 text-xs">—</span>
+                              )
+                            ) : '-'}
+                          </td>
+                          <td className="p-3 text-center">
+                            {user.created_at ? (
+                              <span className="text-xs text-gray-700 tabular-nums">
+                                {new Date(user.created_at).toLocaleDateString('en-IN', {
+                                  day: '2-digit', month: 'short', year: '2-digit',
+                                })}
+                              </span>
+                            ) : (
+                              <span className="text-gray-300 text-xs">—</span>
+                            )}
                           </td>
                           <td className="p-3 text-center">
                             {user.role === 'retailer' && user.referral_code ? (
@@ -760,7 +866,7 @@ export default function UserManagement() {
                                 onClick={() => toggleZoneCollapsed(zoneKey)}
                                 data-testid={`zone-group-row-${zoneKey}`}
                               >
-                                <td colSpan={11} className="p-2 pl-3">
+                                <td colSpan={13} className="p-2 pl-3">
                                   <div className="flex items-center gap-2">
                                     {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
                                     <MapPin size={14} className="text-gray-700" />
@@ -776,7 +882,7 @@ export default function UserManagement() {
                           );
                         });
                       }
-                      return filteredUsers.map((user, idx) => renderUserRow(user, idx + 1));
+                      return sortedFlatUsers.map((user, idx) => renderUserRow(user, idx + 1));
                     })()
                   )}
               </tbody>

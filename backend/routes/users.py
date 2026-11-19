@@ -516,6 +516,62 @@ async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
     }
 
 
+@router.get("/retailer-lifecycle-map")
+async def get_retailer_lifecycle_map(current_user: dict = Depends(get_current_user)):
+    """
+    Return a {retailer_id: {bucket, zone, name, is_churned}} map for every
+    retailer. Used by the admin "Rejection Loss" modal so it can group its
+    rows by lifecycle bucket (live / new / dormant / onboarded_not_live /
+    churned) and then by zone without needing to compute everything on the
+    client. Lightweight payload intended to be fetched once per modal open.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    retailers = await db.users.find(
+        {"role": "retailer"},
+        {
+            "_id": 0,
+            "id": 1,
+            "name": 1,
+            "company_name": 1,
+            "zone": 1,
+            "status": 1,
+            "created_at": 1,
+        },
+    ).to_list(10000)
+
+    today = _get_ist_today()
+    retailer_ids = [r["id"] for r in retailers if r.get("id")]
+
+    delivered_ever = set(await db.retailer_invoices.distinct(
+        "retailer_id", {"retailer_id": {"$in": retailer_ids}}
+    ))
+    cutoff_iso = recent_invoice_cutoff_iso(today)
+    delivered_recent = set(await db.retailer_invoices.distinct(
+        "retailer_id",
+        {"retailer_id": {"$in": retailer_ids}, "invoice_date": {"$gte": cutoff_iso}},
+    ))
+
+    out = {}
+    for r in retailers:
+        rid = r.get("id")
+        if not rid:
+            continue
+        bucket = classify_retailer_lifecycle(
+            r, today=today,
+            delivered_ever=delivered_ever,
+            delivered_recent=delivered_recent,
+        )
+        out[rid] = {
+            "bucket": bucket,
+            "zone": (r.get("zone") or "").strip() or "Unassigned",
+            "name": r.get("company_name") or r.get("name") or "Unknown",
+            "is_churned": (r.get("status") or "").lower() == "churned",
+        }
+    return out
+
+
 @router.get("/retailers-by-category/{category}")
 async def get_retailers_by_category(
     category: str,

@@ -1,5 +1,15 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Rejection Loss modal: bucket + zone grouping
+- **User ask**: In the admin "Rejection Loss Details" popup (click "View Details" on the Rejection Loss card), club retailers by **bucket** (Live / New / Dormant / Onboarded (not live) / Churned) and inside each bucket further club by **zone**, so the user can expand/collapse at each level.
+- **Backend** (`backend/routes/users.py`): new `GET /api/retailer-lifecycle-map` returns `{retailer_id → {bucket, zone, name, is_churned}}` for every retailer. One query, admin/staff only, fetched once per modal open. Classifies via the shared `classify_retailer_lifecycle` helper (live / new / dormant / onboarded_not_live / churned).
+- **Frontend** (`pages/admin/RetailerOrders.js`):
+  - New state `retailerLifecycleMap`, `rejLossBucketCollapsed`, `rejLossZoneCollapsed`.
+  - New `rejLossGroupedRows` memo that takes the existing `rejLossRetailerRows` (same per-retailer aggregates as before), applies the search + Except-Churned filters, then shapes them into `[{bucket, label, count, zones:[{zone, count, retailers:[…], …aggregates}], …aggregates}]` with buckets ordered Live → New → Dormant → Onboarded → Churned, zones sorted alphabetically (Unassigned last), retailers sorted by rejection % desc.
+  - New L1 table renders two collapsible header rows (bucket + zone) with aggregate Rejected Qty / Supplied Qty / Rejection % / Rejection Value, then the original retailer rows indented under. Each header has `data-testid="rejloss-bucket-row-{bucket}"` / `rejloss-zone-row-{bucket}::{zone}`; retailer rows have `rejloss-retailer-row-{retailer_id}`.
+  - Fallbacks: single-retailer shortcut mode or lifecycle map not yet loaded → previous flat list.
+- **Verified** on preview: Live has 29 retailers · 4 zones · 20.9% rejection, Dormant has 46 retailers · 5 zones · 27.5% rejection. Collapsing a bucket hides its zones + retailer rows; expanding the zone header shows the retailer rows below it.
+
 ## Recent (Feb 2026) — Credit Note cleanup (5 asks)
 1. **ISO created_at everywhere** (`backend/routes/retailer_portal.py`): POST `/retailer-credit-notes` and POST `/retailer-credit-notes/from-excess` now save `created_at`, `updated_at`, and `rejection_date` as `datetime.now(timezone.utc).isoformat()` strings — matching every other write path. One-time startup migration in `backend/server.py` scans `retailer_credit_notes` for `{$type:"date"}` values on `created_at`/`updated_at`/`rejection_date` and coerces them to ISO strings (UTC-aware, idempotent, logs only when it actually coerces). Verified: 2 BSON Date values converted on first run; subsequent runs log nothing.
 2. **Removed manual 'CN' button on excess-paid invoices** and tightened `/from-excess` backend guard: now blocks with HTTP 409 when the invoice already has ANY CN with `source in {'excess_payment','overpayment_on_regeneration'}` (previously only duplicated amounts were blocked). Admin excess-paid invoice rows now show only 'View'. The duplicate-CN alert dialog in the admin UI was removed with the button.

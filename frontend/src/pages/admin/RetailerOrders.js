@@ -838,6 +838,31 @@ export default function RetailerOrders() {
     })();
     return () => { cancelled = true; };
   }, [rejLossModalOpen, allRetailersWithChurned.length]);
+
+  // Lifecycle map: {retailer_id → {bucket, zone, name, is_churned}}. Used by
+  // the Rejection Loss modal to group retailers first by lifecycle bucket
+  // (Live / New / Dormant / Onboarded / Churned) and then by zone. Fetched
+  // once per modal open, non-blocking — the modal still renders with the
+  // flat sorted table while this loads, then re-groups when it arrives.
+  const [retailerLifecycleMap, setRetailerLifecycleMap] = useState({});
+  // Per-bucket + per-zone expand/collapse. Default: every bucket+zone open
+  // so the modal looks the same at first glance as the flat table used to.
+  const [rejLossBucketCollapsed, setRejLossBucketCollapsed] = useState({});
+  const [rejLossZoneCollapsed, setRejLossZoneCollapsed] = useState({});
+  useEffect(() => {
+    if (!rejLossModalOpen) return;
+    if (Object.keys(retailerLifecycleMap).length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await api.get('/api/retailer-lifecycle-map');
+        if (!cancelled) setRetailerLifecycleMap(res.data || {});
+      } catch (e) {
+        console.error('Failed to load retailer lifecycle map for rejection-loss modal', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [rejLossModalOpen, retailerLifecycleMap]);
   
   // W5/W6 - Admin Net Sales and Rejection % modal states
   const [adminNetSalesModalOpen, setAdminNetSalesModalOpen] = useState(false);
@@ -4548,6 +4573,114 @@ export default function RetailerOrders() {
       return { ...r, supplied_qty: sq, rejection_pct: pct };
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
   }, [rejLossModalOpen, rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, retailers, allRetailersWithChurned]);
+
+  // ============================================================================
+  // L1 grouped view — bucket (Live / New / Dormant / Onboarded / Churned)
+  //                → zone (Pune East 1, Pune West, …, Unassigned)
+  //                → retailer rows.
+  // Buckets missing from the lifecycle map (should never happen, but for
+  // safety) fall into a synthetic "Unclassified" bucket that only appears
+  // when non-empty. Each bucket + zone carries aggregate rejection totals
+  // so the collapsed header still shows a useful summary.
+  // ============================================================================
+  const BUCKET_ORDER = useMemo(() => ['live', 'new', 'dormant', 'onboarded_not_live', 'churned', 'unclassified'], []);
+  const BUCKET_LABELS = useMemo(() => ({
+    live: 'Live',
+    new: 'New',
+    dormant: 'Dormant',
+    onboarded_not_live: 'Onboarded (not live)',
+    churned: 'Churned',
+    unclassified: 'Unclassified',
+  }), []);
+  const BUCKET_STYLES = useMemo(() => ({
+    live: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+    new: 'bg-indigo-100 text-indigo-800 border-indigo-300',
+    dormant: 'bg-amber-100 text-amber-800 border-amber-300',
+    onboarded_not_live: 'bg-slate-100 text-slate-800 border-slate-300',
+    churned: 'bg-gray-200 text-gray-700 border-gray-300',
+    unclassified: 'bg-gray-100 text-gray-600 border-gray-300',
+  }), []);
+  const rejLossGroupedRows = useMemo(() => {
+    if (!rejLossModalOpen) return [];
+    // Filter at the retailer level first — same semantics as before: search
+    // narrows the visible retailers; "Except Churned" toggle hides every
+    // churned retailer regardless of bucket source.
+    const q = rejLossSearch.trim().toLowerCase();
+    const filtered = rejLossRetailerRows.filter(row => {
+      if (rejLossExcludeChurned && row.is_churned) return false;
+      if (q && !(row.retailer_name || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    // Bucket -> Zone -> [retailerRow]
+    const byBucket = {};
+    for (const row of filtered) {
+      const meta = retailerLifecycleMap[row.retailer_id];
+      // Fallback: if the map hasn't loaded or doesn't carry this retailer,
+      // put them in "unclassified" so we never drop a row silently.
+      const bucket = meta?.bucket
+        || (row.is_churned ? 'churned' : 'unclassified');
+      const zone = meta?.zone || 'Unassigned';
+      if (!byBucket[bucket]) byBucket[bucket] = {};
+      if (!byBucket[bucket][zone]) byBucket[bucket][zone] = [];
+      byBucket[bucket][zone].push(row);
+    }
+
+    // Shape into ordered array of {bucket, zones:[{zone, retailers, ...}], ...}
+    const sumRow = (acc, r) => {
+      acc.rejection_qty += r.rejection_qty || 0;
+      acc.supplied_qty += r.supplied_qty || 0;
+      acc.rejection_value += r.rejection_value || 0;
+      acc.rejection_cogs += r.rejection_cogs || 0;
+      return acc;
+    };
+    const groups = [];
+    for (const bucketKey of BUCKET_ORDER) {
+      const zoneMap = byBucket[bucketKey];
+      if (!zoneMap) continue;
+      const zones = [];
+      let bRej = 0, bSup = 0, bVal = 0, bCog = 0, bCount = 0;
+      // Unassigned goes last; otherwise sort zones alphabetically.
+      const zoneKeys = Object.keys(zoneMap).sort((a, b) => {
+        if (a === 'Unassigned') return 1;
+        if (b === 'Unassigned') return -1;
+        return a.localeCompare(b);
+      });
+      for (const zoneKey of zoneKeys) {
+        const retailers = zoneMap[zoneKey]
+          .slice()
+          .sort((a, b) => b.rejection_pct - a.rejection_pct);
+        const agg = retailers.reduce(sumRow, { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, rejection_cogs: 0 });
+        const zPct = agg.supplied_qty > 0 ? (agg.rejection_qty / agg.supplied_qty) * 100 : (agg.rejection_qty > 0 ? 100 : 0);
+        zones.push({
+          zone: zoneKey,
+          retailers,
+          count: retailers.length,
+          ...agg,
+          rejection_pct: zPct,
+        });
+        bRej += agg.rejection_qty;
+        bSup += agg.supplied_qty;
+        bVal += agg.rejection_value;
+        bCog += agg.rejection_cogs;
+        bCount += retailers.length;
+      }
+      const bPct = bSup > 0 ? (bRej / bSup) * 100 : (bRej > 0 ? 100 : 0);
+      groups.push({
+        bucket: bucketKey,
+        label: BUCKET_LABELS[bucketKey] || bucketKey,
+        count: bCount,
+        rejection_qty: bRej,
+        supplied_qty: bSup,
+        rejection_value: bVal,
+        rejection_cogs: bCog,
+        rejection_pct: bPct,
+        zones,
+      });
+    }
+    return groups;
+  }, [rejLossModalOpen, rejLossRetailerRows, rejLossSearch, rejLossExcludeChurned, retailerLifecycleMap, BUCKET_ORDER, BUCKET_LABELS]);
+
 
   // L2 — product rows for the selected retailer
   const rejLossProductRows = useMemo(() => {
@@ -21221,15 +21354,22 @@ export default function RetailerOrders() {
                       </div>
                     )}
                     {(() => {
-                      // Apply search + exclude-churned filters once up here
-                      // so the table body only iterates visible rows.
+                      // If the modal was opened for a specific retailer (shortcut
+                      // mode), there's literally one retailer to show, or the
+                      // lifecycle map hasn't come back from the server yet, fall
+                      // back to the flat list. The grouped view needs the map to
+                      // bucket retailers correctly; without it we'd lie about
+                      // everyone being in "Unclassified".
                       const q = rejLossSearch.trim().toLowerCase();
-                      const filtered = rejLossRetailerRows.filter(row => {
+                      const flatFiltered = rejLossRetailerRows.filter(row => {
                         if (rejLossExcludeChurned && row.is_churned) return false;
                         if (q && !(row.retailer_name || '').toLowerCase().includes(q)) return false;
                         return true;
                       });
-                      return (
+                      const lifecycleReady = Object.keys(retailerLifecycleMap).length > 0;
+                      const useFlat = rejLossOpenedWithShortcut || flatFiltered.length <= 1 || !lifecycleReady;
+                      if (useFlat) {
+                        return (
                     <table className="w-full text-sm">
                       <thead className="bg-red-50 sticky top-0">
                         <tr>
@@ -21242,7 +21382,7 @@ export default function RetailerOrders() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filtered.length === 0 ? (
+                        {flatFiltered.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="p-4 text-center text-gray-400">
                               {rejLossRetailerRows.length === 0
@@ -21251,7 +21391,7 @@ export default function RetailerOrders() {
                             </td>
                           </tr>
                         ) : (
-                          filtered.map((row, idx) => (
+                          flatFiltered.map((row, idx) => (
                             <tr
                               key={row.retailer_id}
                               className="cursor-pointer hover:bg-red-50 border-b"
@@ -21280,6 +21420,128 @@ export default function RetailerOrders() {
                         )}
                       </tbody>
                     </table>
+                        );
+                      }
+                      // Grouped view: bucket → zone → retailer rows
+                      if (rejLossGroupedRows.length === 0) {
+                        return (
+                          <div className="p-6 text-center text-gray-400 text-sm">
+                            {rejLossRetailerRows.length === 0
+                              ? 'No rejections in the selected date range.'
+                              : 'No retailers match the current filters.'}
+                          </div>
+                        );
+                      }
+                      return (
+                        <table className="w-full text-sm">
+                          <thead className="bg-red-50 sticky top-0 z-10">
+                            <tr>
+                              <th className="p-2 text-left font-medium text-red-800">Retailer / Zone</th>
+                              <th className="p-2 text-right font-medium text-red-800">Rejected Qty</th>
+                              <th className="p-2 text-right font-medium text-red-800">Supplied Qty</th>
+                              <th className="p-2 text-right font-medium text-red-800">Rejection %</th>
+                              <th className="p-2 text-right font-medium text-red-800">Rejection Value</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rejLossGroupedRows.map((bg) => {
+                              const bucketCollapsed = rejLossBucketCollapsed[bg.bucket] || false;
+                              const bucketChipCls = BUCKET_STYLES[bg.bucket] || BUCKET_STYLES.unclassified;
+                              return (
+                                <React.Fragment key={`b-${bg.bucket}`}>
+                                  {/* Bucket header row */}
+                                  <tr
+                                    className="bg-red-100 hover:bg-red-200 cursor-pointer border-b-2 border-red-300 font-semibold"
+                                    onClick={() => setRejLossBucketCollapsed(p => ({ ...p, [bg.bucket]: !p[bg.bucket] }))}
+                                    data-testid={`rejloss-bucket-row-${bg.bucket}`}
+                                  >
+                                    <td className="p-2">
+                                      <div className="flex items-center gap-2">
+                                        {bucketCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                        <span className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${bucketChipCls}`}>
+                                          {bg.label}
+                                        </span>
+                                        <span className="text-xs text-red-800">
+                                          {bg.count} retailer{bg.count === 1 ? '' : 's'} · {bg.zones.length} zone{bg.zones.length === 1 ? '' : 's'}
+                                        </span>
+                                      </div>
+                                    </td>
+                                    <td className="p-2 text-right text-red-900">{bg.rejection_qty}</td>
+                                    <td className="p-2 text-right text-red-900">{bg.supplied_qty}</td>
+                                    <td className="p-2 text-right">
+                                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${bg.rejection_pct >= 10 ? 'bg-red-200 text-red-800' : bg.rejection_pct >= 5 ? 'bg-yellow-200 text-yellow-800' : 'bg-green-200 text-green-800'}`}>
+                                        {bg.rejection_pct.toFixed(1)}%
+                                      </span>
+                                    </td>
+                                    <td className="p-2 text-right">
+                                      <span className="text-red-700 font-bold">{formatCurrency(bg.rejection_value)}</span>
+                                    </td>
+                                  </tr>
+                                  {/* Zones inside this bucket */}
+                                  {!bucketCollapsed && bg.zones.map(zg => {
+                                    const zKey = `${bg.bucket}::${zg.zone}`;
+                                    const zoneCollapsed = rejLossZoneCollapsed[zKey] || false;
+                                    return (
+                                      <React.Fragment key={`z-${zKey}`}>
+                                        <tr
+                                          className="bg-red-50 hover:bg-red-100 cursor-pointer border-b"
+                                          onClick={() => setRejLossZoneCollapsed(p => ({ ...p, [zKey]: !p[zKey] }))}
+                                          data-testid={`rejloss-zone-row-${zKey}`}
+                                        >
+                                          <td className="p-2 pl-8">
+                                            <div className="flex items-center gap-2">
+                                              {zoneCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                                              <span className="font-medium text-red-900">{zg.zone}</span>
+                                              <span className="text-xs text-red-700">
+                                                {zg.count} retailer{zg.count === 1 ? '' : 's'}
+                                              </span>
+                                            </div>
+                                          </td>
+                                          <td className="p-2 text-right text-red-800">{zg.rejection_qty}</td>
+                                          <td className="p-2 text-right text-red-800">{zg.supplied_qty}</td>
+                                          <td className="p-2 text-right">
+                                            <span className={`px-2 py-0.5 rounded text-xs font-medium ${zg.rejection_pct >= 10 ? 'bg-red-100 text-red-700' : zg.rejection_pct >= 5 ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>
+                                              {zg.rejection_pct.toFixed(1)}%
+                                            </span>
+                                          </td>
+                                          <td className="p-2 text-right">
+                                            <span className="text-red-600 font-semibold">{formatCurrency(zg.rejection_value)}</span>
+                                          </td>
+                                        </tr>
+                                        {!zoneCollapsed && zg.retailers.map((row) => (
+                                          <tr
+                                            key={row.retailer_id}
+                                            className="cursor-pointer hover:bg-red-50 border-b"
+                                            onClick={() => setRejLossDrilldownRetailer({ retailer_id: row.retailer_id, retailer_name: row.retailer_name })}
+                                            data-testid={`rejloss-retailer-row-${row.retailer_id}`}
+                                          >
+                                            <td className="p-2 pl-14">
+                                              <span className="font-medium">{row.retailer_name}</span>
+                                              {row.is_churned && (
+                                                <span className="ml-2 text-[10px] font-semibold text-gray-600 bg-gray-200 px-1.5 py-0.5 rounded">Churned</span>
+                                              )}
+                                            </td>
+                                            <td className="p-2 text-right">{row.rejection_qty}</td>
+                                            <td className="p-2 text-right">{row.supplied_qty}</td>
+                                            <td className="p-2 text-right">
+                                              <span className={`px-2 py-0.5 rounded text-xs font-medium ${row.rejection_pct >= 10 ? 'bg-red-100 text-red-700' : row.rejection_pct >= 5 ? 'bg-yellow-100 text-yellow-700' : 'bg-green-100 text-green-700'}`}>
+                                                {row.rejection_pct.toFixed(1)}%
+                                              </span>
+                                            </td>
+                                            <td className="p-2 text-right">
+                                              <span className="text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</span>
+                                              <span className="ml-1 text-xs text-gray-400">(COGS: {formatCurrency(row.rejection_cogs)})</span>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       );
                     })()}
                   </div>

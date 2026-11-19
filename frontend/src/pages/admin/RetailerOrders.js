@@ -21436,6 +21436,7 @@ export default function RetailerOrders() {
                         <table className="w-full text-sm">
                           <thead className="bg-red-50 sticky top-0 z-10">
                             <tr>
+                              <th className="p-2 text-left font-medium text-red-800 w-12">S No</th>
                               <th className="p-2 text-left font-medium text-red-800">Retailer / Zone</th>
                               <th className="p-2 text-right font-medium text-red-800">Rejected Qty</th>
                               <th className="p-2 text-right font-medium text-red-800">Supplied Qty</th>
@@ -21455,7 +21456,7 @@ export default function RetailerOrders() {
                                     onClick={() => setRejLossBucketCollapsed(p => ({ ...p, [bg.bucket]: !p[bg.bucket] }))}
                                     data-testid={`rejloss-bucket-row-${bg.bucket}`}
                                   >
-                                    <td className="p-2">
+                                    <td className="p-2" colSpan={2}>
                                       <div className="flex items-center gap-2">
                                         {bucketCollapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
                                         <span className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded border ${bucketChipCls}`}>
@@ -21488,7 +21489,7 @@ export default function RetailerOrders() {
                                           onClick={() => setRejLossZoneCollapsed(p => ({ ...p, [zKey]: !p[zKey] }))}
                                           data-testid={`rejloss-zone-row-${zKey}`}
                                         >
-                                          <td className="p-2 pl-8">
+                                          <td className="p-2 pl-8" colSpan={2}>
                                             <div className="flex items-center gap-2">
                                               {zoneCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                                               <span className="font-medium text-red-900">{zg.zone}</span>
@@ -21508,14 +21509,16 @@ export default function RetailerOrders() {
                                             <span className="text-red-600 font-semibold">{formatCurrency(zg.rejection_value)}</span>
                                           </td>
                                         </tr>
-                                        {!zoneCollapsed && zg.retailers.map((row) => (
+                                        {!zoneCollapsed && zg.retailers.map((row, retailerIdx) => (
                                           <tr
                                             key={row.retailer_id}
                                             className="cursor-pointer hover:bg-red-50 border-b"
                                             onClick={() => setRejLossDrilldownRetailer({ retailer_id: row.retailer_id, retailer_name: row.retailer_name })}
                                             data-testid={`rejloss-retailer-row-${row.retailer_id}`}
                                           >
-                                            <td className="p-2 pl-14">
+                                            {/* S No resets per zone — each zone's retailer list is its own sub-table. */}
+                                            <td className="p-2 pl-14 text-gray-500 text-xs tabular-nums">{retailerIdx + 1}</td>
+                                            <td className="p-2">
                                               <span className="font-medium">{row.retailer_name}</span>
                                               {row.is_churned && (
                                                 <span className="ml-2 text-[10px] font-semibold text-gray-600 bg-gray-200 px-1.5 py-0.5 rounded">Churned</span>

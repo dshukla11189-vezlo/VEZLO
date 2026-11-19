@@ -14,7 +14,7 @@ import {
   ChevronDown, ChevronRight, Calendar, ShoppingBag, BarChart3,
   ClipboardList, Save, Trash2, RefreshCw, Pencil, Search, Check, Edit2,
   Menu, User, IndianRupee, Wallet, CreditCard, BoxesIcon, LogOut, ImageIcon, ZoomIn,
-  ShoppingCart, Zap
+  ShoppingCart, Zap, Tag
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
@@ -175,6 +175,10 @@ export default function RetailerDashboard({
   const [loading, setLoading] = useState(true);
   const [expandedDispatches, setExpandedDispatches] = useState({});
   const [expandedInvoices, setExpandedInvoices] = useState({});
+  // Separate expansion state for the Landing Price tab so toggling it
+  // doesn't trigger the Invoiced tab's side-effects (which fetch extra
+  // data on expand).
+  const [expandedInvoiceItems, setExpandedInvoiceItems] = useState({});
   const [expandedOrderDates, setExpandedOrderDates] = useState({});
   const [expandedRejectionDates, setExpandedRejectionDates] = useState({});
   const [invoiceCreditNotes, setInvoiceCreditNotes] = useState({}); // Store credit notes per invoice ID
@@ -5708,6 +5712,26 @@ export default function RetailerDashboard({
                   </span>
                 )}
               </button>
+              {/* Landing Price sub-tab — same invoices, but the expanded
+                  row shows every line item's MRP and landing price
+                  (MRP × (1 - commission %)). User ask, Feb 2026. */}
+              <button
+                onClick={() => setOrdersSubTab('landing')}
+                className={`px-2 sm:px-4 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors ${
+                  ordersSubTab === 'landing'
+                    ? 'border-purple-500 text-purple-700 bg-purple-50'
+                    : 'border-transparent text-gray-500 hover:text-gray-700'
+                }`}
+                data-testid="landing-price-tab-btn"
+              >
+                <Tag size={14} className="inline mr-1" />
+                <span className="hidden sm:inline">Landing Price</span>
+                {invoices.length > 0 && (
+                  <span className="ml-1 px-1.5 py-0.5 bg-purple-200 text-purple-800 text-[10px] sm:text-xs rounded-full">
+                    {invoices.length}
+                  </span>
+                )}
+              </button>
               </div>
             </div>
 
@@ -6377,6 +6401,114 @@ export default function RetailerDashboard({
                                             </table>
                                           </div>
                                         </div>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Landing Price Sub-tab — each invoice row expands to show
+                every line item's MRP alongside the computed Landing Price
+                (= MRP × (1 − commission %)). User ask, Feb 2026. */}
+            {ordersSubTab === 'landing' && (
+              <Card>
+                <CardHeader className="py-3 border-b bg-purple-50">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Tag size={16} className="text-purple-600" />
+                    Landing Price <span className="text-gray-500 font-normal">(MRP after commission deduction)</span>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-gray-50 border-b">
+                        <tr>
+                          <th className="p-3 text-left w-8"></th>
+                          <th className="p-3 text-center font-medium text-gray-500 w-12">S.NO</th>
+                          <th className="p-3 text-left font-medium text-gray-500">INVOICE NUM</th>
+                          <th className="p-3 text-left font-medium text-gray-500">DATE</th>
+                          <th className="p-3 text-right font-medium text-gray-500">GROSS VALUE</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {invoices.length === 0 ? (
+                          <tr><td colSpan={5} className="p-8 text-center text-gray-400">No invoices found</td></tr>
+                        ) : invoices.map((invoice, invoiceIndex) => {
+                          const isExpanded = expandedInvoiceItems[invoice.id];
+                          const grossValue = invoice.gross_value || invoice.items?.reduce(
+                            (sum, i) => sum + ((i.supplied_qty || i.quantity || 0) * (i.mrp || 0)),
+                            0,
+                          ) || 0;
+                          const commissionPct = invoice.commission_percentage || 0;
+                          const items = invoice.items || [];
+                          return (
+                            <React.Fragment key={`landing-${invoice.id}`}>
+                              <tr
+                                className="border-b hover:bg-purple-50 cursor-pointer"
+                                onClick={() => setExpandedInvoiceItems(p => ({ ...p, [invoice.id]: !p[invoice.id] }))}
+                                data-testid={`landing-invoice-row-${invoice.id}`}
+                              >
+                                <td className="p-3 text-center w-8">
+                                  {isExpanded ? <ChevronDown size={16} className="text-purple-600" /> : <ChevronRight size={16} className="text-gray-400" />}
+                                </td>
+                                <td className="p-3 text-center text-gray-500 tabular-nums">{invoiceIndex + 1}</td>
+                                <td className="p-3 font-medium text-blue-600">{invoice.invoice_number || '-'}</td>
+                                <td className="p-3 text-gray-700">
+                                  {invoice.invoice_date
+                                    ? new Date(invoice.invoice_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                                    : '-'}
+                                </td>
+                                <td className="p-3 text-right font-semibold">₹{grossValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              </tr>
+                              {isExpanded && (
+                                <tr>
+                                  <td colSpan={5} className="p-0 bg-purple-50/40">
+                                    <div className="p-3">
+                                      {items.length === 0 ? (
+                                        <div className="text-center text-xs text-gray-400 py-3">No items on this invoice.</div>
+                                      ) : (
+                                        <table className="w-full text-xs bg-white border rounded">
+                                          <thead className="bg-gray-100 border-b">
+                                            <tr>
+                                              <th className="p-2 text-center font-medium text-gray-600 w-12">S.NO</th>
+                                              <th className="p-2 text-left font-medium text-gray-600">PRODUCT</th>
+                                              <th className="p-2 text-left font-medium text-gray-600">VARIANT</th>
+                                              <th className="p-2 text-right font-medium text-gray-600">MRP</th>
+                                              <th className="p-2 text-right font-medium text-purple-700">LANDING PRICE</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody>
+                                            {items.map((it, itemIdx) => {
+                                              const mrp = Number(it.mrp || 0);
+                                              // Landing price = MRP after deducting the invoice's commission %.
+                                              // Falls back to 0% when commission isn't present so we never show NaN.
+                                              const landing = mrp * (1 - (commissionPct || 0) / 100);
+                                              return (
+                                                <tr key={itemIdx} className="border-b last:border-b-0 hover:bg-gray-50">
+                                                  <td className="p-2 text-center text-gray-500 tabular-nums">{itemIdx + 1}</td>
+                                                  <td className="p-2 text-gray-900">{it.product_name || '-'}</td>
+                                                  <td className="p-2 text-gray-700">{it.variant_name || '-'}</td>
+                                                  <td className="p-2 text-right tabular-nums">₹{mrp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                  <td className="p-2 text-right tabular-nums font-semibold text-purple-700">
+                                                    ₹{landing.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    {commissionPct > 0 && (
+                                                      <span className="ml-1 text-[10px] text-gray-400">(−{commissionPct}%)</span>
+                                                    )}
+                                                  </td>
+                                                </tr>
+                                              );
+                                            })}
+                                          </tbody>
+                                        </table>
                                       )}
                                     </div>
                                   </td>

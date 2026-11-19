@@ -37,6 +37,7 @@ export default function ZonesPanel() {
   const [saving, setSaving] = useState(false);
   // Locality add inline.
   const [newLocalityName, setNewLocalityName] = useState('');
+  const [newLocalityZoneId, setNewLocalityZoneId] = useState('');
   const [addingLocality, setAddingLocality] = useState(false);
   const [localitySearch, setLocalitySearch] = useState('');
 
@@ -133,9 +134,14 @@ export default function ZonesPanel() {
     if (!name) { toast.error('Locality name is required.'); return; }
     setAddingLocality(true);
     try {
-      await api.post('/api/master-localities', { name });
-      toast.success(`Locality "${name}" added.`);
+      await api.post('/api/master-localities', {
+        name,
+        zone_id: newLocalityZoneId || null,
+      });
+      const z = zones.find(x => x.id === newLocalityZoneId);
+      toast.success(`Locality "${name}" added${z ? ` to ${z.name}` : ''}.`);
       setNewLocalityName('');
+      setNewLocalityZoneId('');
       await loadAll();
     } catch (e) {
       console.error('Failed to add locality', e);
@@ -233,7 +239,7 @@ export default function ZonesPanel() {
               </div>
             ) : (
               <div className="space-y-2">
-                {zones.map(zone => {
+                {zones.map((zone, zoneIdx) => {
                   const expanded = !!expandedZones[zone.id];
                   return (
                     <div
@@ -245,13 +251,14 @@ export default function ZonesPanel() {
                         className="flex items-center justify-between p-3 cursor-pointer hover:bg-gray-50"
                         onClick={() => setExpandedZones(p => ({ ...p, [zone.id]: !p[zone.id] }))}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs text-gray-500 tabular-nums w-6 shrink-0">{zoneIdx + 1}.</span>
                           {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                          <span className="font-medium text-gray-900">{zone.name}</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                          <span className="font-medium text-gray-900 truncate">{zone.name}</span>
+                          <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 shrink-0">
                             {zone.locality_count} localit{zone.locality_count === 1 ? 'y' : 'ies'}
                           </span>
-                          <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                          <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 shrink-0">
                             {zone.retailer_count} retailer{zone.retailer_count === 1 ? '' : 's'}
                           </span>
                         </div>
@@ -311,24 +318,42 @@ export default function ZonesPanel() {
               <h3 className="font-semibold text-gray-800">Master Localities</h3>
             </div>
             {/* Add inline */}
-            <div className="flex items-center gap-2 mb-3">
-              <Input
-                placeholder="New locality name…"
-                value={newLocalityName}
-                onChange={e => setNewLocalityName(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') addLocality(); }}
-                className="text-sm"
-                data-testid="locality-add-input"
-              />
-              <Button
-                size="sm"
-                onClick={addLocality}
-                disabled={addingLocality || !newLocalityName.trim()}
-                className="bg-blue-600 hover:bg-blue-700 shrink-0"
-                data-testid="locality-add-btn"
+            <div className="space-y-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Input
+                  placeholder="New locality name…"
+                  value={newLocalityName}
+                  onChange={e => setNewLocalityName(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') addLocality(); }}
+                  className="text-sm"
+                  data-testid="locality-add-input"
+                />
+                <Button
+                  size="sm"
+                  onClick={addLocality}
+                  disabled={addingLocality || !newLocalityName.trim()}
+                  className="bg-blue-600 hover:bg-blue-700 shrink-0"
+                  data-testid="locality-add-btn"
+                >
+                  <Plus size={14} className="mr-1" /> Add
+                </Button>
+              </div>
+              {/* Optional zone picker — if chosen the locality lands under
+                  the zone immediately in the left list. */}
+              <select
+                value={newLocalityZoneId}
+                onChange={e => setNewLocalityZoneId(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs"
+                data-testid="locality-add-zone-select"
               >
-                <Plus size={14} className="mr-1" /> Add
-              </Button>
+                <option value="">— No zone (unassigned) —</option>
+                {zones
+                  .slice()
+                  .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+                  .map(z => (
+                    <option key={z.id} value={z.id}>{z.name}</option>
+                  ))}
+              </select>
             </div>
             <div className="relative mb-2">
               <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -347,12 +372,13 @@ export default function ZonesPanel() {
               ) : (
                 <table className="w-full text-xs">
                   <tbody>
-                    {filteredLocalities.map(loc => (
+                    {filteredLocalities.map((loc, locIdx) => (
                       <tr
                         key={loc.id}
                         className="border-b last:border-b-0 hover:bg-gray-50"
                         data-testid={`locality-row-${loc.id}`}
                       >
+                        <td className="p-2 w-8 text-gray-500 tabular-nums text-xs">{locIdx + 1}.</td>
                         <td className="p-2 font-medium text-gray-900">{loc.name}</td>
                         <td className="p-2 text-right">
                           {loc.zone_name ? (

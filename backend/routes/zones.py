@@ -47,6 +47,7 @@ db = _client[DB_NAME]
 # ---------- models ----------
 class LocalityCreate(BaseModel):
     name: str
+    zone_id: Optional[str] = None
 
 
 class ZoneCreate(BaseModel):
@@ -186,7 +187,20 @@ async def create_master_locality(payload: LocalityCreate, current_user: dict = D
         "zone_id": None,
         "created_at": _now_iso(),
     }
-    await db.master_localities.insert_one(doc)
+
+    # If the admin picked a zone up-front, attach it + sync retailers.
+    picked_zone_id = (payload.zone_id or "").strip() or None
+    if picked_zone_id:
+        zone = await db.zones.find_one({"id": picked_zone_id}, {"_id": 0, "id": 1, "name": 1})
+        if not zone:
+            raise HTTPException(status_code=400, detail="Zone not found.")
+        doc["zone_id"] = picked_zone_id
+        await db.master_localities.insert_one(doc)
+        # Retailers whose `area` matches this new locality name now inherit
+        # the zone label immediately — no second round-trip required.
+        await _resync_retailer_zones_for_locality_names([name], zone["name"])
+    else:
+        await db.master_localities.insert_one(doc)
     doc.pop("_id", None)
     return doc
 

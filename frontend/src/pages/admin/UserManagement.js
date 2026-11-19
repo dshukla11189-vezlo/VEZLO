@@ -15,6 +15,7 @@ import {
   UserPlus, UserCheck2, Activity, UserX, Clock
 } from 'lucide-react';
 import ZonesPanel from './ZonesPanel';
+import { zoneBgClass } from '../../utils/zoneColors';
 
 const ROLE_CONFIG = {
   admin: { label: 'Admin', color: 'bg-red-100 text-red-700', icon: Shield },
@@ -747,19 +748,24 @@ export default function UserManagement() {
                         return retailerZoneGroups.map(group => {
                           const zoneKey = group.zone;
                           const collapsed = !!collapsedZones[zoneKey];
+                          // Each zone picks its own colour from the shared
+                          // palette so the Retailers tab mirrors Indent /
+                          // Dispatch / Invoice colouring (user ask: distinct
+                          // colour per zone header).
+                          const bg = zoneBgClass(zoneKey);
                           return (
                             <React.Fragment key={`zg-${zoneKey}`}>
                               <tr
-                                className="bg-emerald-50 hover:bg-emerald-100 cursor-pointer border-y-2 border-emerald-200 font-semibold"
+                                className={`${bg} cursor-pointer border-y-2 font-semibold`}
                                 onClick={() => toggleZoneCollapsed(zoneKey)}
                                 data-testid={`zone-group-row-${zoneKey}`}
                               >
                                 <td colSpan={11} className="p-2 pl-3">
                                   <div className="flex items-center gap-2">
                                     {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-                                    <MapPin size={14} className="text-emerald-700" />
-                                    <span className="text-emerald-900">{zoneKey}</span>
-                                    <span className="text-xs font-normal text-emerald-700 bg-white/60 px-1.5 py-0.5 rounded">
+                                    <MapPin size={14} className="text-gray-700" />
+                                    <span className="text-gray-900">{zoneKey}</span>
+                                    <span className="text-xs font-normal text-gray-700 bg-white/70 px-1.5 py-0.5 rounded">
                                       {group.retailers.length} retailer{group.retailers.length === 1 ? '' : 's'}
                                     </span>
                                   </div>

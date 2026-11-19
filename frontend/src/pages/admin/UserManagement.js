@@ -54,7 +54,14 @@ export default function UserManagement() {
     commission_percentage: 0,
     upfront_collection_percentage: 50,
     model_changed_at: '',
-    status: 'active'
+    status: 'active',
+    // Delivery route planning (Feb 2026, user ask):
+    // - delivery_sequence_num: 1-100, blank by default; higher-priority
+    //   hint used first by the route-plan builder.
+    // - delivery_after_retailer_id: fallback hint — this retailer sits
+    //   right after that other retailer in the day's delivery list.
+    delivery_sequence_num: '',
+    delivery_after_retailer_id: ''
   });
   
   const [assignableUsers, setAssignableUsers] = useState([]);
@@ -181,6 +188,31 @@ export default function UserManagement() {
       } else if (cleanFormData.longitude) {
         cleanFormData.longitude = parseFloat(cleanFormData.longitude);
       }
+
+      // Delivery route planning fields.
+      // - Empty sequence num -> omit (clears on update), else cast to int + validate 1-100.
+      // - Empty after-retailer id -> omit, else send as-is.
+      if (cleanFormData.delivery_sequence_num === '' || cleanFormData.delivery_sequence_num == null) {
+        if (editingUser) {
+          cleanFormData.delivery_sequence_num = 0;  // 0 = backend clears to null
+        } else {
+          delete cleanFormData.delivery_sequence_num;
+        }
+      } else {
+        const n = parseInt(cleanFormData.delivery_sequence_num, 10);
+        if (Number.isNaN(n) || n < 1 || n > 100) {
+          toast.error('Delivery Route Sequence Num must be between 1 and 100');
+          return;
+        }
+        cleanFormData.delivery_sequence_num = n;
+      }
+      if (!cleanFormData.delivery_after_retailer_id) {
+        if (editingUser) {
+          cleanFormData.delivery_after_retailer_id = '';  // '' = backend clears to null
+        } else {
+          delete cleanFormData.delivery_after_retailer_id;
+        }
+      }
       
       // Remove empty optional string fields for cleaner data
       ['zone', 'category', 'shop_type', 'shop_type_remark', 'assigned_to'].forEach(field => {
@@ -247,7 +279,9 @@ export default function UserManagement() {
       commission_percentage: user.commission_percentage || 0,
       upfront_collection_percentage: user.upfront_collection_percentage ?? 50,
       model_changed_at: user.model_changed_at || '',
-      status: user.status || 'active'
+      status: user.status || 'active',
+      delivery_sequence_num: user.delivery_sequence_num ?? '',
+      delivery_after_retailer_id: user.delivery_after_retailer_id || ''
     });
     setShowModal(true);
   };
@@ -289,7 +323,9 @@ export default function UserManagement() {
       commission_percentage: 0,
       upfront_collection_percentage: 50,
       model_changed_at: '',
-      status: 'active'
+      status: 'active',
+      delivery_sequence_num: '',
+      delivery_after_retailer_id: ''
     });
     setShowPassword(false);
   };
@@ -945,6 +981,51 @@ export default function UserManagement() {
                           placeholder="Longitude"
                           data-testid="retailer-lng-input"
                         />
+                      </div>
+                    </div>
+
+                    {/* Delivery route planning — both optional, used by the
+                        route-plan builder (sequence num wins; otherwise fall
+                        back to the "after this retailer" hint). */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Delivery Route Sequence Num
+                          <span className="text-gray-400 font-normal text-xs ml-1">(optional, 1-100)</span>
+                        </label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={100}
+                          step={1}
+                          value={formData.delivery_sequence_num}
+                          onChange={(e) => setFormData(prev => ({ ...prev, delivery_sequence_num: e.target.value }))}
+                          placeholder="Leave blank to skip"
+                          data-testid="retailer-delivery-seq-input"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Delivery After Retailer
+                          <span className="text-gray-400 font-normal text-xs ml-1">(optional)</span>
+                        </label>
+                        <select
+                          value={formData.delivery_after_retailer_id}
+                          onChange={(e) => setFormData(prev => ({ ...prev, delivery_after_retailer_id: e.target.value }))}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500 text-sm"
+                          data-testid="retailer-delivery-after-select"
+                        >
+                          <option value="">— None —</option>
+                          {users
+                            .filter(u => u.role === 'retailer' && u.id !== editingUser?.id)
+                            .slice()
+                            .sort((a, b) => (a.company_name || a.name || '').localeCompare(b.company_name || b.name || ''))
+                            .map(r => (
+                              <option key={r.id} value={r.id}>
+                                {(r.company_name || r.name)}{r.zone ? ` — ${r.zone}` : ''}
+                              </option>
+                            ))}
+                        </select>
                       </div>
                     </div>
                     

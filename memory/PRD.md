@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Retailer modal: delivery-route hints
+Two new optional fields on the retailer create/edit modal, used by the route-plan builder for day-of delivery ordering (sequence num wins; fallback to the "after" hint).
+- **Delivery Route Sequence Num** — integer 1-100, blank by default. Sending `0` or empty clears it on update.
+- **Delivery After Retailer** — searchable dropdown of all retailers (self excluded, labelled `{name} — {zone}`). Blank by default. Self-reference is rejected (400).
+- **Backend** (`backend/models.py`, `backend/routes/users.py`): added `delivery_sequence_num` + `delivery_after_retailer_id` to `User` / `RegisterRequest` / `UserUpdate`; validated inside `create_user` and `update_user` (1-100 or clear-with-0, peer must exist and must be a retailer, no self-ref). Verified via curl round-trip: set → read back, out-of-range → 400, 0 → cleared, self-ref → 400.
+- **Frontend** (`pages/admin/UserManagement.js`): both inputs live in the retailer-only section right after Zone/Lat/Lng; prefilled on edit, submission cleans blanks, cross-field validation runs client-side before POST/PUT.
+
 ## Recent (Feb 2026) — User Management: Zones tab + grouped Retailers
 1. **Serial numbers** on User Management → Retailers table (and on every role tab). Per-zone S No inside the Retailers tab (1-N inside each zone group); flat 1-N on the other tabs.
 2. **Zone grouping on Retailers tab** (`pages/admin/UserManagement.js`): retailers are now clubbed by their `zone` field under emerald-green collapsible headers showing retailer count. Unassigned retailers appear in an "Unassigned" bucket last.

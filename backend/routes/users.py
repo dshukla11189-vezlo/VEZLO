@@ -103,6 +103,24 @@ async def create_user(input: RegisterRequest, current_user: dict = Depends(get_c
             'effective_to': None
         }]
     
+    # Validate delivery route planning fields for retailers.
+    if user_dict.get("role") == "retailer":
+        seq = user_dict.get("delivery_sequence_num")
+        if seq == 0:
+            user_dict["delivery_sequence_num"] = None
+        elif seq is not None and (not isinstance(seq, int) or seq < 1 or seq > 100):
+            raise HTTPException(status_code=400, detail="Delivery Route Sequence Num must be between 1 and 100.")
+        raid = user_dict.get("delivery_after_retailer_id")
+        if raid:
+            raid = raid.strip()
+            if raid:
+                peer = await db.users.find_one({"id": raid, "role": "retailer"}, {"_id": 0, "id": 1})
+                if not peer:
+                    raise HTTPException(status_code=400, detail="Delivery-after retailer not found.")
+                user_dict["delivery_after_retailer_id"] = raid
+            else:
+                user_dict["delivery_after_retailer_id"] = None
+    
     user = User(**user_dict)
     
     doc = user.model_dump()
@@ -200,6 +218,28 @@ async def update_user(user_id: str, input: UserUpdate, current_user: dict = Depe
         update_data["latitude"] = input.latitude
     if input.longitude is not None:
         update_data["longitude"] = input.longitude
+    # Delivery route planning hints (both optional, retailer-only). Empty
+    # string / None clears the value so the admin can blank them again.
+    if input.delivery_sequence_num is not None:
+        seq = input.delivery_sequence_num
+        if seq == 0:
+            # Treat 0 as "clear".
+            update_data["delivery_sequence_num"] = None
+        else:
+            if not isinstance(seq, int) or seq < 1 or seq > 100:
+                raise HTTPException(status_code=400, detail="Delivery Route Sequence Num must be between 1 and 100.")
+            update_data["delivery_sequence_num"] = seq
+    if input.delivery_after_retailer_id is not None:
+        raid = (input.delivery_after_retailer_id or "").strip()
+        if not raid:
+            update_data["delivery_after_retailer_id"] = None
+        else:
+            if raid == user_id:
+                raise HTTPException(status_code=400, detail="A retailer cannot be delivered after themselves.")
+            peer = await db.users.find_one({"id": raid, "role": "retailer"}, {"_id": 0, "id": 1})
+            if not peer:
+                raise HTTPException(status_code=400, detail="Delivery-after retailer not found.")
+            update_data["delivery_after_retailer_id"] = raid
     # Retailer business fields
     if input.category is not None:
         update_data["category"] = input.category

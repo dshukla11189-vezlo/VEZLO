@@ -49,6 +49,9 @@ class User(BaseModel):
     status: str = 'active'  # 'active' | 'churned'
     churned_at: Optional[str] = None  # ISO date string when set
     commission_history: List[Dict[str, Any]] = []  # each item: { rate, effective_from, effective_to }
+    # Delivery route planning hints (Feb 2026). See RegisterRequest for details.
+    delivery_sequence_num: Optional[int] = None
+    delivery_after_retailer_id: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 class RegisterRequest(BaseModel):
@@ -74,6 +77,13 @@ class RegisterRequest(BaseModel):
     commission_percentage: Optional[float] = 0
     upfront_collection_percentage: Optional[float] = 50
     status: str = 'active'  # 'active' | 'churned'
+    # Delivery route planning hints (user ask, Feb 2026). Both optional:
+    # - delivery_sequence_num: 1-100, lower = earlier in the day's route;
+    #   has priority over `delivery_after_retailer_id` when both set.
+    # - delivery_after_retailer_id: id of the retailer this one should be
+    #   delivered right after; used as a secondary ordering hint.
+    delivery_sequence_num: Optional[int] = None
+    delivery_after_retailer_id: Optional[str] = None
 
 class LoginRequest(BaseModel):
     identifier: str  # Can be email or mobile number
@@ -128,6 +138,9 @@ class UserUpdate(BaseModel):
     upfront_collection_percentage: Optional[float] = None
     model_changed_at: Optional[str] = None  # Date when retailer switched to 100% upfront (YYYY-MM-DD)
     status: Optional[str] = None  # 'active' | 'churned'
+    # Delivery route planning hints (see RegisterRequest for details).
+    delivery_sequence_num: Optional[int] = None
+    delivery_after_retailer_id: Optional[str] = None
 
 # Product Models
 class ComboComponent(BaseModel):

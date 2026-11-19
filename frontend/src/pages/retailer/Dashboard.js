@@ -6476,14 +6476,19 @@ export default function RetailerDashboard({
                                       {items.length === 0 ? (
                                         <div className="text-center text-xs text-gray-400 py-3">No items on this invoice.</div>
                                       ) : (
-                                        <table className="w-full text-xs bg-white border rounded">
+                                        // Compact, left-aligned product table. Explicit column widths
+                                        // keep the data columns tight together on the left; a trailing
+                                        // spacer column soaks up remaining width so the table still spans
+                                        // the card without stretching the content. User ask, Feb 2026.
+                                        <table className="w-full text-xs bg-white border rounded table-fixed">
                                           <thead className="bg-gray-100 border-b">
                                             <tr>
-                                              <th className="p-2 text-center font-medium text-gray-600 w-12">S.NO</th>
-                                              <th className="p-2 text-left font-medium text-gray-600">PRODUCT</th>
-                                              <th className="p-2 text-left font-medium text-gray-600">VARIANT</th>
-                                              <th className="p-2 text-right font-medium text-gray-600">MRP</th>
-                                              <th className="p-2 text-right font-medium text-purple-700">LANDING PRICE</th>
+                                              <th className="px-2 py-2 text-center font-medium text-gray-600 w-12">S.NO</th>
+                                              <th className="px-2 py-2 text-left font-medium text-gray-600 w-48">PRODUCT</th>
+                                              <th className="px-2 py-2 text-left font-medium text-gray-600 w-32">VARIANT</th>
+                                              <th className="px-2 py-2 text-right font-medium text-gray-600 w-24">MRP</th>
+                                              <th className="px-2 py-2 text-right font-medium text-purple-700 w-40">LANDING PRICE</th>
+                                              <th className="p-0"></th>
                                             </tr>
                                           </thead>
                                           <tbody>
@@ -6494,16 +6499,17 @@ export default function RetailerDashboard({
                                               const landing = mrp * (1 - (commissionPct || 0) / 100);
                                               return (
                                                 <tr key={itemIdx} className="border-b last:border-b-0 hover:bg-gray-50">
-                                                  <td className="p-2 text-center text-gray-500 tabular-nums">{itemIdx + 1}</td>
-                                                  <td className="p-2 text-gray-900">{it.product_name || '-'}</td>
-                                                  <td className="p-2 text-gray-700">{it.variant_name || '-'}</td>
-                                                  <td className="p-2 text-right tabular-nums">₹{mrp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                                                  <td className="p-2 text-right tabular-nums font-semibold text-purple-700">
+                                                  <td className="px-2 py-2 text-center text-gray-500 tabular-nums">{itemIdx + 1}</td>
+                                                  <td className="px-2 py-2 text-gray-900 truncate">{it.product_name || '-'}</td>
+                                                  <td className="px-2 py-2 text-gray-700 truncate">{it.variant_name || '-'}</td>
+                                                  <td className="px-2 py-2 text-right tabular-nums whitespace-nowrap">₹{mrp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                  <td className="px-2 py-2 text-right tabular-nums font-semibold text-purple-700 whitespace-nowrap">
                                                     ₹{landing.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                     {commissionPct > 0 && (
                                                       <span className="ml-1 text-[10px] text-gray-400">(−{commissionPct}%)</span>
                                                     )}
                                                   </td>
+                                                  <td className="p-0"></td>
                                                 </tr>
                                               );
                                             })}

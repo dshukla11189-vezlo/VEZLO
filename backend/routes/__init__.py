@@ -46,6 +46,7 @@ from .dashboard_analytics import router as dashboard_analytics_router
 from .retailer_portal import router as retailer_portal_router
 from .admin import router as admin_router
 from .tickets import router as tickets_router
+from .zones import router as zones_router
 
 # Export all routers
 __all__ = [
@@ -69,4 +70,5 @@ __all__ = [
     'retailer_portal_router',
     'admin_router',
     'tickets_router',
+    'zones_router',
 ]

@@ -1,0 +1,423 @@
+"""
+Zones & Master Localities
+=========================
+
+CRUD for:
+- Master localities (deduped list of locality/area names; one-zone-per-locality)
+- Zones (named groupings of localities)
+
+Business rules:
+- A locality is in at most ONE zone at a time. Moving it to another zone
+  (via PUT /zones/{id} or POST /zones/{id}/attach) auto-removes it from its
+  previous zone. The retailer's `zone` field is kept in sync with whichever
+  zone owns the locality that matches the retailer's `area`.
+- Deleting a zone unsets `zone_id` on its localities and clears `zone` on
+  every retailer whose `area` matches one of those locality names.
+- Deleting a locality clears `zone` on every retailer whose `area` matches
+  that locality name.
+- On first call to GET /master-localities (when the collection is empty) we
+  seed it from the distinct non-empty `area` values across retailers; and
+  we also seed `zones` from the distinct non-empty `zone` values on
+  retailers, mapping each locality to its most common retailer-zone.
+  Pure best-effort bootstrap so admins don't start from zero.
+"""
+import os
+import uuid
+import logging
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel
+
+from .auth import get_current_user
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+# Database connection (same pattern as the other route modules)
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+_client = AsyncIOMotorClient(MONGO_URL)
+db = _client[DB_NAME]
+
+
+# ---------- models ----------
+class LocalityCreate(BaseModel):
+    name: str
+
+
+class ZoneCreate(BaseModel):
+    name: str
+    locality_ids: List[str] = []
+
+
+class ZoneUpdate(BaseModel):
+    name: Optional[str] = None
+    locality_ids: Optional[List[str]] = None
+
+
+# ---------- helpers ----------
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _norm(s: Optional[str]) -> str:
+    return (s or "").strip()
+
+
+async def _ensure_seeded():
+    """Idempotent bootstrap. Runs once (when master_localities is empty)."""
+    existing = await db.master_localities.estimated_document_count()
+    if existing > 0:
+        return
+
+    retailers = await db.users.find(
+        {"role": "retailer"},
+        {"_id": 0, "area": 1, "zone": 1},
+    ).to_list(10000)
+
+    # Collect distinct areas + the retailer-zone that most often ships from each.
+    area_to_zones = defaultdict(Counter)
+    for r in retailers:
+        area = _norm(r.get("area"))
+        if not area:
+            continue
+        zone = _norm(r.get("zone"))
+        area_to_zones[area][zone] += 1
+
+    if not area_to_zones:
+        return
+
+    # Seed zones from distinct non-empty retailer-zone strings.
+    distinct_zones = {z for zones in area_to_zones.values() for z in zones if z}
+    zone_name_to_id = {}
+    now = _now_iso()
+    for zname in distinct_zones:
+        zid = str(uuid.uuid4())
+        zone_name_to_id[zname] = zid
+        await db.zones.insert_one({
+            "id": zid,
+            "name": zname,
+            "created_at": now,
+            "updated_at": now,
+        })
+
+    # Seed localities. Each locality maps to the most-common retailer-zone
+    # that ships from it (ties broken by whichever Counter returned first).
+    for area, zones in area_to_zones.items():
+        best_zone = ""
+        if zones:
+            # Counter.most_common([1]) returns [('zone', count)]
+            top = zones.most_common(1)[0][0]
+            if top:
+                best_zone = top
+        await db.master_localities.insert_one({
+            "id": str(uuid.uuid4()),
+            "name": area,
+            "zone_id": zone_name_to_id.get(best_zone),
+            "created_at": now,
+        })
+    logger.info(
+        f"Zones bootstrap seeded: {len(distinct_zones)} zone(s) + "
+        f"{len(area_to_zones)} locality(ies) from existing retailer data."
+    )
+
+
+def _require_admin_or_staff(user: dict):
+    if user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+
+async def _resync_retailer_zones_for_locality_names(locality_names, new_zone_name: Optional[str]):
+    """Update `zone` on every retailer whose `area` matches any of the given
+    locality names. Pass new_zone_name='' or None to clear."""
+    if not locality_names:
+        return 0
+    res = await db.users.update_many(
+        {"role": "retailer", "area": {"$in": list(locality_names)}},
+        {"$set": {"zone": (new_zone_name or "")}},
+    )
+    return res.modified_count
+
+
+# ---------- master localities ----------
+@router.get("/master-localities")
+async def list_master_localities(current_user: dict = Depends(get_current_user)):
+    """Return every master locality + the zone it currently belongs to."""
+    _require_admin_or_staff(current_user)
+    await _ensure_seeded()
+
+    localities = await db.master_localities.find(
+        {}, {"_id": 0}
+    ).sort("name", 1).to_list(5000)
+
+    # Resolve zone_name for convenience.
+    zone_ids = {loc.get("zone_id") for loc in localities if loc.get("zone_id")}
+    zones = {}
+    if zone_ids:
+        async for z in db.zones.find({"id": {"$in": list(zone_ids)}}, {"_id": 0, "id": 1, "name": 1}):
+            zones[z["id"]] = z["name"]
+    for loc in localities:
+        loc["zone_name"] = zones.get(loc.get("zone_id")) if loc.get("zone_id") else None
+    return localities
+
+
+@router.post("/master-localities")
+async def create_master_locality(payload: LocalityCreate, current_user: dict = Depends(get_current_user)):
+    _require_admin_or_staff(current_user)
+    name = _norm(payload.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Locality name is required.")
+
+    # Case-insensitive uniqueness. Mongo doesn't collate without an index;
+    # do an application-side check.
+    existing = await db.master_localities.find_one(
+        {"name": {"$regex": f"^{_regex_escape(name)}$", "$options": "i"}}
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Locality '{existing['name']}' already exists.")
+
+    doc = {
+        "id": str(uuid.uuid4()),
+        "name": name,
+        "zone_id": None,
+        "created_at": _now_iso(),
+    }
+    await db.master_localities.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@router.delete("/master-localities/{locality_id}")
+async def delete_master_locality(locality_id: str, current_user: dict = Depends(get_current_user)):
+    _require_admin_or_staff(current_user)
+    loc = await db.master_localities.find_one({"id": locality_id})
+    if not loc:
+        raise HTTPException(status_code=404, detail="Locality not found.")
+    await db.master_localities.delete_one({"id": locality_id})
+    # Clear zone on retailers whose area matches this locality.
+    cleared = await _resync_retailer_zones_for_locality_names([loc["name"]], "")
+    return {"deleted": True, "retailers_cleared": cleared}
+
+
+# ---------- zones ----------
+@router.get("/zones")
+async def list_zones(current_user: dict = Depends(get_current_user)):
+    """Return every zone with its localities inlined."""
+    _require_admin_or_staff(current_user)
+    await _ensure_seeded()
+
+    zones = await db.zones.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    if not zones:
+        return []
+
+    zone_ids = [z["id"] for z in zones]
+    localities = await db.master_localities.find(
+        {"zone_id": {"$in": zone_ids}},
+        {"_id": 0, "id": 1, "name": 1, "zone_id": 1},
+    ).sort("name", 1).to_list(5000)
+
+    by_zone = defaultdict(list)
+    for loc in localities:
+        by_zone[loc["zone_id"]].append({"id": loc["id"], "name": loc["name"]})
+
+    # Count retailers per zone (by `area` ∈ this zone's locality names).
+    all_localities = await db.master_localities.find(
+        {}, {"_id": 0, "name": 1, "zone_id": 1},
+    ).to_list(5000)
+    names_by_zone = defaultdict(list)
+    for loc in all_localities:
+        if loc.get("zone_id"):
+            names_by_zone[loc["zone_id"]].append(loc["name"])
+
+    retailer_counts = {}
+    for zid, names in names_by_zone.items():
+        if not names:
+            retailer_counts[zid] = 0
+            continue
+        retailer_counts[zid] = await db.users.count_documents({
+            "role": "retailer",
+            "area": {"$in": names},
+        })
+
+    for z in zones:
+        z["localities"] = by_zone.get(z["id"], [])
+        z["locality_count"] = len(z["localities"])
+        z["retailer_count"] = retailer_counts.get(z["id"], 0)
+    return zones
+
+
+@router.post("/zones")
+async def create_zone(payload: ZoneCreate, current_user: dict = Depends(get_current_user)):
+    _require_admin_or_staff(current_user)
+    name = _norm(payload.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Zone name is required.")
+
+    existing = await db.zones.find_one(
+        {"name": {"$regex": f"^{_regex_escape(name)}$", "$options": "i"}}
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Zone '{existing['name']}' already exists.")
+
+    now = _now_iso()
+    zone_id = str(uuid.uuid4())
+    doc = {"id": zone_id, "name": name, "created_at": now, "updated_at": now}
+    await db.zones.insert_one(doc)
+
+    # Attach localities.
+    if payload.locality_ids:
+        await _reassign_localities(zone_id, name, payload.locality_ids)
+
+    doc.pop("_id", None)
+    doc["localities"] = await _fetch_zone_localities(zone_id)
+    return doc
+
+
+@router.put("/zones/{zone_id}")
+async def update_zone(zone_id: str, payload: ZoneUpdate, current_user: dict = Depends(get_current_user)):
+    _require_admin_or_staff(current_user)
+    zone = await db.zones.find_one({"id": zone_id})
+    if not zone:
+        raise HTTPException(status_code=404, detail="Zone not found.")
+
+    new_name = _norm(payload.name) if payload.name is not None else zone["name"]
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Zone name cannot be empty.")
+
+    # Detect name collision with a different zone.
+    if new_name.lower() != (zone.get("name") or "").lower():
+        clash = await db.zones.find_one({
+            "id": {"$ne": zone_id},
+            "name": {"$regex": f"^{_regex_escape(new_name)}$", "$options": "i"},
+        })
+        if clash:
+            raise HTTPException(status_code=409, detail=f"Zone '{clash['name']}' already exists.")
+
+    old_name = zone.get("name") or ""
+    await db.zones.update_one(
+        {"id": zone_id},
+        {"$set": {"name": new_name, "updated_at": _now_iso()}},
+    )
+
+    # Renaming? Fix retailer `zone` strings that pointed at the old name.
+    if old_name and new_name and old_name != new_name:
+        current_locality_names = [
+            l["name"] async for l in db.master_localities.find(
+                {"zone_id": zone_id}, {"_id": 0, "name": 1}
+            )
+        ]
+        if current_locality_names:
+            await _resync_retailer_zones_for_locality_names(current_locality_names, new_name)
+
+    # Reassign localities if provided.
+    if payload.locality_ids is not None:
+        await _reassign_localities(zone_id, new_name, payload.locality_ids)
+
+    out = {
+        "id": zone_id,
+        "name": new_name,
+        "localities": await _fetch_zone_localities(zone_id),
+    }
+    return out
+
+
+@router.delete("/zones/{zone_id}")
+async def delete_zone(zone_id: str, current_user: dict = Depends(get_current_user)):
+    _require_admin_or_staff(current_user)
+    zone = await db.zones.find_one({"id": zone_id})
+    if not zone:
+        raise HTTPException(status_code=404, detail="Zone not found.")
+
+    # Collect affected localities + names (for retailer resync).
+    locs = await db.master_localities.find(
+        {"zone_id": zone_id},
+        {"_id": 0, "id": 1, "name": 1},
+    ).to_list(5000)
+    loc_names = [l["name"] for l in locs]
+
+    # Free localities.
+    await db.master_localities.update_many(
+        {"zone_id": zone_id},
+        {"$set": {"zone_id": None}},
+    )
+    # Delete zone.
+    await db.zones.delete_one({"id": zone_id})
+    # Clear retailers that were in this zone via their area.
+    cleared = await _resync_retailer_zones_for_locality_names(loc_names, "")
+    return {"deleted": True, "retailers_cleared": cleared, "localities_freed": len(locs)}
+
+
+# ---------- internal ----------
+async def _fetch_zone_localities(zone_id: str):
+    return [
+        {"id": l["id"], "name": l["name"]}
+        async for l in db.master_localities.find(
+            {"zone_id": zone_id},
+            {"_id": 0, "id": 1, "name": 1},
+        ).sort("name", 1)
+    ]
+
+
+async def _reassign_localities(zone_id: str, zone_name: str, locality_ids: List[str]):
+    """Ensure this zone owns exactly `locality_ids`, nothing more/less.
+    - Pulls the given localities from any prior zone (one-zone rule).
+    - Removes localities that used to be here but aren't in the new list.
+    - Keeps every retailer's `zone` string in sync with the owning zone.
+    """
+    # Current owners of the incoming localities (before update).
+    incoming = await db.master_localities.find(
+        {"id": {"$in": list(locality_ids)}},
+        {"_id": 0, "id": 1, "name": 1, "zone_id": 1},
+    ).to_list(5000)
+    incoming_names = [l["name"] for l in incoming]
+    prior_zone_ids = {l["zone_id"] for l in incoming if l.get("zone_id") and l["zone_id"] != zone_id}
+
+    # Localities currently owned by this zone (to figure out "removed").
+    current_names = [
+        l["name"]
+        async for l in db.master_localities.find(
+            {"zone_id": zone_id}, {"_id": 0, "name": 1}
+        )
+    ]
+    incoming_set = set(incoming_names)
+    removed_names = [n for n in current_names if n not in incoming_set]
+
+    # Clear old zone_id on anything that used to be here but isn't now.
+    if removed_names:
+        await db.master_localities.update_many(
+            {"zone_id": zone_id, "name": {"$in": removed_names}},
+            {"$set": {"zone_id": None}},
+        )
+
+    # Attach incoming to this zone (overwrites prior ownership — enforces
+    # one-zone-per-locality).
+    if locality_ids:
+        await db.master_localities.update_many(
+            {"id": {"$in": locality_ids}},
+            {"$set": {"zone_id": zone_id}},
+        )
+
+    # Retailer resync:
+    # - Incoming localities → retailer.zone = this zone's name.
+    # - Removed localities → retailer.zone = ''.
+    if incoming_names:
+        await _resync_retailer_zones_for_locality_names(incoming_names, zone_name)
+    if removed_names:
+        await _resync_retailer_zones_for_locality_names(removed_names, "")
+
+    # Also, for every prior zone that lost a locality: the retailers under
+    # the *remaining* localities of those prior zones still carry that
+    # zone's name (we only cleared the removed ones above, which is correct
+    # because we also just set the incoming retailers to the new zone's
+    # name — that overrides anything stale). No further work needed.
+    _ = prior_zone_ids  # kept for readability
+
+
+def _regex_escape(s: str) -> str:
+    """Escape user-provided strings before using them as Mongo $regex."""
+    import re
+    return re.escape(s)

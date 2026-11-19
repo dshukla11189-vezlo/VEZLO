@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
@@ -11,8 +11,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../componen
 import { 
   Users, Plus, Edit, Trash2, Shield, UserCheck, Store, 
   Search, Eye, EyeOff, Mail, Phone, X, MapPin, ChevronDown, ChevronUp,
+  ChevronRight,
   UserPlus, UserCheck2, Activity, UserX, Clock
 } from 'lucide-react';
+import ZonesPanel from './ZonesPanel';
 
 const ROLE_CONFIG = {
   admin: { label: 'Admin', color: 'bg-red-100 text-red-700', icon: Shield },
@@ -330,6 +332,35 @@ export default function UserManagement() {
     field_team: users.filter(u => u.role === 'field_team').length
   };
 
+  // ============================================================================
+  // Retailer tab only: group retailers by their `zone` field so the user can
+  // expand/collapse per zone. Everything else keeps the flat list. Serial
+  // numbers are zero-based inside each group (user ask: per-retailer S No).
+  // ============================================================================
+  const [collapsedZones, setCollapsedZones] = useState({});
+  const toggleZoneCollapsed = useCallback((zoneKey) => {
+    setCollapsedZones(prev => ({ ...prev, [zoneKey]: !prev[zoneKey] }));
+  }, []);
+  const retailerZoneGroups = useMemo(() => {
+    if (filterRole !== 'retailer') return null;
+    const buckets = {};
+    for (const u of filteredUsers) {
+      const z = (u.zone || '').trim() || 'Unassigned';
+      if (!buckets[z]) buckets[z] = [];
+      buckets[z].push(u);
+    }
+    // Sort: Unassigned last, everything else alphabetical.
+    const names = Object.keys(buckets).sort((a, b) => {
+      if (a === 'Unassigned') return 1;
+      if (b === 'Unassigned') return -1;
+      return a.localeCompare(b);
+    });
+    return names.map(name => ({
+      zone: name,
+      retailers: buckets[name].sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+    }));
+  }, [filterRole, filteredUsers]);
+
   return (
     <Layout title="User Management">
       <div data-testid="user-management-page">
@@ -366,7 +397,25 @@ export default function UserManagement() {
               </span>
             </Button>
           ))}
+          {/* Zones tab - manages master localities + zone → locality → retailer
+              auto-tagging. Sits next to Field Team per user ask. */}
+          <Button
+            variant={filterRole === 'zones' ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => setFilterRole('zones')}
+            className={filterRole === 'zones' ? 'bg-emerald-700 hover:bg-emerald-800' : ''}
+            data-testid="zones-tab-btn"
+          >
+            <MapPin size={14} className="mr-1" />
+            Zones
+          </Button>
         </div>
+
+        {/* Zones tab renders its own panel; everything below is for user-list tabs. */}
+        {filterRole === 'zones' ? (
+          <ZonesPanel />
+        ) : (
+          <>
 
         {/* Retailer Summary Cards - Only show when Retailer tab is active */}
         {filterRole === 'retailer' && retailerStats && (
@@ -454,6 +503,7 @@ export default function UserManagement() {
               <table className="w-full text-sm">
                 <thead className="bg-gray-50 border-b">
                   <tr>
+                    <th className="p-3 text-left font-medium text-gray-500 w-14">S NO</th>
                     <th className="p-3 text-left font-medium text-gray-500">USER</th>
                     <th className="p-3 text-left font-medium text-gray-500">EMAIL</th>
                     <th className="p-3 text-left font-medium text-gray-500">ROLE</th>
@@ -469,24 +519,28 @@ export default function UserManagement() {
                 <tbody>
                   {loading ? (
                     <tr>
-                      <td colSpan={10} className="p-8 text-center text-gray-400">
+                      <td colSpan={11} className="p-8 text-center text-gray-400">
                         Loading users...
                       </td>
                     </tr>
                   ) : filteredUsers.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="p-8 text-center text-gray-400">
+                      <td colSpan={11} className="p-8 text-center text-gray-400">
                         No users found
                       </td>
                     </tr>
                   ) : (
-                    filteredUsers.map((user) => {
-                      const roleConfig = ROLE_CONFIG[user.role] || ROLE_CONFIG.staff;
-                      const RoleIcon = roleConfig.icon;
-                      
-                      return (
+                    (() => {
+                      // Build either the retailer-zone-grouped render or the flat
+                      // render. Each user row gets a 1-based serial — global for
+                      // all-tabs, per-zone for the retailer tab (user ask).
+                      const renderUserRow = (user, serialNo) => {
+                        const roleConfig = ROLE_CONFIG[user.role] || ROLE_CONFIG.staff;
+                        const RoleIcon = roleConfig.icon;
+                        return (
                         <React.Fragment key={user.id}>
                         <tr className="border-b hover:bg-gray-50" data-testid={`user-row-${user.id}`}>
+                          <td className="p-3 text-gray-500 tabular-nums text-xs">{serialNo}</td>
                           <td className="p-3">
                             <div className="flex items-center gap-2">
                               <div className="w-8 h-8 rounded-full bg-[#14532D] flex items-center justify-center text-white text-xs font-medium">
@@ -650,14 +704,46 @@ export default function UserManagement() {
                           </tr>
                         )}
                       </React.Fragment>
-                    );
-                  })
-                )}
+                        );
+                      };
+                      // Branch: retailer tab → grouped by zone; else → flat list.
+                      if (filterRole === 'retailer' && retailerZoneGroups) {
+                        return retailerZoneGroups.map(group => {
+                          const zoneKey = group.zone;
+                          const collapsed = !!collapsedZones[zoneKey];
+                          return (
+                            <React.Fragment key={`zg-${zoneKey}`}>
+                              <tr
+                                className="bg-emerald-50 hover:bg-emerald-100 cursor-pointer border-y-2 border-emerald-200 font-semibold"
+                                onClick={() => toggleZoneCollapsed(zoneKey)}
+                                data-testid={`zone-group-row-${zoneKey}`}
+                              >
+                                <td colSpan={11} className="p-2 pl-3">
+                                  <div className="flex items-center gap-2">
+                                    {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                    <MapPin size={14} className="text-emerald-700" />
+                                    <span className="text-emerald-900">{zoneKey}</span>
+                                    <span className="text-xs font-normal text-emerald-700 bg-white/60 px-1.5 py-0.5 rounded">
+                                      {group.retailers.length} retailer{group.retailers.length === 1 ? '' : 's'}
+                                    </span>
+                                  </div>
+                                </td>
+                              </tr>
+                              {!collapsed && group.retailers.map((user, idx) => renderUserRow(user, idx + 1))}
+                            </React.Fragment>
+                          );
+                        });
+                      }
+                      return filteredUsers.map((user, idx) => renderUserRow(user, idx + 1));
+                    })()
+                  )}
               </tbody>
               </table>
             </div>
           </CardContent>
         </Card>
+          </>
+        )}
 
         {/* Add/Edit User Modal */}
         {showModal && (

@@ -793,6 +793,9 @@ app.include_router(cogs_snapshot_router)  # COGS snapshot API
 app.include_router(field_team_router, prefix="/api")  # Field Team dashboard
 app.include_router(fixed_employees_router)  # Fixed employees for payroll (has /api prefix built-in)
 app.include_router(attendance_router)  # Attendance management (has /api prefix built-in)
+# Zones + master localities (admin UI tab next to Field Team)
+from routes import zones_router
+app.include_router(zones_router, prefix="/api")
 app.include_router(migrations_router, prefix="/api")  # Database migrations for BOM/combo structure
 app.include_router(route_plan_router, prefix="/api")  # Route planning for daily operations
 app.include_router(tickets_router, prefix="/api")  # Ticketing / task assignment module

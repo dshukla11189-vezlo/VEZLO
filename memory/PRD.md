@@ -1,5 +1,21 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — User Management: Zones tab + grouped Retailers
+1. **Serial numbers** on User Management → Retailers table (and on every role tab). Per-zone S No inside the Retailers tab (1-N inside each zone group); flat 1-N on the other tabs.
+2. **Zone grouping on Retailers tab** (`pages/admin/UserManagement.js`): retailers are now clubbed by their `zone` field under emerald-green collapsible headers showing retailer count. Unassigned retailers appear in an "Unassigned" bucket last.
+3. **New Zones tab** next to Field Team (`pages/admin/ZonesPanel.js`): two-column layout.
+   - **Left: Zones** — list with locality + retailer counts, chevron to expand (shows locality chips), per-row Edit + Delete. Zone modal takes a name + a multi-select of master localities with "Current" / "In: {other zone}" badges to warn about moves (one-zone-per-locality rule).
+   - **Right: Master Localities** — inline add, search, per-row Delete, zone-assignment chip (or amber "Unassigned").
+4. **Backend** (new `backend/routes/zones.py`, wired via `routes/__init__.py` + `server.py`):
+   - `GET /api/zones`, `POST /api/zones`, `PUT /api/zones/{id}`, `DELETE /api/zones/{id}`
+   - `GET /api/master-localities`, `POST /api/master-localities`, `DELETE /api/master-localities/{id}`
+   - Collections: `zones` (`{id, name, created_at, updated_at}`), `master_localities` (`{id, name, zone_id?, created_at}`).
+   - **Auto-seeding**: On first `GET /api/zones` or `/api/master-localities` when the collection is empty, the endpoint pulls distinct non-empty `area`/`zone` strings from existing retailers and bootstraps 12 zones + 57 localities (verified on preview).
+   - **Retailer auto-sync**: Every zone save/rename/delete, and every master-locality delete, patches the `zone` field on every retailer whose `area` matches so the Retailers tab grouping stays in sync automatically.
+   - **One-zone-per-locality rule**: Enforced inside `_reassign_localities` — ticking a locality already owned by zone A and saving under zone B silently moves it (with the Heads-up banner in the modal).
+   - Admin/staff gated via `_require_admin_or_staff`. Hard deletes only via explicit admin action, narrowly filtered by UUID (same pattern as `delete_credit_note`).
+5. **Verified** on preview: Retailers tab shows S No + zone groups; Zones tab shows 12 bootstrapped zones + 57 localities; create/rename/delete zone round-trip returns `{deleted: true, retailers_cleared, localities_freed}` as expected.
+
 ## Recent (Feb 2026) — Rejection Loss modal: bucket + zone grouping
 - **User ask**: In the admin "Rejection Loss Details" popup (click "View Details" on the Rejection Loss card), club retailers by **bucket** (Live / New / Dormant / Onboarded (not live) / Churned) and inside each bucket further club by **zone**, so the user can expand/collapse at each level.
 - **Backend** (`backend/routes/users.py`): new `GET /api/retailer-lifecycle-map` returns `{retailer_id → {bucket, zone, name, is_churned}}` for every retailer. One query, admin/staff only, fetched once per modal open. Classifies via the shared `classify_retailer_lifecycle` helper (live / new / dormant / onboarded_not_live / churned).

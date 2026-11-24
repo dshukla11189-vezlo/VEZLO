@@ -1279,14 +1279,15 @@ export default function AdminDashboard() {
         rejection_pct = p.sales_amount > 0 ? (rejection_amount / p.sales_amount) * 100 : 0;
       }
       
-      // For Retail: use 20% fixed commission if commission_amount is 0
-      // Commission is calculated as 20% of Sales
-      let commission_amount = p.commission_amount;
-      let commission_pct = 20; // Fixed 20%
-      if (productVertical === 'retail') {
-        // Always calculate commission as 20% of sales for Retail
-        commission_amount = p.sales_amount * 0.20;
-      }
+      // For Retail: show the ACTUAL commission summed from line items (which
+      // already carry each dispatch's real commission_percentage). The old
+      // code forced a flat 20% which hid retailer-specific rates. The % shown
+      // next to the amount is now the weighted average across the dispatches
+      // that moved this product, not a hard-coded constant. User ask, Feb 2026.
+      const commission_amount = productVertical === 'retail' ? (p.commission_amount || 0) : 0;
+      const commission_pct = (commission_amount > 0 && p.sales_amount > 0)
+        ? (commission_amount / p.sales_amount) * 100
+        : 0;
       
       // Gross P/L calculation depends on vertical:
       // QC/All: Sales - COGS - Wastage
@@ -4252,6 +4253,13 @@ export default function AdminDashboard() {
                           )}
                         </div>
                       </th>
+                      {/* SP/kg sits next to Sales so admins can read the
+                          realised selling rate per kg alongside the total
+                          sales value. Non-sortable because it's a derived
+                          ratio of two other columns. User ask, Feb 2026. */}
+                      <th className="p-2.5 text-right font-medium text-gray-600">
+                        <div className="flex items-center justify-end gap-1">SP/kg</div>
+                      </th>
                       <th 
                         className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
                         onClick={() => handleProductSort('sales_qty')}
@@ -4273,6 +4281,12 @@ export default function AdminDashboard() {
                             productSortDirection === 'asc' ? <ArrowUp size={12} className="text-orange-600" /> : <ArrowDown size={12} className="text-orange-600" />
                           )}
                         </div>
+                      </th>
+                      {/* PP/kg sits next to COGS so the landed cost per kg is
+                          visible next to the total COGS value. Non-sortable
+                          same reason as SP/kg. User ask, Feb 2026. */}
+                      <th className="p-2.5 text-right font-medium text-orange-600">
+                        <div className="flex items-center justify-end gap-1">PP/kg</div>
                       </th>
                       <th 
                         className="p-2.5 text-right font-medium text-gray-600 cursor-pointer hover:bg-gray-100 select-none"
@@ -4360,7 +4374,7 @@ export default function AdminDashboard() {
                   <tbody>
                     {sortedProductPnlData.length === 0 ? (
                       <tr>
-                        <td colSpan={productVertical === 'retail' ? 12 : 10} className="p-4 text-center text-gray-400">No products</td>
+                        <td colSpan={productVertical === 'retail' ? 14 : 12} className="p-4 text-center text-gray-400">No products</td>
                       </tr>
                     ) : (
                       groupedProductPnl.map((group) => {
@@ -4383,8 +4397,14 @@ export default function AdminDashboard() {
                                 </div>
                               </td>
                               <td className="p-2.5 text-right text-green-700">₹{Math.round(a.sales_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right text-gray-700">
+                                {a.purchase_qty > 0 ? `₹${(a.sales_amount / a.purchase_qty).toFixed(2)}` : '-'}
+                              </td>
                               <td className="p-2.5 text-right">{Math.round(a.sales_qty).toLocaleString()}</td>
                               <td className="p-2.5 text-right text-orange-700">₹{Math.round(a.purchase_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right text-orange-700">
+                                {a.purchase_qty > 0 ? `₹${(a.purchase_amount / a.purchase_qty).toFixed(2)}` : '-'}
+                              </td>
                               <td className="p-2.5 text-right">{Math.round(a.purchase_qty).toLocaleString()} Kg</td>
                               <td className="p-2.5 text-right text-red-700">₹{Math.round(a.wastage_amount).toLocaleString()}</td>
                               {productVertical === 'retail' && (
@@ -4429,8 +4449,14 @@ export default function AdminDashboard() {
                                       </div>
                                     </td>
                                     <td className="p-2 text-right text-green-700 text-xs">₹{Math.round(sa.sales_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-gray-700 text-xs">
+                                      {sa.purchase_qty > 0 ? `₹${(sa.sales_amount / sa.purchase_qty).toFixed(2)}` : '-'}
+                                    </td>
                                     <td className="p-2 text-right text-xs">{Math.round(sa.sales_qty).toLocaleString()}</td>
                                     <td className="p-2 text-right text-orange-700 text-xs">₹{Math.round(sa.purchase_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-orange-700 text-xs">
+                                      {sa.purchase_qty > 0 ? `₹${(sa.purchase_amount / sa.purchase_qty).toFixed(2)}` : '-'}
+                                    </td>
                                     <td className="p-2 text-right text-xs">{Math.round(sa.purchase_qty).toLocaleString()} Kg</td>
                                     <td className="p-2 text-right text-red-700 text-xs">₹{Math.round(sa.wastage_amount).toLocaleString()}</td>
                                     {productVertical === 'retail' && (
@@ -4469,8 +4495,14 @@ export default function AdminDashboard() {
                                         </button>
                                       </td>
                                       <td className="p-2.5 text-right text-green-600">₹{p.sales_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right text-gray-700">
+                                        {p.purchase_qty > 0 ? `₹${(p.sales_amount / p.purchase_qty).toFixed(2)}` : '-'}
+                                      </td>
                                       <td className="p-2.5 text-right">{p.sales_qty?.toLocaleString()}</td>
                                       <td className="p-2.5 text-right text-orange-600">₹{p.purchase_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right text-orange-600">
+                                        {p.purchase_qty > 0 ? `₹${(p.purchase_amount / p.purchase_qty).toFixed(2)}` : '-'}
+                                      </td>
                                       <td className="p-2.5 text-right">{p.purchase_qty?.toLocaleString()} Kg</td>
                                       <td className="p-2.5 text-right text-red-600">₹{p.wastage_amount?.toLocaleString()}</td>
                                       {productVertical === 'retail' && (
@@ -4481,7 +4513,7 @@ export default function AdminDashboard() {
                                           </td>
                                           <td className="p-2.5 text-right text-purple-600">
                                             <div>₹{(p.commission_amount || 0).toLocaleString()}</div>
-                                            <div className="text-xs text-purple-500">({p.commission_pct || 20}%)</div>
+                                            <div className="text-xs text-purple-500">({(p.commission_pct || 0).toFixed(1)}%)</div>
                                           </td>
                                         </>
                                       )}
@@ -4513,40 +4545,41 @@ export default function AdminDashboard() {
                   </tbody>
                   {productPnlData.length > 0 && (
                     <tfoot className="bg-gray-100 font-semibold border-t-2">
-                      <tr>
-                        <td className="p-2.5 text-center text-gray-400">-</td>
-                        <td className="p-2.5">TOTAL ({productPnlData.length} products)</td>
-                        <td className="p-2.5 text-right text-green-700">
-                          ₹{productPnlData.reduce((sum, p) => sum + (p.sales_amount || 0), 0).toLocaleString()}
-                        </td>
-                        <td className="p-2.5 text-right">
-                          {productPnlData.reduce((sum, p) => sum + (p.sales_qty || 0), 0).toLocaleString()}
-                        </td>
-                        <td className="p-2.5 text-right text-orange-700">
-                          ₹{productPnlData.reduce((sum, p) => sum + (p.purchase_amount || 0), 0).toLocaleString()}
-                        </td>
-                        <td className="p-2.5 text-right">
-                          {productPnlData.reduce((sum, p) => sum + (p.purchase_qty || 0), 0).toLocaleString()} Kg
-                        </td>
-                        <td className="p-2.5 text-right text-red-700">
-                          ₹{productPnlData.reduce((sum, p) => sum + (p.wastage_amount || 0), 0).toLocaleString()}
-                        </td>
-                        {productVertical === 'retail' && (
-                          <>
-                            <td className="p-2.5 text-right text-pink-700">
-                              ₹{productPnlData.reduce((sum, p) => sum + (p.rejection_amount || 0), 0).toLocaleString()}
-                            </td>
-                            <td className="p-2.5 text-right text-purple-700">
-                              ₹{productPnlData.reduce((sum, p) => sum + (p.commission_amount || 0), 0).toLocaleString()}
-                            </td>
-                          </>
-                        )}
-                        <td className={`p-2.5 text-right ${productPnlData.reduce((sum, p) => sum + (p.profit || 0), 0) >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                          ₹{productPnlData.reduce((sum, p) => sum + (p.profit || 0), 0).toLocaleString()}
-                        </td>
-                        <td className="p-2.5 text-right">-</td>
-                        <td className="p-2.5 text-right">-</td>
-                      </tr>
+                      {(() => {
+                        // Pre-compute footer aggregates once so SP/kg and PP/kg
+                        // can share denominators with the sum rows. Keeping the
+                        // arithmetic inline would double the reduce() cost.
+                        const totSales = productPnlData.reduce((s, p) => s + (p.sales_amount || 0), 0);
+                        const totCogs = productPnlData.reduce((s, p) => s + (p.purchase_amount || 0), 0);
+                        const totKg = productPnlData.reduce((s, p) => s + (p.purchase_qty || 0), 0);
+                        const totSalesQty = productPnlData.reduce((s, p) => s + (p.sales_qty || 0), 0);
+                        const totWastage = productPnlData.reduce((s, p) => s + (p.wastage_amount || 0), 0);
+                        const totRejection = productPnlData.reduce((s, p) => s + (p.rejection_amount || 0), 0);
+                        const totCommission = productPnlData.reduce((s, p) => s + (p.commission_amount || 0), 0);
+                        const totProfit = productPnlData.reduce((s, p) => s + (p.profit || 0), 0);
+                        return (
+                          <tr>
+                            <td className="p-2.5 text-center text-gray-400">-</td>
+                            <td className="p-2.5">TOTAL ({productPnlData.length} products)</td>
+                            <td className="p-2.5 text-right text-green-700">₹{totSales.toLocaleString()}</td>
+                            <td className="p-2.5 text-right text-gray-700">{totKg > 0 ? `₹${(totSales / totKg).toFixed(2)}` : '-'}</td>
+                            <td className="p-2.5 text-right">{totSalesQty.toLocaleString()}</td>
+                            <td className="p-2.5 text-right text-orange-700">₹{totCogs.toLocaleString()}</td>
+                            <td className="p-2.5 text-right text-orange-700">{totKg > 0 ? `₹${(totCogs / totKg).toFixed(2)}` : '-'}</td>
+                            <td className="p-2.5 text-right">{totKg.toLocaleString()} Kg</td>
+                            <td className="p-2.5 text-right text-red-700">₹{totWastage.toLocaleString()}</td>
+                            {productVertical === 'retail' && (
+                              <>
+                                <td className="p-2.5 text-right text-pink-700">₹{totRejection.toLocaleString()}</td>
+                                <td className="p-2.5 text-right text-purple-700">₹{totCommission.toLocaleString()}</td>
+                              </>
+                            )}
+                            <td className={`p-2.5 text-right ${totProfit >= 0 ? 'text-green-700' : 'text-red-700'}`}>₹{totProfit.toLocaleString()}</td>
+                            <td className="p-2.5 text-right">-</td>
+                            <td className="p-2.5 text-right">-</td>
+                          </tr>
+                        );
+                      })()}
                     </tfoot>
                   )}
                 </table>

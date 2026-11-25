@@ -1138,10 +1138,10 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
 
     await db.retailer_indents.update_one({"id": indent_id}, {"$set": update_data})
 
-    # When an indent's retailer changes, move that retailer's share of every
-    # dispatch_plan doc on the same date over to the new retailer so the
-    # planning view stays aligned with the order. Non-fatal: a move failure
-    # must never block the indent update. Feb 2026.
+    # ORDER MATTERS: move plan entries owned by the OLD retailer over to
+    # the NEW retailer FIRST, otherwise the sync pass below would see
+    # stale lines under the old retailer (whose indents just moved away)
+    # and drop them before they could migrate. Feb 2026.
     try:
         old_rid = existing.get("retailer_id")
         if old_rid and new_retailer_id and old_rid != new_retailer_id:
@@ -1155,6 +1155,23 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
     except Exception:
         import logging as _lg
         _lg.exception("plan-line reassignment on indent retailer change failed")
+
+    # Reconcile dispatch_plans retailer entries with the retailer's current
+    # indent items so the Bulk Invoice "please enter quantity" check only
+    # flags plan lines that still match an active indent.
+    try:
+        await _sync_plan_lines_to_indent(
+            plan_date=update_data["indent_date"],
+            retailer_id=new_retailer_id,
+        )
+        if existing.get("retailer_id") and existing["retailer_id"] != new_retailer_id:
+            await _sync_plan_lines_to_indent(
+                plan_date=update_data["indent_date"],
+                retailer_id=existing["retailer_id"],
+            )
+    except Exception:
+        import logging as _lg
+        _lg.exception("plan-line sync on indent update failed")
 
     return {"id": indent_id, "message": "Indent updated successfully", "new_status": new_status}
 
@@ -1270,6 +1287,17 @@ async def delete_retailer_indent(indent_id: str, current_user: dict = Depends(ge
     # snapshot cleanly (no duplicates in deleted_indents).
     await db.deleted_indents.replace_one({"id": indent_id}, snapshot, upsert=True)
     await db.retailer_indents.delete_one({"id": indent_id})
+
+    # After the indent is gone, reconcile dispatch_plans so lines that no
+    # longer have a matching indent item don't block Bulk Invoice. Feb 2026.
+    try:
+        plan_date = str(existing.get("indent_date") or "")[:10]
+        if plan_date and retailer_id:
+            await _sync_plan_lines_to_indent(plan_date=plan_date, retailer_id=retailer_id)
+    except Exception:
+        import logging as _lg
+        _lg.exception("plan-line sync on indent delete failed")
+
     return {"message": "Indent deleted successfully", "soft_deleted": True}
 
 
@@ -1814,6 +1842,63 @@ async def _reassign_plan_lines_to_receiving_retailer(input: RetailerDispatchCrea
         )
 
 
+async def _sync_plan_lines_to_indent(plan_date: str, retailer_id: str):
+    """Reconcile dispatch_plans retailer entries with the retailer's active
+    indent items on a given date. Called after an indent is edited or
+    deleted so stale plan lines don't block Bulk Invoice. Feb 2026.
+
+    Rule:
+      * For every dispatch_plans doc on `plan_date`:
+          - drop every retailer entry for `retailer_id` whose (product_id,
+            variant_id) is NOT present with qty>0 in the retailer's
+            CURRENT active indent on that date.
+      * Plan docs that lose all retailers stay in place; the save endpoint
+        runs an orphan cleanup pass.
+
+    Non-fatal: a reconcile failure must never block the indent write.
+    """
+    active_keys: set = set()
+    async for idnt in db.retailer_indents.find(
+        {"retailer_id": retailer_id, "indent_date": plan_date},
+        {"_id": 0, "items": 1},
+    ):
+        for it in (idnt.get("items") or []):
+            pid = it.get("product_id") or ""
+            if not pid:
+                continue
+            qty = float(it.get("quantity") or 0)
+            if qty <= 0:
+                continue
+            active_keys.add((pid, it.get("variant_id") or ""))
+
+    plans = await db.dispatch_plans.find(
+        {"plan_date": plan_date},
+        {"_id": 0, "id": 1, "product_id": 1, "retailers": 1},
+    ).to_list(5000)
+    now = datetime.now(timezone.utc).isoformat()
+    for p in plans:
+        pid = p.get("product_id") or ""
+        retailers = list(p.get("retailers") or [])
+        keep = []
+        changed = False
+        for r in retailers:
+            if r.get("retailer_id") != retailer_id:
+                keep.append(r)
+                continue
+            vid = r.get("variant_id") or ""
+            if (pid, vid) in active_keys:
+                keep.append(r)
+            else:
+                changed = True
+        if changed:
+            await db.dispatch_plans.update_one(
+                {"plan_date": plan_date, "product_id": pid},
+                {"$set": {"retailers": keep, "updated_at": now}},
+            )
+
+
+
+
 async def _reassign_plan_lines_on_retailer_change(plan_date: str, old_retailer_id: str, new_retailer_id: str, new_retailer_name: str):
     """Walk every dispatch_plan doc on `plan_date` and move any retailer
     entry owned by `old_retailer_id` to `new_retailer_id`. Rows for other
@@ -2071,6 +2156,54 @@ class BulkDispatchInvoiceInput(BaseModel):
     dispatch_date: datetime
 
 
+async def _append_dispatch_to_invoice(
+    existing_inv: dict,
+    new_dispatch_id: str,
+    new_items: list,
+    retailer_id: str,
+) -> dict:
+    """Append `new_items` (from a just-created dispatch) to an invoice that
+    already exists for this (retailer, date). Keeps the invoice_number,
+    extends dispatch_ids, merges items, re-computes gross/commission/net
+    totals using the retailer's current commission %. Returns a dict
+    matching the shape `create_retailer_invoice` returns so the bulk loop
+    can treat both code paths identically. Feb 2026.
+    """
+    existing_items = list(existing_inv.get("items") or [])
+    merged_items = existing_items + list(new_items or [])
+    gross_value = round(sum(float(it.get("total_value") or 0) for it in merged_items), 2)
+
+    retailer = await db.users.find_one({"id": retailer_id}, {"_id": 0, "commission_percentage": 1})
+    commission_pct = float((retailer or {}).get("commission_percentage") or existing_inv.get("commission_percentage") or 0)
+    commission_amount = round(gross_value * commission_pct / 100.0, 2)
+    net_payable = round(gross_value - commission_amount, 2)
+
+    dispatch_ids = list(existing_inv.get("dispatch_ids") or [])
+    if new_dispatch_id and new_dispatch_id not in dispatch_ids:
+        dispatch_ids.append(new_dispatch_id)
+
+    update_set = {
+        "items": merged_items,
+        "dispatch_ids": dispatch_ids,
+        "total_mrp_value": gross_value,
+        "gross_value": gross_value,
+        "commission_percentage": commission_pct,
+        "commission_amount": commission_amount,
+        "net_payable": net_payable,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "has_bulk_append": True,
+    }
+    await db.retailer_invoices.update_one({"id": existing_inv["id"]}, {"$set": update_set})
+    return {
+        "id": existing_inv["id"],
+        "invoice_number": existing_inv.get("invoice_number"),
+        "net_payable": net_payable,
+        "final_payable": net_payable,
+        "appended": True,
+    }
+
+
+
 @router.post("/retailer-indents/bulk-dispatch-invoice")
 async def bulk_dispatch_and_invoice(
     input: BulkDispatchInvoiceInput,
@@ -2114,19 +2247,52 @@ async def bulk_dispatch_and_invoice(
     # only touched once per bulk request.
     plans_today = await db.dispatch_plans.find({"plan_date": dispatch_day}, {"_id": 0}).to_list(5000)
 
-    # Hard-block guard: if ANY product in today's dispatch planning is
-    # unresolved (planned_total_qty is 0/blank AND it hasn't been marked
-    # "Not available"), refuse the whole bulk run so the admin knows to
-    # finish the plan first. User ask (14 Feb 2026).
+    # Pre-build the set of (retailer_id, product_id) pairs coming from
+    # active indents in THIS bulk request. The "please enter quantity"
+    # check and the per-retailer plan loop both use this to ignore stale
+    # plan lines whose retailer no longer has the product on an active
+    # indent for the date. Feb 2026.
+    requested_indents: list[dict] = await db.retailer_indents.find(
+        {"id": {"$in": list(input.indent_ids)}, "indent_date": dispatch_day},
+        {"_id": 0, "id": 1, "retailer_id": 1, "items": 1},
+    ).to_list(5000)
+    # (retailer_id, product_id) with qty > 0 in an active indent in the request.
+    active_rid_pid: set[tuple[str, str]] = set()
+    indent_products_by_retailer: dict[str, set[str]] = {}
+    request_products: set[str] = set()
+    for idnt in requested_indents:
+        rid = idnt.get("retailer_id") or ""
+        if not rid:
+            continue
+        for it in (idnt.get("items") or []):
+            pid = it.get("product_id") or ""
+            if not pid:
+                continue
+            qty = float(it.get("quantity") or 0)
+            if qty <= 0:
+                continue
+            active_rid_pid.add((rid, pid))
+            indent_products_by_retailer.setdefault(rid, set()).add(pid)
+            request_products.add(pid)
+
+    # Hard-block guard: only check products that appear (quantity > 0) in
+    # ACTIVE indents for the retailers included in this bulk request.
+    # A plan doc with 0 qty for a product nobody has on their indent today
+    # no longer blocks Bulk Invoice; a product that IS on an indent but
+    # whose plan line has 0 qty (and isn't marked "Not available") still
+    # does. User ask, Feb 2026.
     unresolved_products: list[str] = []
     for p in plans_today:
+        pid = p.get("product_id") or ""
+        if not pid or pid not in request_products:
+            continue  # product not on any active indent in this bulk run
         if p.get("not_available"):
             continue
         variants = p.get("variants") or []
         planned_total = sum(float(v.get("planned_qty") or 0) for v in variants) if variants \
             else float(p.get("planned_total_qty") or 0)
         if planned_total <= 0:
-            unresolved_products.append(p.get("product_name") or p.get("product_id") or "?")
+            unresolved_products.append(p.get("product_name") or pid or "?")
     if unresolved_products:
         # De-dupe while preserving order so the error is stable.
         seen = set()
@@ -2195,13 +2361,20 @@ async def bulk_dispatch_and_invoice(
         #    variant ("Pieces", "Packets", "50 gm Packet", multi-variant
         #    indents), so matching by variant_name would silently drop valid
         #    plan rows (iteration_91 HIGH bug).
+        #
+        # We ALSO skip plan entries whose product isn't on this retailer's
+        # active indent on this date — those lines are now considered
+        # stale (the indent was edited/deleted). Feb 2026 user ask.
         plan_entries: list[dict] = []
+        retailer_indent_pids = indent_products_by_retailer.get(retailer_id, set())
         for p in plans_today:
             if p.get("not_available"):
                 continue
             pid = p.get("product_id") or ""
             if not pid:
                 continue
+            if pid not in retailer_indent_pids:
+                continue  # stale plan line, no longer on this retailer's indent
             for r in (p.get("retailers") or []):
                 if r.get("retailer_id") != retailer_id:
                     continue
@@ -2401,7 +2574,23 @@ async def bulk_dispatch_and_invoice(
                 selected_items=invoice_items,
                 remarks="Bulk invoice via Zone Bulk Invoice",
             )
-            invoice_res = await create_retailer_invoice(invoice_input, current_user)
+            # One-invoice-per-retailer-per-date (Feb 2026, user ask stays
+            # unchanged). If this retailer already has an invoice for
+            # `dispatch_day`, we APPEND the new dispatch's items to it and
+            # re-stamp the totals instead of creating a second invoice.
+            # Lets the second same-day indent land on the same invoice.
+            # Invoice_date is stored as an ISO datetime string, so we match
+            # by prefix to catch both plain YYYY-MM-DD and full timestamp.
+            existing_inv = await db.retailer_invoices.find_one(
+                {"retailer_id": retailer_id, "invoice_date": {"$regex": f"^{dispatch_day}"}},
+                {"_id": 0},
+            )
+            if existing_inv:
+                invoice_res = await _append_dispatch_to_invoice(
+                    existing_inv, dispatch_id, invoice_items, retailer_id,
+                )
+            else:
+                invoice_res = await create_retailer_invoice(invoice_input, current_user)
             results.append({
                 "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
                 "status": "success",

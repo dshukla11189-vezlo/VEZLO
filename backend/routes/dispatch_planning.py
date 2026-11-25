@@ -708,7 +708,65 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
         )
         saved += 1 if (result.upserted_id or result.modified_count) else 0
 
+    # Orphan cleanup pass (user ask, Feb 2026): any dispatch_plans doc on
+    # this date whose retailers list contains entries for retailers who
+    # don't have that product on an active indent any more is tidied so
+    # Bulk Invoice doesn't block on a stale plan. Products referenced by
+    # ANY active indent on this date are kept.
+    try:
+        await _cleanup_orphan_plan_retailers(plan_date=input.date)
+    except Exception:
+        import logging as _lg
+        _lg.exception("dispatch_plans orphan cleanup failed")
+
     return {"success": True, "saved": saved, "total": len(input.products)}
+
+
+async def _cleanup_orphan_plan_retailers(plan_date: str):
+    """Walk every dispatch_plans doc on `plan_date` and drop any retailer
+    entry that no longer maps to that retailer having this product with
+    qty>0 in an active indent on the same date. Plan docs where no
+    retailer is left and that are NOT flagged `not_available` are kept
+    (they can still carry planning metadata). Idempotent. Feb 2026."""
+    # Build (retailer_id, product_id, variant_id) set from active indents.
+    active = set()
+    product_active = set()
+    async for idnt in db.retailer_indents.find(
+        {"indent_date": plan_date},
+        {"_id": 0, "retailer_id": 1, "items": 1},
+    ):
+        rid = idnt.get("retailer_id")
+        if not rid:
+            continue
+        for it in (idnt.get("items") or []):
+            pid = it.get("product_id") or ""
+            if not pid:
+                continue
+            qty = float(it.get("quantity") or 0)
+            if qty <= 0:
+                continue
+            active.add((rid, pid, it.get("variant_id") or ""))
+            product_active.add(pid)
+
+    plans = await db.dispatch_plans.find(
+        {"plan_date": plan_date},
+        {"_id": 0, "product_id": 1, "retailers": 1, "not_available": 1},
+    ).to_list(5000)
+    now = datetime.now(timezone.utc).isoformat()
+    for p in plans:
+        pid = p.get("product_id") or ""
+        retailers = list(p.get("retailers") or [])
+        keep = []
+        for r in retailers:
+            rid = r.get("retailer_id") or ""
+            vid = r.get("variant_id") or ""
+            if (rid, pid, vid) in active:
+                keep.append(r)
+        if len(keep) != len(retailers):
+            await db.dispatch_plans.update_one(
+                {"plan_date": plan_date, "product_id": pid},
+                {"$set": {"retailers": keep, "updated_at": now}},
+            )
 
 
 @router.get("/dispatch-plans/for-retailer")

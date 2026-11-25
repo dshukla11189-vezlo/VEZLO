@@ -440,6 +440,10 @@ export default function RetailerOrders() {
   // currently-open dropdown row index.
   const [dispatchVariantSearch, setDispatchVariantSearch] = useState({});
   const [dispatchVariantOpenIndex, setDispatchVariantOpenIndex] = useState(null);
+  // Mirror state for the per-row PRODUCT picker. Only used on rows added
+  // via "+ Add any variant" where product_id starts empty. Feb 2026.
+  const [dispatchProductSearch, setDispatchProductSearch] = useState({});
+  const [dispatchProductOpenIndex, setDispatchProductOpenIndex] = useState(null);
 
   // "Add uninvoiced item" picker - shows every dispatch plan line for the
   // current dispatch date that still has remaining qty (across every
@@ -5330,7 +5334,10 @@ export default function RetailerOrders() {
   // with a specific resolution ('separate' | 'append'). Keeping it as a
   // closure captures the current indentForm so the dialog never drifts
   // from the values the user already typed. Task B.2 Feb 2026.
+  const [existingIndentSubmitting, setExistingIndentSubmitting] = useState(false);
   const _submitIndent = async ({ conflict_resolution }) => {
+    if (existingIndentSubmitting) return;  // guard against double click
+    if (conflict_resolution) setExistingIndentSubmitting(true);
     try {
       if (editingIndent) {
         await api.put(`/api/retailer-indents/${editingIndent.id}`, {
@@ -5373,6 +5380,8 @@ export default function RetailerOrders() {
       } else {
         toast.error(typeof detail === 'string' ? detail : (detail?.message || 'Failed to save indent'));
       }
+    } finally {
+      setExistingIndentSubmitting(false);
     }
   };
 
@@ -8969,7 +8978,19 @@ export default function RetailerOrders() {
     try {
       const d = dispatchForm.dispatch_date || getISTDate();
       const res = await api.get(`/api/dispatch-plans/uninvoiced-for-date?date=${d}`);
-      setUninvoicedPlanLines(res.data?.lines || []);
+      const rawLines = res.data?.lines || [];
+      // Filter out lines that the staff has already added to this dispatch
+      // form (so re-opening the picker never shows the same line twice).
+      // A line is "already added" when a from_plan_line row for the same
+      // product_id + variant_id + source_plan_retailer_id is in the items.
+      const addedKeys = new Set(
+        (dispatchForm.items || [])
+          .filter(it => it.from_plan_line)
+          .map(it => `${it.product_id}|${it.variant_id || ''}|${it.source_plan_retailer_id || ''}`)
+      );
+      setUninvoicedPlanLines(
+        rawLines.filter(l => !addedKeys.has(`${l.product_id}|${l.variant_id || ''}|${l.source_retailer_id}`))
+      );
     } catch (err) {
       toast.error('Failed to load uninvoiced plan lines');
       setUninvoicedPlanLines([]);
@@ -9041,6 +9062,14 @@ export default function RetailerOrders() {
     
     if (itemsWithQty.some(item => !item.mrp || item.mrp <= 0)) {
       toast.error('MRP is mandatory for all dispatched items');
+      return;
+    }
+
+    // Reject rows that were added via "+ Add any variant" but never had a
+    // product picked. Without this guard we would POST items with
+    // product_id='' and the backend would 500 on the follow-up cap check.
+    if (itemsWithQty.some(item => !item.product_id)) {
+      toast.error('Pick a product for every row before saving');
       return;
     }
 
@@ -22238,6 +22267,7 @@ export default function RetailerOrders() {
                   type="button"
                   variant="outline"
                   onClick={() => setExistingIndentWarning(null)}
+                  disabled={existingIndentSubmitting}
                   data-testid="existing-indent-cancel-btn"
                 >
                   Cancel
@@ -22246,17 +22276,19 @@ export default function RetailerOrders() {
                   type="button"
                   variant="outline"
                   onClick={() => _submitIndent({ conflict_resolution: 'append' })}
+                  disabled={existingIndentSubmitting}
                   data-testid="existing-indent-append-btn"
                 >
-                  Add to existing
+                  {existingIndentSubmitting ? 'Saving...' : 'Add to existing'}
                 </Button>
                 <Button
                   type="button"
                   className="bg-[#14532D]"
                   onClick={() => _submitIndent({ conflict_resolution: 'separate' })}
+                  disabled={existingIndentSubmitting}
                   data-testid="existing-indent-separate-btn"
                 >
-                  Create separate indent
+                  {existingIndentSubmitting ? 'Saving...' : 'Create separate indent'}
                 </Button>
               </div>
             </div>
@@ -22439,7 +22471,55 @@ export default function RetailerOrders() {
                           <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''} ${item.plan_stranded ? 'bg-orange-50' : ''} ${item.from_plan_line ? 'bg-amber-50/70' : ''}`}>
                             <td className="p-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span>{getProductName(item)}</span>
+                                {item.product_id ? (
+                                  <span>{getProductName(item)}</span>
+                                ) : (
+                                  // Blank row added via "+ Add any variant": show a
+                                  // product search dropdown so the admin can actually
+                                  // pick what to dispatch. Reuses the products list
+                                  // already loaded for the indent modal. Feb 2026.
+                                  <div className="relative w-56" data-testid={`dispatch-product-picker-${index}`}>
+                                    <Input
+                                      type="text"
+                                      placeholder="Pick a product..."
+                                      value={dispatchProductSearch[index] ?? ''}
+                                      onChange={(e) => setDispatchProductSearch(prev => ({ ...prev, [index]: e.target.value }))}
+                                      onFocus={() => setDispatchProductOpenIndex(index)}
+                                      onBlur={() => setTimeout(() => setDispatchProductOpenIndex(cur => (cur === index ? null : cur)), 180)}
+                                      className="h-8 text-xs"
+                                      data-testid={`dispatch-product-search-${index}`}
+                                    />
+                                    {dispatchProductOpenIndex === index && (
+                                      <div className="absolute z-20 mt-1 left-0 right-0 bg-white border rounded shadow-lg max-h-56 overflow-y-auto text-xs">
+                                        {(products || [])
+                                          .filter(p => {
+                                            const q = (dispatchProductSearch[index] || '').trim().toLowerCase();
+                                            if (!q) return true;
+                                            return (p.name || '').toLowerCase().includes(q);
+                                          })
+                                          .slice(0, 50)
+                                          .map(p => (
+                                            <div
+                                              key={p.id}
+                                              className="px-2 py-1.5 hover:bg-amber-50 cursor-pointer border-b last:border-b-0"
+                                              onMouseDown={() => {
+                                                setDispatchForm(prev => {
+                                                  const items = [...prev.items];
+                                                  items[index] = { ...items[index], product_id: p.id, product_name: p.name };
+                                                  return { ...prev, items };
+                                                });
+                                                setDispatchProductSearch(prev => ({ ...prev, [index]: '' }));
+                                                setDispatchProductOpenIndex(null);
+                                              }}
+                                              data-testid={`dispatch-product-option-${index}-${p.id}`}
+                                            >
+                                              {p.name}
+                                            </div>
+                                          ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                                 {item.from_plan_line && (
                                   <span
                                     className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-900 border border-amber-400"

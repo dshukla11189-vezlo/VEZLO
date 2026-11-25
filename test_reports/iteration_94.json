@@ -1,0 +1,37 @@
+{
+  "summary": "Frontend-only E2E test (backend skipped as requested) of Task A (dispatch modal: Add uninvoiced item picker + Add any variant) and Task B (safe indent create/edit: editingIndent reset, existing-indent warning dialog, separate/append, Multiple indents badge). Tested as admin on 1920x1080 with test indents on 2027-05-01 for Bagwan Fruit Shop, Baner. All 8 requested flows pass. One functional gap: the blank row added by '+ Add any variant' has no product picker.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Dispatch modal - '+ Add any variant' blank row", "issue": "The blank row it adds has no product selector. The Product cell is plain text (getProductName(item)), so it stays empty. The variant dropdown uses getSortedVariantsForDispatch(item.product_id='') to list options, so the admin cannot pick 'any product + variant' as the tooltip says. submitDispatchForm only filters on supplied_qty > 0 and MRP, so a blank row with qty and MRP filled would be sent with product_id=''.", "selector": "[data-testid='dispatch-add-any-variant-btn']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/tests/setup_iter94.py"],
+  "action_items": [
+    "Add a product search/select to dispatch rows that have no product_id, such as rows added by '+ Add any variant'. Also make submitDispatchForm block or ignore rows that have no product_id.",
+    "(Minor) The 'Add to existing' and 'Create separate indent' buttons in existing-indent-warning-dialog have no loading or disabled state, so a double click can send two POSTs. For 'separate', that creates two duplicate indents.",
+    "(Minor) openUninvoicedPlanPicker fetches the lines again every time it opens, so lines already added to the dispatch form show up again and can be added twice. Filter out lines already in dispatchForm.items (from_plan_line + product/variant/source_retailer)."
+  ],
+  "critical_code_review_comments": [
+    "RetailerOrders.js is about 26.5k lines. It should be split up: the indent modal, dispatch modal, plan picker and warning dialog would make good separate components.",
+    "The indent-row Edit button has no data-testid (the Dispatch and Delete buttons do). Add one, e.g. edit-indent-btn-<id>.",
+    "Indent modal close X, Cancel and 'New Indent' all correctly call setEditingIndent(null) + resetIndentForm(). resetIndentForm also clears editingIndent itself."
+  ],
+  "updated_files": ["/app/tests/setup_iter94.py"],
+  "success_rate": {"backend": "N/A (skipped per request)", "frontend": "100% of requested flows (8/8); 1 extra functional gap found"},
+  "seed_data_creation": "Created 2 indents for Bagwan Fruit Shop, Baner on 2027-05-01 (b277f193..., 2eb3749a...). Deleted both through the API (soft delete) after the tests. No dispatch was saved, so plan lines on 2026-09-23 were only read and not changed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login: POST /api/auth/login with {identifier, password}. Playwright clicks on the RetailerOrders page need no_wait_after=True, otherwise they hang on 'waiting for scheduled navigations'. Container date is 2026-11-25. Dispatch plans exist on 2026-09-23 (434 uninvoiced lines) and 2026-10-17 (2). To get picker data, change the dispatch-modal date to 2026-09-23. Filter the indents list with the From/To date inputs (placeholder 'From date'/'To date') and then click Apply. The append flow appends to the first existing indent (oldest).",
+  "test_flows_verified": [
+    "Dispatch modal: '+ Add uninvoiced item' and '+ Add any variant' are visible and enabled",
+    "'+ Add any variant' adds a row (1 -> 2 rows)",
+    "Picker opens; empty state for today's date; X closes it; with date 2026-09-23 it lists 434 rows; search 'apple' gives 9 rows, all matching; nonsense search gives 0; '+ Add' adds a row with a FROM PLAN LINE chip (plan-line-chip-2), qty and MRP prefilled, Done checked, and removes that line from the picker; Done closes the picker; MOVE ON SAVE tag shows for other retailers",
+    "Indent modal: New -> X -> New shows 'Create Indent for Retailer'; Edit shows 'Edit Indent' -> X -> New shows Create with an empty retailer; Edit -> Cancel -> New shows Create",
+    "Second indent on the same date shows the warning dialog with the existing indent table and Cancel/Add to existing/Create separate indent. Cancel keeps the indent modal open",
+    "Create separate: 2 rows, both with the 'Multiple indents (2)' badge",
+    "Add to existing: toast 'Appended 1 item(s) to existing indent.'; still 2 rows; the first indent's items go from 1 to 2 (checked via API); an indent_revisions snapshot was written"
+  ]
+}

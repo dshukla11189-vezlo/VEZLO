@@ -1,5 +1,25 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Feb 2026) — Safe indent create/edit (Task B)
+- **Frontend reset of editing state**: `resetIndentForm` now also clears `editingIndent` and the `existingIndentWarning`. The `New Indent` button, Cancel, and the X closer all re-run this reset so the next open always creates a FRESH record. Fixes a bug where editing then re-opening the modal could send a PUT-style payload for a new indent.
+- **Backend 409 warning instead of silent upsert**: `POST /api/retailer-indents` and the field-team equivalent (`routes/field_team.py`) no longer replace an existing indent's items when the same (retailer, date) already has one. They return `409` with `detail={code:'existing_indents_warning', message, existing_indents:[...]}`. The retailer self-resubmit path keeps the legacy upsert so the mobile portal flow is unchanged.
+- **Three resolutions**: The client retries with `conflict_resolution` = `"separate"` (insert alongside), `"append"` (extend items on the first existing indent) or nothing (cancel). Model field added to `RetailerIndentCreate`.
+- **Multiple indents badge**: Indent list row shows a rose `Multiple indents (N)` chip when a `(retailer, indent_date)` pair has >1 record. Count built via `useMemo` on `indents`.
+- **Revision history**: New `indent_revisions` collection. Snapshots previous items every time items are replaced (update endpoint, retailer resubmit, field-team upsert, append). `_save_indent_revision` helper, non-fatal on failure.
+- **Bulk Invoice**: Per-indent dispatch guard replaced the per-(retailer, date) invoice guard so a second same-day indent still gets dispatched + invoiced.
+- **Tests**: `backend/tests/test_safe_indent_create.py` (5 tests, all pass) covers warning dialog, separate/append flows, revision snapshot, and bulk-invoice-for-both.
+
+## Recent (Feb 2026) — Admin dispatch modal: uninvoiced plan picker & per-variant cap (Task A)
+- **`+ Add uninvoiced item`**: new button inside the dispatch modal opens a picker (`showUninvoicedPlanPicker`) listing every `dispatch_plans` line with remaining qty for the dispatch date, across ALL retailers. Each pick adds a row to the dispatch form carrying `from_plan_line=true` + `source_plan_retailer_id` so the backend knows it's a plan-borrow line. Lines already added are filtered out when the picker re-opens.
+- **`+ Add any variant`**: adds a blank row. The Product cell renders an inline product search dropdown (`dispatchProductSearch` / `dispatchProductOpenIndex` state) when `product_id` is empty. Submit rejects rows that still have no product picked.
+- **Backend endpoint**: new `GET /api/dispatch-plans/uninvoiced-for-date?date=YYYY-MM-DD` in `routes/dispatch_planning.py` returns `{lines: [{product_id, product_name, variant_id, variant_name, mrp, planned_qty, dispatched_qty, remaining_qty, source_retailer_id, source_retailer_name}]}`. Supplied qty counts BOTH direct retailer supply AND plan-line rows on other retailers' dispatches (de-duplicated via `source_plan_retailer_id`).
+- **Follow-up dispatch cap** is now per `(product_id, variant_id)` not just product. `_order_remaining_by_product_variant` builds the new map; `_enforce_followup_dispatch_limits` splits incoming items into `plan_items` (go through `_enforce_plan_line_caps`) and `normal_items` (go through the strict per-variant indent cap).
+- **Plan-line reassignment**: After a successful dispatch create, `_reassign_plan_lines_to_receiving_retailer` moves the matching `dispatch_plans.retailers` entry from the source retailer to the receiving retailer. Non-fatal — a reassignment failure never rolls back the dispatch.
+- **Indent retailer change**: `_reassign_plan_lines_on_retailer_change` walks every `dispatch_plans` doc on the indent date and migrates every entry owned by the old retailer to the new retailer.
+- **Models**: `RetailerDispatchItem` gained `from_plan_line`, `source_plan_retailer_id`, `source_plan_variant_id`, `source_plan_variant_name`.
+- **Tests**: `backend/tests/test_followup_dispatch_per_variant.py` (6 tests, all pass) covers per-variant cap, plan-line bypass, plan-line cap, plan-line move, indent retailer change move, and the new endpoint.
+- **Frontend E2E** (testing agent iteration 94): 8 flows verified. Three minor follow-ups actioned (product picker on blank row, disabled state on warning dialog, picker re-open filter).
+
 ## Recent (Feb 2026) — Retailer modal: delivery-route hints
 Two new optional fields on the retailer create/edit modal, used by the route-plan builder for day-of delivery ordering (sequence num wins; fallback to the "after" hint).
 - **Delivery Route Sequence Num** — integer 1-100, blank by default. Sending `0` or empty clears it on update.

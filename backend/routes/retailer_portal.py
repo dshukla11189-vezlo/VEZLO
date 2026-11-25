@@ -758,6 +758,38 @@ async def get_retailer_indents(
     
     return indents
 
+
+async def _save_indent_revision(
+    indent_id: str,
+    previous_items: list,
+    new_items: list,
+    current_user: dict,
+    reason: str,
+):
+    """Persist a snapshot of an indent's items BEFORE they get replaced.
+    One row per revision in `indent_revisions`. Non-fatal: a failure to log
+    must never block the indent write. Task B.4 (Feb 2026)."""
+    try:
+        await db.indent_revisions.insert_one({
+            "id": str(uuid.uuid4()),
+            "indent_id": indent_id,
+            "revised_at": datetime.now(timezone.utc).isoformat(),
+            "revised_by": current_user.get("user_id"),
+            "revised_by_role": current_user.get("role"),
+            "revised_by_name": current_user.get("name") or current_user.get("email") or current_user.get("user_id"),
+            "previous_items": previous_items,
+            "new_items": new_items,
+            "previous_item_count": len(previous_items),
+            "new_item_count": len(new_items),
+            "previous_total_qty": sum(float(i.get("quantity") or 0) for i in previous_items),
+            "new_total_qty": sum(float(i.get("quantity") or 0) for i in new_items),
+            "reason": reason,
+        })
+    except Exception:
+        import logging as _lg
+        _lg.exception("indent revision save failed for %s", indent_id)
+
+
 @router.post("/retailer-indents")
 async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict = Depends(get_current_user)):
     # Get packagings for variant lookup
@@ -804,25 +836,27 @@ async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict
         indent_date_str = str(input.indent_date)[:10]
 
     # -------------------------------------------------------------------
-    # DE-DUP: One indent per (retailer, date).
-    # If an indent already exists for this retailer + date:
-    #   * status == "pending"           -> UPSERT (replace items, keep id,
-    #                                       created_at; log to revision history)
-    #   * status in {"partial",
-    #                 "dispatched",
-    #                 "invoiced",
-    #                 "completed"}       -> 409: "Order already dispatched
-    #                                       for the selected date. Select a
-    #                                       new date and create order."
+    # DE-DUP: One indent per (retailer, date) — but no more silent replace.
+    # Task B.2 (Feb 2026):
+    #   * status in {"partial","dispatched","invoiced","completed"} ->
+    #       409 (hard block, unchanged).
+    #   * any other existing indent -> 409 "existing_indents_warning" and
+    #       the staff must retry with conflict_resolution:
+    #         "separate" -> insert a NEW indent alongside the existing
+    #         "append"   -> extend the existing indent's items, no replace
+    #   * If the retailer re-submits their own pending indent AND no
+    #     resolution was supplied, we still upsert (keeps mobile portal
+    #     flow unchanged). Admins/staff always get the warning so a double
+    #     click never wipes an earlier draft.
     # -------------------------------------------------------------------
-    existing = await db.retailer_indents.find_one({
+    existing_docs = await db.retailer_indents.find({
         "retailer_id": retailer_id,
         "indent_date": indent_date_str,
-    })
-    if existing:
-        locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
-        existing_status = (existing.get("status") or "").lower()
-        if existing_status in locked_statuses:
+    }, {"_id": 0}).to_list(50)
+    # Locked statuses block ALL paths including append/separate.
+    locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
+    for existing in existing_docs:
+        if (existing.get("status") or "").lower() in locked_statuses:
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -831,63 +865,149 @@ async def create_retailer_indent(input: RetailerIndentCreate, current_user: dict
                 ),
             )
 
-        # Pending indent - replace items in-place (upsert).
-        prev_items = existing.get("items") or []
-        rev_history = list(existing.get("revision_history") or [])
-        rev_history.append({
-            "revised_at": datetime.now(timezone.utc).isoformat(),
-            "revised_by": current_user["user_id"],
-            "revised_by_role": current_user["role"],
-            "revised_by_name": current_user.get("name") or current_user.get("email") or current_user["user_id"],
-            "previous_item_count": len(prev_items),
-            "new_item_count": len(resolved_items),
-            "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
-            "new_total_qty": sum(float(i.get("quantity") or 0) for i in resolved_items),
-            "reason": "upsert_from_create_endpoint",
-        })
+    resolution = (input.conflict_resolution or "").lower().strip() or None
 
-        update_set = {
-            "items": resolved_items,
-            "remarks": input.remarks or existing.get("remarks", ""),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "updated_by": current_user["user_id"],
-            "updated_by_role": current_user["role"],
-            "is_revised": True,
-            "last_revised_on": datetime.now(timezone.utc).isoformat(),
-            "last_revised_by": current_user["user_id"],
-            "last_revised_by_role": current_user["role"],
-            "last_revised_by_name": (
-                current_user.get("name") or current_user.get("email") or current_user["user_id"]
-            ),
-            "revision_history": rev_history,
-        }
-        # Unified "last modified by" marker shown on the admin/staff order list.
-        from dependencies import build_modified_marker
-        update_set.update(await build_modified_marker(current_user))
-
-        # OWNERSHIP TRANSFER on retailer re-submit.
-        # If a retailer re-opens and re-submits an existing indent (typically an
-        # auto-generated one) they are taking ownership - even a no-op re-submit
-        # counts. Downstream badges/reporting should reflect "Generated by Retailer".
-        # (Admin/staff/field-team upserts do NOT flip the origin flags - see the
-        # FT endpoint for the field-team equivalent if we ever want it there.)
-        if current_user["role"] == "retailer":
-            update_set["created_by_retailer"] = True
-            update_set["created_by_role"] = "retailer"
-            update_set["is_auto_generated"] = False
-
-        await db.retailer_indents.update_one(
-            {"id": existing["id"]},
-            {"$set": update_set},
+    if existing_docs:
+        # Retailer re-submitting their own pending indent: keep the legacy
+        # upsert behaviour so the retailer app's "save draft" flow still
+        # works. Everyone else must pick a resolution.
+        is_retailer_self_resubmit = (
+            current_user["role"] == "retailer"
+            and len(existing_docs) == 1
+            and (existing_docs[0].get("status") or "").lower() == "pending"
+            and not resolution
         )
-        return {
-            "id": existing["id"],
-            "wasUpdate": True,
-            "previous_status": existing.get("status", "pending"),
-            "message": "Existing indent updated for this date.",
-        }
 
-    # No existing indent - INSERT new.
+        if not is_retailer_self_resubmit and not resolution:
+            # Surface the conflict so the UI can prompt the staff.
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "existing_indents_warning",
+                    "message": (
+                        f"{retailer.get('company_name') or retailer.get('name') or 'This retailer'} "
+                        f"already has {len(existing_docs)} indent(s) for {indent_date_str}. "
+                        "Pick 'Create separate indent', 'Add to existing' or Cancel."
+                    ),
+                    "existing_indents": [
+                        {
+                            "id": ex.get("id"),
+                            "status": ex.get("status"),
+                            "item_count": len(ex.get("items") or []),
+                            "total_qty": sum(float(i.get("quantity") or 0) for i in (ex.get("items") or [])),
+                            "created_at": ex.get("created_at"),
+                        }
+                        for ex in existing_docs
+                    ],
+                },
+            )
+
+        if resolution == "append":
+            # Append-only: extend the FIRST existing indent's items with
+            # the new ones. Previous items are preserved in-place and
+            # also saved as an indent_revisions row.
+            target = existing_docs[0]
+            prev_items = list(target.get("items") or [])
+            merged_items = prev_items + resolved_items
+            await _save_indent_revision(
+                indent_id=target["id"],
+                previous_items=prev_items,
+                new_items=merged_items,
+                current_user=current_user,
+                reason="append_from_same_day",
+            )
+            rev_history = list(target.get("revision_history") or [])
+            rev_history.append({
+                "revised_at": datetime.now(timezone.utc).isoformat(),
+                "revised_by": current_user["user_id"],
+                "revised_by_role": current_user["role"],
+                "revised_by_name": current_user.get("name") or current_user.get("email") or current_user["user_id"],
+                "previous_item_count": len(prev_items),
+                "new_item_count": len(merged_items),
+                "reason": "append_from_same_day",
+            })
+            update_set = {
+                "items": merged_items,
+                "remarks": input.remarks or target.get("remarks", ""),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_by": current_user["user_id"],
+                "updated_by_role": current_user["role"],
+                "is_revised": True,
+                "last_revised_on": datetime.now(timezone.utc).isoformat(),
+                "last_revised_by": current_user["user_id"],
+                "last_revised_by_role": current_user["role"],
+                "last_revised_by_name": (
+                    current_user.get("name") or current_user.get("email") or current_user["user_id"]
+                ),
+                "revision_history": rev_history,
+            }
+            from dependencies import build_modified_marker
+            update_set.update(await build_modified_marker(current_user))
+            await db.retailer_indents.update_one({"id": target["id"]}, {"$set": update_set})
+            return {
+                "id": target["id"],
+                "wasAppend": True,
+                "message": f"Appended {len(resolved_items)} item(s) to existing indent.",
+            }
+
+        if resolution == "separate":
+            # Fall through to INSERT below - a brand-new indent alongside
+            # the existing one. Multiple indents per (retailer, date) is
+            # now a supported state.
+            pass
+        elif is_retailer_self_resubmit:
+            # Retailer app upsert - legacy behaviour preserved. Save the
+            # previous items to revision history before overwriting.
+            existing = existing_docs[0]
+            prev_items = list(existing.get("items") or [])
+            await _save_indent_revision(
+                indent_id=existing["id"],
+                previous_items=prev_items,
+                new_items=resolved_items,
+                current_user=current_user,
+                reason="retailer_resubmit",
+            )
+            rev_history = list(existing.get("revision_history") or [])
+            rev_history.append({
+                "revised_at": datetime.now(timezone.utc).isoformat(),
+                "revised_by": current_user["user_id"],
+                "revised_by_role": current_user["role"],
+                "revised_by_name": current_user.get("name") or current_user.get("email") or current_user["user_id"],
+                "previous_item_count": len(prev_items),
+                "new_item_count": len(resolved_items),
+                "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
+                "new_total_qty": sum(float(i.get("quantity") or 0) for i in resolved_items),
+                "reason": "retailer_resubmit",
+            })
+            update_set = {
+                "items": resolved_items,
+                "remarks": input.remarks or existing.get("remarks", ""),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "updated_by": current_user["user_id"],
+                "updated_by_role": current_user["role"],
+                "is_revised": True,
+                "last_revised_on": datetime.now(timezone.utc).isoformat(),
+                "last_revised_by": current_user["user_id"],
+                "last_revised_by_role": current_user["role"],
+                "last_revised_by_name": (
+                    current_user.get("name") or current_user.get("email") or current_user["user_id"]
+                ),
+                "revision_history": rev_history,
+                "created_by_retailer": True,
+                "created_by_role": "retailer",
+                "is_auto_generated": False,
+            }
+            from dependencies import build_modified_marker
+            update_set.update(await build_modified_marker(current_user))
+            await db.retailer_indents.update_one({"id": existing["id"]}, {"$set": update_set})
+            return {
+                "id": existing["id"],
+                "wasUpdate": True,
+                "previous_status": existing.get("status", "pending"),
+                "message": "Existing indent updated for this date.",
+            }
+
+    # No existing indent OR resolution='separate' - INSERT a new row.
     indent = RetailerIndent(
         retailer_id=retailer_id,
         retailer_name=retailer.get("company_name") or retailer.get("name", "Unknown"),
@@ -1004,8 +1124,38 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
     # Stamp the "last modified by" marker so admin/staff can see who touched it
     from dependencies import build_modified_marker
     update_data.update(await build_modified_marker(current_user))
-    
+
+    # Task B.4 (Feb 2026): before overwriting items, snapshot the previous
+    # items into indent_revisions so a wrong edit can be audited / rolled
+    # back. Non-fatal.
+    await _save_indent_revision(
+        indent_id=indent_id,
+        previous_items=list(existing.get("items") or []),
+        new_items=new_items,
+        current_user=current_user,
+        reason="update_endpoint",
+    )
+
     await db.retailer_indents.update_one({"id": indent_id}, {"$set": update_data})
+
+    # When an indent's retailer changes, move that retailer's share of every
+    # dispatch_plan doc on the same date over to the new retailer so the
+    # planning view stays aligned with the order. Non-fatal: a move failure
+    # must never block the indent update. Feb 2026.
+    try:
+        old_rid = existing.get("retailer_id")
+        if old_rid and new_retailer_id and old_rid != new_retailer_id:
+            plan_date = update_data["indent_date"]
+            await _reassign_plan_lines_on_retailer_change(
+                plan_date=plan_date,
+                old_retailer_id=old_rid,
+                new_retailer_id=new_retailer_id,
+                new_retailer_name=new_retailer_name,
+            )
+    except Exception:
+        import logging as _lg
+        _lg.exception("plan-line reassignment on indent retailer change failed")
+
     return {"id": indent_id, "message": "Indent updated successfully", "new_status": new_status}
 
 
@@ -1393,6 +1543,47 @@ async def _reject_recent_identical_dispatch(input: RetailerDispatchCreate):
 _QTY_EPS = 1e-6
 
 
+def _order_remaining_by_product_variant(indent: dict, dispatches: list) -> dict:
+    """Return per-(product, variant) ordered / dispatched / remaining.
+
+    The follow-up dispatch cap used to roll qty up per product so a staff
+    could substitute 500g for 1kg on the second dispatch. The new policy
+    (Feb 2026) locks the cap to the exact (product_id, variant_id) pair:
+    if the indent asks for 10kg of 500g and 5kg of 1kg, the second dispatch
+    can only top up each variant's own shortage. Items added from an
+    uninvoiced plan line are handled separately in the caller and bypass
+    this map entirely.
+    """
+    prods = {}
+    for it in indent.get("items", []) or []:
+        pid = it.get("product_id")
+        if not pid:
+            continue
+        vid = it.get("variant_id") or ""
+        key = (pid, vid)
+        p = prods.setdefault(key, {
+            "product_id": pid,
+            "variant_id": vid,
+            "product_name": it.get("product_name") or "",
+            "variant_name": it.get("variant_name") or "",
+            "ordered": 0.0, "open_ordered": 0.0, "dispatched": 0.0,
+        })
+        qty = float(it.get("quantity") or 0)
+        p["ordered"] += qty
+        if not it.get("marked_done"):
+            p["open_ordered"] += qty
+    for d in dispatches:
+        for it in d.get("items", []) or []:
+            pid = it.get("product_id")
+            vid = it.get("variant_id") or ""
+            key = (pid, vid)
+            if key in prods:
+                prods[key]["dispatched"] += float(it.get("supplied_qty") or 0)
+    for p in prods.values():
+        p["remaining"] = max(0.0, min(p["ordered"] - p["dispatched"], p["open_ordered"]))
+    return prods
+
+
 def _order_remaining_by_product(indent: dict, dispatches: list) -> dict:
     prods = {}
     for it in indent.get("items", []) or []:
@@ -1422,18 +1613,33 @@ async def _enforce_followup_dispatch_limits(input: RetailerDispatchCreate):
     indent = await db.retailer_indents.find_one({"id": input.indent_id}, {"_id": 0})
     if not indent:
         return  # the normal 404 happens later
-    prods = _order_remaining_by_product(indent, existing)
+
+    # Items that came from an uninvoiced plan line bypass the per-(product,
+    # variant) indent cap and are checked against their plan's remaining qty
+    # in `_enforce_plan_line_caps` instead. Everything else goes through the
+    # strict per-(product, variant) check below.
+    plan_items = [it for it in input.items if getattr(it, "from_plan_line", False)]
+    normal_items = [it for it in input.items if not getattr(it, "from_plan_line", False)]
+
+    await _enforce_plan_line_caps(input, plan_items)
+
+    if not normal_items:
+        return
+
+    prods = _order_remaining_by_product_variant(indent, existing)
     new_totals, names = {}, {}
-    for it in input.items:
+    for it in normal_items:
         q = float(it.supplied_qty or 0)
         if q <= 0:
             continue
-        new_totals[it.product_id] = new_totals.get(it.product_id, 0.0) + q
-        names[it.product_id] = it.product_name
+        key = (it.product_id, it.variant_id or "")
+        new_totals[key] = new_totals.get(key, 0.0) + q
+        names[key] = (it.product_name, it.variant_name or "")
     problems = []
-    for pid, q in new_totals.items():
-        p = prods.get(pid)
-        label = (p or {}).get("product_name") or names.get(pid) or pid
+    for key, q in new_totals.items():
+        p = prods.get(key)
+        pname, vname = names.get(key, ("", ""))
+        label = f"{pname}" + (f" ({vname})" if vname else "")
         if p is None:
             problems.append(f"{label}: not on this order")
         elif p["remaining"] <= _QTY_EPS:
@@ -1447,9 +1653,200 @@ async def _enforce_followup_dispatch_limits(input: RetailerDispatchCreate):
             status_code=409,
             detail=(
                 "This order already has a dispatch. A later dispatch can only include items that are "
-                "still short, up to the remaining quantity, so nothing is sent twice. "
-                f"Please correct: {shown}."
+                "still short, up to the remaining quantity for each product + variant, so nothing is "
+                f"sent twice. Please correct: {shown}."
             ),
+        )
+
+
+async def _enforce_plan_line_caps(input: RetailerDispatchCreate, plan_items: list):
+    """Items added via 'Add uninvoiced item' bypass the indent cap but must
+    still not exceed the plan's remaining qty for that (date, retailer,
+    product, variant). The plan's `planned_qty` minus everything already
+    supplied today (any dispatch) for that retailer + variant is the ceiling.
+    Feb 2026."""
+    if not plan_items:
+        return
+    indent = await db.retailer_indents.find_one({"id": input.indent_id}, {"_id": 0})
+    if not indent:
+        return
+    plan_date = str(indent.get("indent_date") or "")[:10]
+    if not plan_date:
+        return
+
+    # Group requested qty per (source_retailer_id, product_id, variant_id)
+    wanted: dict = {}
+    labels: dict = {}
+    for it in plan_items:
+        src_rid = it.source_plan_retailer_id or indent.get("retailer_id")
+        key = (src_rid, it.product_id, it.variant_id or it.source_plan_variant_id or "")
+        wanted[key] = wanted.get(key, 0.0) + float(it.supplied_qty or 0)
+        labels[key] = (it.product_name or "", it.variant_name or it.source_plan_variant_name or "")
+
+    problems = []
+    for (src_rid, pid, vid), req_qty in wanted.items():
+        plan_doc = await db.dispatch_plans.find_one(
+            {"plan_date": plan_date, "product_id": pid}, {"_id": 0, "retailers": 1},
+        )
+        if not plan_doc:
+            pname, vname = labels[(src_rid, pid, vid)]
+            problems.append(f"{pname} ({vname}): no plan found for this date")
+            continue
+        planned = 0.0
+        for r in (plan_doc.get("retailers") or []):
+            if r.get("retailer_id") != src_rid:
+                continue
+            if (r.get("variant_id") or "") != vid and (r.get("variant") or "") != labels[(src_rid, pid, vid)][1]:
+                continue
+            planned += float(r.get("planned_qty") or 0)
+
+        # Already supplied against this plan line = sum of supplied_qty for
+        # the same (date, source retailer, product, variant) across ALL
+        # dispatches for THAT retailer today, plus any plan-line items on
+        # OTHER dispatches that point back to this source retailer.
+        already = 0.0
+        day_dispatches = await db.retailer_dispatches.find(
+            {"dispatch_date": {"$regex": f"^{plan_date}"}},
+            {"_id": 0, "retailer_id": 1, "items": 1},
+        ).to_list(5000)
+        for d in day_dispatches:
+            for di in d.get("items", []) or []:
+                if di.get("product_id") != pid:
+                    continue
+                if (di.get("variant_id") or "") != vid:
+                    continue
+                # Either a direct supply by the source retailer, or a plan-
+                # line move from the source retailer to someone else.
+                if d.get("retailer_id") == src_rid and not di.get("from_plan_line"):
+                    already += float(di.get("supplied_qty") or 0)
+                elif di.get("from_plan_line") and di.get("source_plan_retailer_id") == src_rid:
+                    already += float(di.get("supplied_qty") or 0)
+
+        remaining = planned - already
+        pname, vname = labels[(src_rid, pid, vid)]
+        label = f"{pname}" + (f" ({vname})" if vname else "")
+        if remaining <= _QTY_EPS:
+            problems.append(f"{label}: no uninvoiced qty left on the plan")
+        elif req_qty > remaining + _QTY_EPS:
+            problems.append(f"{label}: only {round(remaining, 2):g} left on the plan, you entered {round(req_qty, 2):g}")
+
+    if problems:
+        shown = "; ".join(problems[:8]) + (f"; and {len(problems) - 8} more" if len(problems) > 8 else "")
+        raise HTTPException(
+            status_code=409,
+            detail=f"Plan-line additions are over the remaining planned qty. Please correct: {shown}.",
+        )
+
+
+async def _reassign_plan_lines_to_receiving_retailer(input: RetailerDispatchCreate, receiving_retailer_id: str, plan_date: str):
+    """When an 'Add uninvoiced item' line is actually dispatched, move the
+    matching retailer entry in dispatch_plans from the source retailer to
+    the receiving retailer so the plan reflects reality going forward.
+
+    Idempotent: the same source entry is moved once per (plan_date, product,
+    variant). The MRP and planned_qty are preserved; indent_qty is zeroed on
+    the destination side because the receiving indent doesn't have a line
+    for this variant. Feb 2026."""
+    moves = {}
+    for it in input.items:
+        if not getattr(it, "from_plan_line", False):
+            continue
+        src_rid = it.source_plan_retailer_id
+        if not src_rid or src_rid == receiving_retailer_id:
+            continue
+        key = (it.product_id, it.variant_id or it.source_plan_variant_id or "")
+        moves[key] = {
+            "src_rid": src_rid,
+            "variant_name": it.variant_name or it.source_plan_variant_name or "",
+            "mrp": float(it.mrp or 0),
+            "qty": float(it.supplied_qty or 0),
+        }
+
+    for (pid, vid), info in moves.items():
+        plan_doc = await db.dispatch_plans.find_one(
+            {"plan_date": plan_date, "product_id": pid}, {"_id": 0, "id": 1, "retailers": 1},
+        )
+        if not plan_doc:
+            continue
+        retailers = list(plan_doc.get("retailers") or [])
+        src_entry = None
+        src_idx = None
+        for idx, r in enumerate(retailers):
+            if r.get("retailer_id") != info["src_rid"]:
+                continue
+            if (r.get("variant_id") or "") == vid or (r.get("variant") or "") == info["variant_name"]:
+                src_entry = r
+                src_idx = idx
+                break
+        if src_entry is None:
+            continue
+
+        # Look up the receiving retailer's display name.
+        recv = await db.users.find_one({"id": receiving_retailer_id}, {"_id": 0, "name": 1, "company_name": 1})
+        recv_name = (recv.get("company_name") if recv else None) or (recv.get("name") if recv else None) or "Unknown"
+
+        new_entry = dict(src_entry)
+        new_entry["retailer_id"] = receiving_retailer_id
+        new_entry["retailer_name"] = recv_name
+        new_entry["indent_qty"] = 0
+        # Drop the per-variant indent breakdown from the source entry; the
+        # moved line is a fresh allocation under the receiving retailer.
+        new_entry["variant_indents"] = None
+
+        # Remove the source entry and append the new one. If a matching
+        # destination entry already exists (receiving retailer + variant),
+        # merge the planned qty instead of inserting a duplicate.
+        del retailers[src_idx]
+        merged = False
+        for r in retailers:
+            if r.get("retailer_id") != receiving_retailer_id:
+                continue
+            if (r.get("variant_id") or "") == vid or (r.get("variant") or "") == info["variant_name"]:
+                r["planned_qty"] = float(r.get("planned_qty") or 0) + float(new_entry.get("planned_qty") or 0)
+                merged = True
+                break
+        if not merged:
+            retailers.append(new_entry)
+
+        await db.dispatch_plans.update_one(
+            {"plan_date": plan_date, "product_id": pid},
+            {"$set": {"retailers": retailers, "updated_at": datetime.now(timezone.utc).isoformat()}},
+        )
+
+
+async def _reassign_plan_lines_on_retailer_change(plan_date: str, old_retailer_id: str, new_retailer_id: str, new_retailer_name: str):
+    """Walk every dispatch_plan doc on `plan_date` and move any retailer
+    entry owned by `old_retailer_id` to `new_retailer_id`. Rows for other
+    retailers are untouched. If the destination retailer already has a
+    matching (variant) row, their planned_qty is added. Idempotent.
+    Feb 2026."""
+    plan_docs = await db.dispatch_plans.find({"plan_date": plan_date}, {"_id": 0}).to_list(5000)
+    for doc in plan_docs:
+        retailers = list(doc.get("retailers") or [])
+        to_move = [r for r in retailers if r.get("retailer_id") == old_retailer_id]
+        if not to_move:
+            continue
+        kept = [r for r in retailers if r.get("retailer_id") != old_retailer_id]
+        for src in to_move:
+            new_entry = dict(src)
+            new_entry["retailer_id"] = new_retailer_id
+            new_entry["retailer_name"] = new_retailer_name
+            vid = src.get("variant_id") or ""
+            vname = src.get("variant") or ""
+            # Merge into an existing destination entry when the variant matches.
+            merged = False
+            for r in kept:
+                if r.get("retailer_id") != new_retailer_id:
+                    continue
+                if (r.get("variant_id") or "") == vid or (r.get("variant") or "") == vname:
+                    r["planned_qty"] = float(r.get("planned_qty") or 0) + float(new_entry.get("planned_qty") or 0)
+                    merged = True
+                    break
+            if not merged:
+                kept.append(new_entry)
+        await db.dispatch_plans.update_one(
+            {"plan_date": plan_date, "product_id": doc.get("product_id")},
+            {"$set": {"retailers": kept, "updated_at": datetime.now(timezone.utc).isoformat()}},
         )
 
 
@@ -1504,6 +1901,21 @@ async def create_retailer_dispatch(
             await _reject_recent_identical_dispatch(input)  # friendly message for a double click
             await _enforce_followup_dispatch_limits(input)  # later dispatches: only what is still short
             result = await _create_retailer_dispatch_impl(input, current_user)
+            # After the dispatch is persisted, move any plan lines that were
+            # borrowed from another retailer over to the receiving retailer
+            # so the Dispatch Planning view stays truthful. Non-fatal: a
+            # move failure must never roll back the dispatch itself. Feb 2026.
+            try:
+                indent_doc = await db.retailer_indents.find_one({"id": input.indent_id}, {"_id": 0, "retailer_id": 1, "indent_date": 1})
+                if indent_doc:
+                    await _reassign_plan_lines_to_receiving_retailer(
+                        input,
+                        indent_doc["retailer_id"],
+                        str(indent_doc.get("indent_date") or "")[:10],
+                    )
+            except Exception:
+                import logging as _lg
+                _lg.exception("plan-line reassignment after dispatch failed")
     except BaseException:
         if claim_id:
             await db.dispatch_idempotency.delete_one({"_id": claim_id})  # a failed save may be retried
@@ -1747,27 +2159,30 @@ async def bulk_dispatch_and_invoice(
         retailer_id = indent.get("retailer_id")
         retailer_name = indent.get("retailer_name")
 
-        # 0) Duplicate-invoice guard (strict, user ask 15 Feb 2026):
-        #    One invoice per (retailer, date). If any invoice already exists
-        #    for this retailer on the dispatch day we skip the whole indent
-        #    rather than creating a delta/top-up invoice. Prevents the
-        #    "click Bulk Invoice twice by accident" problem on production.
-        existing_invoice = await db.retailer_invoices.find_one(
-            {"retailer_id": retailer_id, "invoice_date": dispatch_day},
-            {"_id": 0, "invoice_number": 1},
+        # 0) Per-indent duplicate guard (Task B.5, Feb 2026).
+        #    We used to skip the whole indent when ANY invoice existed for
+        #    this retailer on the dispatch day. That dropped a second
+        #    same-day indent on the floor. The new rule is per-indent: if
+        #    THIS indent already has a dispatch, skip; otherwise proceed.
+        #    A second same-day indent therefore still gets its own
+        #    dispatch + invoice, so staff can split one retailer's order
+        #    across two indent records on the same day.
+        existing_dispatch_for_indent = await db.retailer_dispatches.find_one(
+            {"indent_id": indent_id},
+            {"_id": 0, "id": 1, "invoice_number": 1},
         )
-        if existing_invoice:
+        if existing_dispatch_for_indent:
             results.append({
                 "indent_id": indent_id, "retailer_id": retailer_id, "retailer_name": retailer_name,
                 "status": "skipped",
-                "dispatch_id": None,
+                "dispatch_id": existing_dispatch_for_indent.get("id"),
                 "invoice_id": None,
-                "invoice_number": existing_invoice.get("invoice_number"),
+                "invoice_number": existing_dispatch_for_indent.get("invoice_number"),
                 "net_payable": None,
                 "final_payable": None,
                 "error": (
-                    f"Invoice {existing_invoice.get('invoice_number')} already exists "
-                    f"for this retailer on {dispatch_day}. Skipped to avoid a duplicate."
+                    f"Indent already has a dispatch "
+                    f"({existing_dispatch_for_indent.get('invoice_number') or existing_dispatch_for_indent.get('id')[:8]}). Skipped."
                 ),
             })
             continue

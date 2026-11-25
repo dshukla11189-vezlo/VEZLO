@@ -753,6 +753,98 @@ async def get_plan_for_retailer(date: str, retailer_id: str, current_user: dict 
     }
 
 
+@router.get("/dispatch-plans/uninvoiced-for-date")
+async def get_uninvoiced_plan_lines(date: str, current_user: dict = Depends(get_current_user)):
+    """Return every dispatch_plan retailer entry for `date` that still has
+    remaining planned qty (planned_qty − dispatched_qty > 0), across ALL
+    retailers. Powers the "Add uninvoiced item" picker in the dispatch
+    modal so staff can pull a plan line off another retailer when needed.
+
+    A line is only emitted when the plan doc is NOT marked `not_available`
+    and the retailer entry's planned_qty > already supplied qty for that
+    (date, retailer, product, variant). "Supplied" = sum of supplied_qty
+    on retailer_dispatches on this date for the same retailer + product +
+    variant, *plus* any plan-line items on other retailers' dispatches that
+    point back to this source retailer. Feb 2026."""
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+
+    plans = await db.dispatch_plans.find({"plan_date": date}, {"_id": 0}).to_list(5000)
+    if not plans:
+        return {"date": date, "lines": []}
+
+    # Pre-aggregate supplied qty per (retailer_id, product_id, variant_id).
+    # Two sources count against a plan line:
+    #   (a) Direct supply by the retailer who owns the plan line (non plan-
+    #       borrow items on their own dispatches).
+    #   (b) Plan-line items on ANOTHER retailer's dispatch that still point
+    #       back to this source retailer via source_plan_retailer_id.
+    supplied: dict = {}
+    day_dispatches = await db.retailer_dispatches.find(
+        {"dispatch_date": {"$regex": f"^{date}"}},
+        {"_id": 0, "retailer_id": 1, "items": 1},
+    ).to_list(5000)
+    for d in day_dispatches:
+        drid = d.get("retailer_id")
+        for di in d.get("items", []) or []:
+            pid = di.get("product_id")
+            vid = di.get("variant_id") or ""
+            qty = float(di.get("supplied_qty") or 0)
+            if not pid or qty <= 0:
+                continue
+            if di.get("from_plan_line"):
+                src_rid = di.get("source_plan_retailer_id")
+                if src_rid:
+                    supplied[(src_rid, pid, vid)] = supplied.get((src_rid, pid, vid), 0.0) + qty
+            else:
+                if drid:
+                    supplied[(drid, pid, vid)] = supplied.get((drid, pid, vid), 0.0) + qty
+
+    # Retailer name map (fallback when the plan entry doesn't carry a name).
+    name_map = await _build_retailer_name_map()
+
+    lines = []
+    for p in plans:
+        if p.get("not_available"):
+            continue
+        pid = p.get("product_id")
+        pname = p.get("product_name")
+        for r in (p.get("retailers") or []):
+            rid = r.get("retailer_id")
+            if not rid:
+                continue
+            planned = float(r.get("planned_qty") or 0)
+            if planned <= 0:
+                continue
+            vid = r.get("variant_id") or ""
+            vname = r.get("variant") or ""
+            key = (rid, pid, vid)
+            already = supplied.get(key, 0.0)
+            remaining = planned - already
+            if remaining <= 1e-6:
+                continue
+            lines.append({
+                "product_id": pid,
+                "product_name": pname,
+                "variant_id": vid,
+                "variant_name": vname,
+                "mrp": float(r.get("mrp") or 0),
+                "planned_qty": planned,
+                "dispatched_qty": already,
+                "remaining_qty": round(remaining, 3),
+                "source_retailer_id": rid,
+                "source_retailer_name": r.get("retailer_name") or name_map.get(rid, "Unknown"),
+            })
+
+    # Stable sort: source retailer, then product, then variant.
+    lines.sort(key=lambda x: (
+        (x.get("source_retailer_name") or "").lower(),
+        (x.get("product_name") or "").lower(),
+        (x.get("variant_name") or "").lower(),
+    ))
+    return {"date": date, "lines": lines, "line_count": len(lines)}
+
+
 @router.get("/dispatch-plans/retailer-categories")
 async def get_retailer_categories(current_user: dict = Depends(get_current_user)):
     """Fresh map of retailer_id -> category (Gold, Silver, Bronze, Platinum).

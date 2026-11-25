@@ -390,6 +390,19 @@ export default function RetailerOrders() {
   
   // Indents state
   const [indents, setIndents] = useState([]);
+  // Counts how many indents each (retailer_id, indent_date) pair has, so
+  // the row can show a "Multiple indents" badge when > 1. Task B.3
+  // (Feb 2026). Rebuilt only when the indents array changes, not on every
+  // render.
+  const sameDayIndentCount = useMemo(() => {
+    const m = {};
+    (indents || []).forEach(i => {
+      const d = String(i.indent_date || '').slice(0, 10);
+      const k = `${i.retailer_id}|${d}`;
+      m[k] = (m[k] || 0) + 1;
+    });
+    return m;
+  }, [indents]);
   const [filteredIndents, setFilteredIndents] = useState([]);
   const [showIndentModal, setShowIndentModal] = useState(false);
   const [indentForm, setIndentForm] = useState({
@@ -427,9 +440,25 @@ export default function RetailerOrders() {
   // currently-open dropdown row index.
   const [dispatchVariantSearch, setDispatchVariantSearch] = useState({});
   const [dispatchVariantOpenIndex, setDispatchVariantOpenIndex] = useState(null);
+
+  // "Add uninvoiced item" picker - shows every dispatch plan line for the
+  // current dispatch date that still has remaining qty (across every
+  // retailer, so staff can pull a line off someone else's plan). The
+  // backend endpoint is /api/dispatch-plans/uninvoiced-for-date. Feb 2026.
+  const [showUninvoicedPlanPicker, setShowUninvoicedPlanPicker] = useState(false);
+  const [uninvoicedPlanLines, setUninvoicedPlanLines] = useState([]);
+  const [uninvoicedPlanLoading, setUninvoicedPlanLoading] = useState(false);
+  const [uninvoicedPlanSearch, setUninvoicedPlanSearch] = useState('');
   
   // Editing indent state
   const [editingIndent, setEditingIndent] = useState(null);
+
+  // Same-day same-retailer indent warning (Task B.2, Feb 2026). When the
+  // backend returns 409 with existing_indents[], we surface this to the
+  // staff and let them pick: create a NEW record, append to the EXISTING,
+  // or cancel. The payload carries the pending resolved items so we can
+  // retry the chosen branch without re-collecting the form.
+  const [existingIndentWarning, setExistingIndentWarning] = useState(null);
   
   // Invoices state
   const [invoices, setInvoices] = useState([]);
@@ -5294,24 +5323,34 @@ export default function RetailerOrders() {
       seen.set(key, i);
     }
 
+    await _submitIndent({ conflict_resolution: null });
+  };
+
+  // Shared POST helper so the warning dialog can re-fire the same payload
+  // with a specific resolution ('separate' | 'append'). Keeping it as a
+  // closure captures the current indentForm so the dialog never drifts
+  // from the values the user already typed. Task B.2 Feb 2026.
+  const _submitIndent = async ({ conflict_resolution }) => {
     try {
       if (editingIndent) {
         await api.put(`/api/retailer-indents/${editingIndent.id}`, {
           retailer_id: indentForm.retailer_id,
-          indent_date: indentForm.indent_date,  // Already in YYYY-MM-DD format from date input
+          indent_date: indentForm.indent_date,
           items: indentForm.items,
-          remarks: indentForm.remarks
+          remarks: indentForm.remarks,
         });
         toast.success('Indent updated successfully');
       } else {
         const resp = await api.post('/api/retailer-indents', {
           retailer_id: indentForm.retailer_id,
-          indent_date: indentForm.indent_date,  // Already in YYYY-MM-DD format from date input
+          indent_date: indentForm.indent_date,
           items: indentForm.items,
-          remarks: indentForm.remarks
+          remarks: indentForm.remarks,
+          ...(conflict_resolution ? { conflict_resolution } : {}),
         });
-        // Backend upserts when a pending indent already exists for this date.
-        if (resp?.data?.wasUpdate) {
+        if (resp?.data?.wasAppend) {
+          toast.success(resp.data.message || 'Items appended to existing indent');
+        } else if (resp?.data?.wasUpdate) {
           toast.success('Existing indent for this date was updated (no duplicate created)');
         } else {
           toast.success('Indent created successfully');
@@ -5319,15 +5358,20 @@ export default function RetailerOrders() {
       }
       setShowIndentModal(false);
       setEditingIndent(null);
+      setExistingIndentWarning(null);
       resetIndentForm();
-      // Scoped refresh: only re-pull this retailer's indents, not the whole page.
       refreshRetailerRows(indentForm.retailer_id, 'indents');
     } catch (error) {
-      // 409 -> dispatched/invoiced indent already exists for this date
+      const detail = error?.response?.data?.detail;
+      // New 409 structure: {code: 'existing_indents_warning', message, existing_indents: [...]}
+      if (error?.response?.status === 409 && detail && typeof detail === 'object' && detail.code === 'existing_indents_warning') {
+        setExistingIndentWarning(detail);
+        return;
+      }
       if (error?.response?.status === 409) {
-        toast.error(error.response.data?.detail || 'Order already dispatched for the selected date. Select a new date and create order.');
+        toast.error(typeof detail === 'string' ? detail : (detail?.message || 'Order already dispatched for the selected date. Select a new date and create order.'));
       } else {
-        toast.error(error.response?.data?.detail || 'Failed to save indent');
+        toast.error(typeof detail === 'string' ? detail : (detail?.message || 'Failed to save indent'));
       }
     }
   };
@@ -5408,6 +5452,14 @@ export default function RetailerOrders() {
     setShowRetailerDropdown(false);
     setIndentSuggestionMeta(null);
     setIndentSuggestionLoading(false);
+    // Clear the "editing" state so the next open always creates a NEW
+    // record. Without this, re-opening the modal after an edit could POST
+    // a create that then falls through to the backend's upsert path and
+    // replace an existing indent's items. Feb 2026.
+    setEditingIndent(null);
+    // Reset the "existing indent for this (retailer, date)" warning dialog
+    // so a stale decision doesn't carry over.
+    setExistingIndentWarning(null);
   };
 
   // Function to load previous indent items for retailer
@@ -8901,6 +8953,76 @@ export default function RetailerOrders() {
       dispatchIdemRef.current = { indentId, key: `${indentId}:${rnd}` };
     }
     return dispatchIdemRef.current.key;
+  };
+
+  // ---- Uninvoiced Plan Line picker (admin dispatch modal) ---------------
+  // Loads every plan line with remaining qty for the dispatch date. Staff
+  // pick one (or many) and each becomes a NEW row on the dispatch form with
+  // supplied_qty pre-filled to the remaining qty. The row carries plan-
+  // source metadata (source_plan_retailer_id, from_plan_line) so the
+  // backend can bypass the per-(product, variant) indent cap and later
+  // move the plan line to the receiving retailer. Feb 2026.
+  const openUninvoicedPlanPicker = async () => {
+    setShowUninvoicedPlanPicker(true);
+    setUninvoicedPlanSearch('');
+    setUninvoicedPlanLoading(true);
+    try {
+      const d = dispatchForm.dispatch_date || getISTDate();
+      const res = await api.get(`/api/dispatch-plans/uninvoiced-for-date?date=${d}`);
+      setUninvoicedPlanLines(res.data?.lines || []);
+    } catch (err) {
+      toast.error('Failed to load uninvoiced plan lines');
+      setUninvoicedPlanLines([]);
+    } finally {
+      setUninvoicedPlanLoading(false);
+    }
+  };
+
+  const addPlanLineToDispatch = (line) => {
+    setDispatchForm(prev => {
+      const newRow = {
+        product_id: line.product_id,
+        product_name: line.product_name,
+        variant_id: line.variant_id || '',
+        variant_name: line.variant_name || '',
+        indent_qty: 0,
+        supplied_qty: line.remaining_qty,
+        mrp: line.mrp || 0,
+        total_value: (line.remaining_qty || 0) * (line.mrp || 0),
+        marked_done: true,
+        from_plan_line: true,
+        source_plan_retailer_id: line.source_retailer_id,
+        source_plan_variant_id: line.variant_id || '',
+        source_plan_variant_name: line.variant_name || '',
+      };
+      return { ...prev, items: [...prev.items, newRow] };
+    });
+    // Remove this line from the picker so staff don't double-add it.
+    setUninvoicedPlanLines(prev => prev.filter(l =>
+      !(l.product_id === line.product_id
+        && (l.variant_id || '') === (line.variant_id || '')
+        && l.source_retailer_id === line.source_retailer_id)
+    ));
+    toast.success(`Added ${line.product_name}${line.variant_name ? ` (${line.variant_name})` : ''}`);
+  };
+
+  // Adds a blank row so admin can hand-pick any product + variant that
+  // isn't on the indent OR any plan. Only enabled in the dispatch modal.
+  const addBlankDispatchRow = () => {
+    setDispatchForm(prev => ({
+      ...prev,
+      items: [...prev.items, {
+        product_id: '',
+        product_name: '',
+        variant_id: '',
+        variant_name: '',
+        indent_qty: 0,
+        supplied_qty: 0,
+        mrp: 0,
+        total_value: 0,
+        marked_done: false,
+      }],
+    }));
   };
 
   const submitDispatchForm = async (e, options = {}) => {
@@ -14632,7 +14754,7 @@ export default function RetailerOrders() {
                   <Button size="sm" variant="outline" onClick={() => setShowAutoIndentModal(true)} className="border-purple-300 text-purple-600 hover:bg-purple-50 flex-shrink-0">
                     <Zap size={14} className="mr-1" /> Auto Indent
                   </Button>
-                  <Button size="sm" className="bg-[#14532D] flex-shrink-0" onClick={() => setShowIndentModal(true)}>
+                  <Button size="sm" className="bg-[#14532D] flex-shrink-0" onClick={() => { setEditingIndent(null); resetIndentForm(); setShowIndentModal(true); }}>
                     <Plus size={14} className="mr-1" /> New Indent
                   </Button>
                 </div>
@@ -14733,6 +14855,22 @@ export default function RetailerOrders() {
                           </td>
                           <td className="p-3 font-medium">
                             {getRetailerNameById(indent.retailer_id) || indent.retailer_name}
+                            {(() => {
+                              const k = `${indent.retailer_id}|${String(indent.indent_date || '').slice(0,10)}`;
+                              const n = sameDayIndentCount[k] || 0;
+                              if (n > 1) {
+                                return (
+                                  <span
+                                    className="ml-2 px-1.5 py-0.5 bg-rose-100 text-rose-800 text-[10px] rounded font-medium border border-rose-200"
+                                    title={`This retailer has ${n} indents on this date`}
+                                    data-testid={`multiple-indents-badge-${indent.id}`}
+                                  >
+                                    Multiple indents ({n})
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                             {indent.created_by_retailer && (
                               <span className="ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-700 text-[10px] rounded font-medium">
                                 Generated by Retailer
@@ -21735,8 +21873,8 @@ export default function RetailerOrders() {
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
             <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between p-4 border-b">
-                <h3 className="text-lg font-semibold">Create Indent for Retailer</h3>
-                <button onClick={() => { setShowIndentModal(false); resetIndentForm(); }} className="p-1 hover:bg-gray-100 rounded">
+                <h3 className="text-lg font-semibold">{editingIndent ? 'Edit Indent' : 'Create Indent for Retailer'}</h3>
+                <button onClick={() => { setShowIndentModal(false); setEditingIndent(null); resetIndentForm(); }} className="p-1 hover:bg-gray-100 rounded">
                   <X size={20} />
                 </button>
               </div>
@@ -22061,6 +22199,70 @@ export default function RetailerOrders() {
           </div>
         )}
 
+        {/* ===== Existing-indent-for-same-day warning (Task B.2, Feb 2026) ===== */}
+        {existingIndentWarning && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[70] p-4">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-lg" data-testid="existing-indent-warning-dialog">
+              <div className="p-4 border-b bg-amber-50">
+                <h3 className="text-lg font-semibold text-amber-900">Existing indent for this date</h3>
+              </div>
+              <div className="p-4 text-sm space-y-3">
+                <p className="text-gray-800">{existingIndentWarning.message}</p>
+                {(existingIndentWarning.existing_indents || []).length > 0 && (
+                  <div className="border rounded overflow-hidden">
+                    <table className="w-full text-xs">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="p-2 text-left">Indent</th>
+                          <th className="p-2 text-left">Status</th>
+                          <th className="p-2 text-right">Items</th>
+                          <th className="p-2 text-right">Total Qty</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {existingIndentWarning.existing_indents.map((ex, idx) => (
+                          <tr key={ex.id || idx} className="border-t">
+                            <td className="p-2 font-mono text-gray-600">{(ex.id || '').slice(0, 8)}</td>
+                            <td className="p-2">{ex.status}</td>
+                            <td className="p-2 text-right">{ex.item_count}</td>
+                            <td className="p-2 text-right">{Number(ex.total_qty || 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="p-4 border-t bg-gray-50 flex flex-col sm:flex-row gap-2 justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setExistingIndentWarning(null)}
+                  data-testid="existing-indent-cancel-btn"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => _submitIndent({ conflict_resolution: 'append' })}
+                  data-testid="existing-indent-append-btn"
+                >
+                  Add to existing
+                </Button>
+                <Button
+                  type="button"
+                  className="bg-[#14532D]"
+                  onClick={() => _submitIndent({ conflict_resolution: 'separate' })}
+                  data-testid="existing-indent-separate-btn"
+                >
+                  Create separate indent
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ==================== DISPATCH MODAL ==================== */}
         {showDispatchModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
@@ -22121,8 +22323,35 @@ export default function RetailerOrders() {
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
                     <label className="text-sm font-medium text-gray-700">Items (MRP is mandatory)</label>
+                    <div className="flex items-center gap-2 flex-wrap">
+                    {!editingDispatch && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={openUninvoicedPlanPicker}
+                          className="text-xs border-amber-400 text-amber-700 hover:bg-amber-50"
+                          data-testid="dispatch-add-uninvoiced-btn"
+                          title="Pull a dispatch plan line that hasn't been invoiced yet - including lines still sitting under another retailer"
+                        >
+                          + Add uninvoiced item
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={addBlankDispatchRow}
+                          className="text-xs"
+                          data-testid="dispatch-add-any-variant-btn"
+                          title="Add a blank row for any product + variant (not limited to this indent)"
+                        >
+                          + Add any variant
+                        </Button>
+                      </>
+                    )}
                     {!editingDispatch && selectedIndent && (
                       <Button 
                         type="button"
@@ -22188,6 +22417,7 @@ export default function RetailerOrders() {
                     >
                       Fill Yesterday's MRP
                     </Button>
+                    </div>
                   </div>
                   <div className="border rounded overflow-hidden overflow-x-auto">
                     <table className="w-full text-sm" style={{ minWidth: '750px' }}>
@@ -22206,10 +22436,19 @@ export default function RetailerOrders() {
                       </thead>
                       <tbody>
                         {dispatchForm.items.map((item, index) => (
-                          <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''} ${item.plan_stranded ? 'bg-orange-50' : ''}`}>
+                          <tr key={index} className={`border-t ${item.marked_done ? 'bg-green-50' : ''} ${item.plan_stranded ? 'bg-orange-50' : ''} ${item.from_plan_line ? 'bg-amber-50/70' : ''}`}>
                             <td className="p-2">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span>{getProductName(item)}</span>
+                                {item.from_plan_line && (
+                                  <span
+                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-100 text-amber-900 border border-amber-400"
+                                    title={`Added from an uninvoiced plan line (source: ${item.source_plan_retailer_id || 'same retailer'}). On save this plan line moves to the current retailer.`}
+                                    data-testid={`plan-line-chip-${index}`}
+                                  >
+                                    FROM PLAN LINE
+                                  </span>
+                                )}
                                 {item.plan_stranded && (
                                   <span
                                     className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-orange-100 text-orange-800 border border-orange-300"
@@ -22452,6 +22691,130 @@ export default function RetailerOrders() {
                   )}
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+
+        {/* ========== UNINVOICED PLAN LINE PICKER (admin dispatch modal) ========== */}
+        {/* Opened from the "+ Add uninvoiced item" button inside the dispatch
+            modal. Lists every dispatch_plan line with remaining qty > 0 for the
+            dispatch date, grouped by source retailer. Each pick adds a row to
+            the dispatch form carrying from_plan_line metadata so the backend
+            can bypass the per-(product, variant) cap and move the plan line
+            to the receiving retailer on save. Feb 2026. */}
+        {showUninvoicedPlanPicker && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
+            <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl max-h-[85vh] overflow-hidden flex flex-col" data-testid="uninvoiced-plan-picker">
+              <div className="flex items-center justify-between p-4 border-b bg-amber-50">
+                <div>
+                  <h3 className="text-lg font-semibold text-amber-900">Add uninvoiced plan line</h3>
+                  <p className="text-xs text-amber-800 mt-0.5">
+                    Dispatch plan lines for {dispatchForm.dispatch_date} with qty still remaining across all retailers.
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowUninvoicedPlanPicker(false)}
+                  className="p-1 hover:bg-amber-100 rounded"
+                  data-testid="uninvoiced-plan-close-btn"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-3 border-b bg-white">
+                <Input
+                  type="text"
+                  placeholder="Search by product, variant or retailer..."
+                  value={uninvoicedPlanSearch}
+                  onChange={(e) => setUninvoicedPlanSearch(e.target.value)}
+                  className="text-sm"
+                  data-testid="uninvoiced-plan-search"
+                />
+              </div>
+              <div className="overflow-y-auto flex-1">
+                {uninvoicedPlanLoading ? (
+                  <div className="p-6 text-center text-gray-500 text-sm">Loading plan lines...</div>
+                ) : uninvoicedPlanLines.length === 0 ? (
+                  <div className="p-6 text-center text-gray-500 text-sm">
+                    No uninvoiced plan lines for this date.
+                  </div>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 sticky top-0">
+                      <tr className="text-left">
+                        <th className="p-2">Product</th>
+                        <th className="p-2">Variant</th>
+                        <th className="p-2 text-right">Remaining</th>
+                        <th className="p-2 text-right">MRP</th>
+                        <th className="p-2">Source Retailer</th>
+                        <th className="p-2 text-center w-20">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {uninvoicedPlanLines
+                        .filter(l => {
+                          const q = uninvoicedPlanSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            (l.product_name || '').toLowerCase().includes(q)
+                            || (l.variant_name || '').toLowerCase().includes(q)
+                            || (l.source_retailer_name || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((l, idx) => {
+                          const isDifferentRetailer = selectedIndent && l.source_retailer_id !== selectedIndent.retailer_id;
+                          return (
+                            <tr
+                              key={`${l.product_id}-${l.variant_id || ''}-${l.source_retailer_id}`}
+                              className="border-t hover:bg-amber-50/40"
+                              data-testid={`uninvoiced-plan-row-${idx}`}
+                            >
+                              <td className="p-2 font-medium">{l.product_name || '-'}</td>
+                              <td className="p-2 text-gray-700">{l.variant_name || '-'}</td>
+                              <td className="p-2 text-right font-mono">{Number(l.remaining_qty || 0).toLocaleString('en-IN')}</td>
+                              <td className="p-2 text-right font-mono">₹{Number(l.mrp || 0).toFixed(2)}</td>
+                              <td className="p-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-gray-700">{l.source_retailer_name}</span>
+                                  {isDifferentRetailer && (
+                                    <span
+                                      className="text-[10px] bg-amber-100 text-amber-800 px-1 py-0.5 rounded border border-amber-300"
+                                      title="Dispatching this line will move it from this retailer to the current one"
+                                    >
+                                      MOVE ON SAVE
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-2 text-center">
+                                <Button
+                                  size="sm"
+                                  type="button"
+                                  variant="outline"
+                                  className="text-xs h-7 border-amber-500 text-amber-700 hover:bg-amber-50"
+                                  onClick={() => addPlanLineToDispatch(l)}
+                                  data-testid={`uninvoiced-plan-add-btn-${idx}`}
+                                >
+                                  + Add
+                                </Button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              <div className="p-3 border-t bg-gray-50 flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowUninvoicedPlanPicker(false)}
+                  data-testid="uninvoiced-plan-done-btn"
+                >
+                  Done
+                </Button>
+              </div>
             </div>
           </div>
         )}

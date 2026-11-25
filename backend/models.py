@@ -775,6 +775,13 @@ class RetailerIndentCreate(BaseModel):
     indent_date: Union[datetime, str]  # Accept both datetime and string formats
     items: List[RetailerIndentItem]
     remarks: Optional[str] = None
+    # Task B.2 (Feb 2026): when an indent already exists for this
+    # (retailer, date), the backend returns a 409 warning instead of
+    # silently replacing items. Staff then retries with one of these:
+    #   "separate" -> insert a new indent alongside the existing one
+    #   "append"   -> extend the existing indent's items, no replace
+    # Omitted => safe default: return warning.
+    conflict_resolution: Optional[str] = None
 
 class RetailerDispatchItem(BaseModel):
     product_id: str
@@ -786,6 +793,16 @@ class RetailerDispatchItem(BaseModel):
     supplied_qty: float  # Actually supplied
     mrp: float  # Mandatory MRP per unit
     total_value: float = 0  # supplied_qty × mrp
+    # When this line was added from another retailer's uninvoiced dispatch
+    # plan entry (via the "Add uninvoiced item" button), these two carry the
+    # original retailer's id and the variant from the plan. The dispatch
+    # creator uses them to (a) exempt this line from the usual follow-up
+    # per-(product, variant) cap and (b) move the plan line to the receiving
+    # retailer after the dispatch is saved. Feb 2026.
+    from_plan_line: Optional[bool] = False
+    source_plan_retailer_id: Optional[str] = None
+    source_plan_variant_id: Optional[str] = None
+    source_plan_variant_name: Optional[str] = None
 
 class RetailerDispatch(BaseModel):
     model_config = ConfigDict(extra="ignore")

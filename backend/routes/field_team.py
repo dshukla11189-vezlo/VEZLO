@@ -618,18 +618,18 @@ async def create_indent_for_retailer(
         indent_date_str = str(input.indent_date)[:10]
 
     # -------------------------------------------------------------------
-    # DE-DUP: one indent per (retailer, date). Same policy as
-    # /api/retailer-indents:
+    # DE-DUP: one indent per (retailer, date). Task B.2 (Feb 2026):
     #   * status locked (partial/dispatched/invoiced/completed) -> 409
-    #   * status pending  -> upsert (replace items, log to revision_history)
-    #   * no existing     -> insert new
+    #   * any other existing indent -> 409 existing_indents_warning
+    #       (unless conflict_resolution is 'separate' or 'append').
+    #   * no existing -> insert new.
     # -------------------------------------------------------------------
-    existing = await db.retailer_indents.find_one({
+    existing_docs = await db.retailer_indents.find({
         "retailer_id": retailer_id,
         "indent_date": indent_date_str,
-    })
-    if existing:
-        locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
+    }, {"_id": 0}).to_list(50)
+    locked_statuses = {"partial", "dispatched", "invoiced", "completed"}
+    for existing in existing_docs:
         if (existing.get("status") or "").lower() in locked_statuses:
             raise HTTPException(
                 status_code=409,
@@ -638,24 +638,69 @@ async def create_indent_for_retailer(
                     f"({indent_date_str}). Select a new date and create order."
                 ),
             )
-        prev_items = existing.get("items") or []
-        rev_history = list(existing.get("revision_history") or [])
+
+    resolution = (getattr(input, "conflict_resolution", None) or "").lower().strip() or None
+
+    if existing_docs and not resolution:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "existing_indents_warning",
+                "message": (
+                    f"{retailer.get('company_name') or retailer.get('name') or 'This retailer'} "
+                    f"already has {len(existing_docs)} indent(s) for {indent_date_str}. "
+                    "Pick 'Create separate indent', 'Add to existing' or Cancel."
+                ),
+                "existing_indents": [
+                    {
+                        "id": ex.get("id"),
+                        "status": ex.get("status"),
+                        "item_count": len(ex.get("items") or []),
+                        "total_qty": sum(float(i.get("quantity") or 0) for i in (ex.get("items") or [])),
+                        "created_at": ex.get("created_at"),
+                    }
+                    for ex in existing_docs
+                ],
+            },
+        )
+
+    if existing_docs and resolution == "append":
+        target = existing_docs[0]
+        prev_items = list(target.get("items") or [])
+        merged_items = prev_items + resolved_items
+        # Snapshot previous items for audit.
+        try:
+            import uuid as _uuid
+            await db.indent_revisions.insert_one({
+                "id": str(_uuid.uuid4()),
+                "indent_id": target["id"],
+                "revised_at": datetime.now(timezone.utc).isoformat(),
+                "revised_by": field_team_id,
+                "revised_by_role": "field_team",
+                "revised_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
+                "previous_items": prev_items,
+                "new_items": merged_items,
+                "previous_item_count": len(prev_items),
+                "new_item_count": len(merged_items),
+                "reason": "append_from_field_team",
+            })
+        except Exception:
+            logger.exception("field_team indent revision save failed")
+        rev_history = list(target.get("revision_history") or [])
         rev_history.append({
             "revised_at": datetime.now(timezone.utc).isoformat(),
             "revised_by": field_team_id,
             "revised_by_role": "field_team",
             "revised_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
             "previous_item_count": len(prev_items),
-            "new_item_count": len(resolved_items),
-            "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
-            "new_total_qty": sum(float(i.get("quantity") or 0) for i in resolved_items),
-            "reason": "upsert_from_field_team_endpoint",
+            "new_item_count": len(merged_items),
+            "reason": "append_from_field_team",
         })
         await db.retailer_indents.update_one(
-            {"id": existing["id"]},
+            {"id": target["id"]},
             {"$set": {
-                "items": resolved_items,
-                "remarks": input.remarks or existing.get("remarks", ""),
+                "items": merged_items,
+                "remarks": input.remarks or target.get("remarks", ""),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "updated_by": field_team_id,
                 "updated_by_role": "field_team",
@@ -665,16 +710,6 @@ async def create_indent_for_retailer(
                 "last_revised_by_role": "field_team",
                 "last_revised_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
                 "revision_history": rev_history,
-                # OWNERSHIP TRANSFER on FT re-submit (mirrors retailer_portal.py).
-                # Any FT re-submit - including a no-op - counts as taking ownership,
-                # so an auto-generated (or previously retailer-generated) indent
-                # flips to "Generated by {FT name}" on the downstream badges.
-                "created_by_field_team": True,
-                "created_by_role": "field_team",
-                "field_team_id": field_team_id,
-                "created_by_retailer": False,
-                "is_auto_generated": False,
-                # Unified "last modified by" marker shown on admin/staff order list.
                 "last_modified_at": datetime.now(timezone.utc).isoformat(),
                 "last_modified_by_id": current_user.get("user_id") or field_team_id,
                 "last_modified_by_role": "field_team",
@@ -682,14 +717,14 @@ async def create_indent_for_retailer(
                 "last_modified_by_name": current_user.get("name") or current_user.get("email") or field_team_id,
             }},
         )
-        logger.info(f"Field team {field_team_id} UPDATED existing pending indent {existing['id']} for retailer {retailer_id}")
+        logger.info(f"Field team {field_team_id} APPENDED to existing indent {target['id']} for retailer {retailer_id}")
         return {
-            "id": existing["id"],
-            "wasUpdate": True,
-            "previous_status": existing.get("status", "pending"),
-            "message": "Existing indent updated for this date.",
+            "id": target["id"],
+            "wasAppend": True,
+            "message": f"Appended {len(resolved_items)} item(s) to existing indent.",
         }
 
+    # resolution == 'separate' OR no existing docs -> insert a fresh record.
     indent = RetailerIndent(
         retailer_id=retailer_id,
         retailer_name=retailer.get("company_name") or retailer.get("name", "Unknown"),

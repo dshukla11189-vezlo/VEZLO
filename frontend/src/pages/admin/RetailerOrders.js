@@ -11596,9 +11596,31 @@ export default function RetailerOrders() {
   // Custom date range: aggregate across ALL delivered days that fall inside the
   // Rejection Loss date pickers so the number tracks whatever the user chose.
   const adminNetSalesAndRejection15d = useMemo(() => {
-    // Retailer-scope
-    const scopedDispatches = (allDispatchesForRejection || []).filter(d => !selectedRetailer || d.retailer_id === selectedRetailer);
-    const scopedRejections = (rejections || []).filter(r => !selectedRetailer || r.retailer_id === selectedRetailer);
+    // Exclude the "Wholesale" retailer from the Avg Net Sales card entirely
+    // (user ask, Feb 2026). Matches the exclusion pattern used in
+    // cogs_snapshot.py, rate_list_pdf.py and rate_changes.py where a
+    // dispatch/invoice whose retailer_name is literally "Wholesale" is
+    // dropped from the retail KPIs. Belt-and-braces: also match by id if
+    // the retailer record carries the name so retailer_name is missing on
+    // some rows.
+    const wholesaleRetailerIds = new Set(
+      (retailers || [])
+        .filter(r => (r.company_name || r.name || '').trim().toLowerCase() === 'wholesale')
+        .map(r => r.id)
+    );
+    const isWholesaleRow = (row) => {
+      const nm = (row.retailer_name || '').trim().toLowerCase();
+      if (nm === 'wholesale') return true;
+      if (row.retailer_id && wholesaleRetailerIds.has(row.retailer_id)) return true;
+      return false;
+    };
+    // Retailer-scope + Wholesale exclusion.
+    const scopedDispatches = (allDispatchesForRejection || [])
+      .filter(d => !selectedRetailer || d.retailer_id === selectedRetailer)
+      .filter(d => !isWholesaleRow(d));
+    const scopedRejections = (rejections || [])
+      .filter(r => !selectedRetailer || r.retailer_id === selectedRetailer)
+      .filter(r => !isWholesaleRow(r));
 
     // Detect if the Rejection Loss date pickers have been customized.
     // Initial state is RETAIL_LAUNCH_DATE -> today (getISTDate).
@@ -11712,7 +11734,7 @@ export default function RetailerOrders() {
       rangeFrom: rejectionLossDateFrom,
       rangeTo: rejectionLossDateTo,
     };
-  }, [allDispatchesForRejection, rejections, selectedRetailer, activeRetailers, rejectionLossDateFrom, rejectionLossDateTo]);
+  }, [allDispatchesForRejection, rejections, selectedRetailer, activeRetailers, rejectionLossDateFrom, rejectionLossDateTo, retailers]);
 
   // Per-invoice date-aware effective net payable — mirrors the per-row pattern in the Invoice list at 11750-11758
   // and the Payment Summary flow at getSelectedInvoicesData ~line 2187.

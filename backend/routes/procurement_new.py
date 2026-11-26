@@ -287,14 +287,10 @@ async def create_procurement(input: ProcurementCreate, current_user: dict = Depe
             )
         else:
             # Create new stock status entry
-            # Get previous day's closing as opening
-            yesterday = (procurement.date - timedelta(days=1)).strftime('%Y-%m-%d') if hasattr(procurement.date, 'strftime') else (datetime.strptime(str(procurement.date)[:10], '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d')
-            prev_status = await db.daily_stock_status.find_one({
-                "product_id": item.product_id,
-                "date": yesterday,
-                "status": "closed"
-            })
-            opening_qty = prev_status.get("closing_qty", 0) if prev_status else 0
+            # Use the most-recent-earlier-closed record as opening (user
+            # ask Feb 2026) so skipping a day doesn't reset stock.
+            from routes.dashboard_analytics import resolve_opening_stock
+            opening_qty, opening_price = await resolve_opening_stock(item.product_id, proc_date)
             
             new_status = {
                 "id": str(uuid.uuid4()),
@@ -302,6 +298,7 @@ async def create_procurement(input: ProcurementCreate, current_user: dict = Depe
                 "product_id": item.product_id,
                 "product_name": product["name"],
                 "opening_qty": opening_qty,
+                "opening_price": opening_price,
                 "purchase_qty": round(qty_kg, 2),
                 "purchase_value": round(item_total, 2),
                 "dispatch_qty": 0,

@@ -327,27 +327,46 @@ export default function StockStatus() {
     }
 
     setSavingClosing(true);
+    await _postStockClose(entries, false);
+  };
+
+  // Shared POST helper so the "confirm zero-dispatch" branch can retry
+  // the same payload with force_close:true after the user confirms.
+  // User ask, Feb 2026: zero-dispatch is now a confirmation prompt, not
+  // a hard block.
+  const _postStockClose = async (entries, force) => {
     try {
-      const response = await api.post(`/api/stock-status/close?date=${filterDate}`, { entries });
+      const body = force ? { entries, force_close: true } : { entries };
+      const response = await api.post(`/api/stock-status/close?date=${filterDate}`, body);
       toast.success(`Closed stock for ${entries.length} products`);
-      
-      // Show any validation warnings as orange toast notifications
       if (response.data?.warnings && response.data.warnings.length > 0) {
         response.data.warnings.forEach((warning, idx) => {
-          setTimeout(() => {
-            toast.warning(warning, { duration: 8000 });
-          }, idx * 500); // Stagger the warnings
+          setTimeout(() => { toast.warning(warning, { duration: 8000 }); }, idx * 500);
         });
       }
-      
+      if (response.data?.zero_dispatch_warning) {
+        toast.info('Closed with zero dispatches (forced)', { duration: 6000 });
+      }
       loadStockStatus(filterDate);
       setShowClosingDialog(false);
     } catch (error) {
       console.error('Save closing error:', error);
-      // Check if error has warnings in the detail (for zero-dispatch safeguard)
       const errorDetail = error.response?.data?.detail;
       if (typeof errorDetail === 'object' && errorDetail?.warning === 'zero_dispatches') {
-        toast.error(errorDetail.message, { duration: 10000 });
+        // Confirmation prompt: ask the user then retry with force_close.
+        const pendingBits = [];
+        if (errorDetail.pending_qc_indents) pendingBits.push(`${errorDetail.pending_qc_indents} pending QC indents`);
+        if (errorDetail.pending_retailer_indents) pendingBits.push(`${errorDetail.pending_retailer_indents} pending retailer indents`);
+        const ok = window.confirm(
+          `${errorDetail.message || 'Zero dispatches detected for this day.'}` +
+          (pendingBits.length ? `\n\nStill pending: ${pendingBits.join(', ')}` : '') +
+          `\n\nClose the day with zero dispatches?`
+        );
+        if (ok) {
+          await _postStockClose(entries, true);
+          return;
+        }
+        toast('Closing cancelled.', { duration: 4000 });
       } else {
         const errorMsg = typeof errorDetail === 'string' ? errorDetail : 'Failed to save closing data';
         toast.error(errorMsg);

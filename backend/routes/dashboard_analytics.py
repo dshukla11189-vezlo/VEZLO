@@ -47,6 +47,77 @@ router = APIRouter(tags=["dashboard_analytics"])
 
 
 # ============================================================================
+# SHARED HELPERS: Opening stock fallback + next-day wastage recompute
+# ============================================================================
+
+async def resolve_opening_stock(product_id: str, for_date: str):
+    """Return the opening (qty, avg_price) a product should start the given
+    date with, by looking at its MOST RECENT earlier CLOSED stock status
+    (not just the previous day). Falls back to (0, 0) if none exists.
+
+    Used by GET /stock-status/today, POST /stock-status/close and the
+    procurement sync. User ask, Feb 2026: the previous-day-only lookup was
+    wrong when the retailer skipped closing a day — the next day's opening
+    would reset to zero even though stock was still on hand.
+    """
+    rec = await db.daily_stock_status.find_one(
+        {
+            "product_id": product_id,
+            "date": {"$lt": for_date},
+            "status": "closed",
+        },
+        {"_id": 0, "closing_qty": 1, "avg_price": 1, "date": 1},
+        sort=[("date", -1)],
+    )
+    if not rec:
+        return 0.0, 0.0
+    return float(rec.get("closing_qty") or 0), float(rec.get("avg_price") or 0)
+
+
+async def recompute_next_day_wastage_after_close(product_id: str, closed_date: str, new_closing_qty: float):
+    """Called after a day is closed. If the NEXT day for this product also
+    exists, rewrite its opening_qty to `new_closing_qty`. If that next day
+    is ALREADY closed, recalculate its wastage using the same formula as
+    the row-edit cascade (user ask, Feb 2026).
+    """
+    try:
+        current_dt = datetime.strptime(str(closed_date)[:10], "%Y-%m-%d")
+    except Exception:
+        return False
+    next_date = (current_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    next_rec = await db.daily_stock_status.find_one(
+        {"product_id": product_id, "date": next_date},
+        {"_id": 0},
+    )
+    if not next_rec:
+        return False
+
+    updates = {"opening_qty": round(float(new_closing_qty or 0), 2)}
+
+    if (next_rec.get("status") or "").lower() == "closed":
+        next_opening = float(new_closing_qty or 0)
+        next_purchase = float(next_rec.get("purchase_qty") or 0)
+        next_dispatch = float(next_rec.get("dispatch_qty") or 0)
+        next_closing = float(next_rec.get("closing_qty") or 0)
+        next_avg_price = float(next_rec.get("avg_price") or 0)
+        next_wastage_qty = max(0, next_opening + next_purchase - next_dispatch - next_closing)
+        total_input = next_opening + next_purchase
+        next_wastage_pct = (next_wastage_qty / total_input * 100) if total_input > 0 else 0
+        updates["wastage_qty"] = round(next_wastage_qty, 2)
+        updates["wastage_value"] = round(next_wastage_qty * next_avg_price, 2)
+        updates["wastage_percent"] = round(next_wastage_pct, 2)
+
+    await db.daily_stock_status.update_one(
+        {"id": next_rec.get("id")},
+        {"$set": updates},
+    )
+    return True
+
+
+
+
+# ============================================================================
 # REUSABLE HELPER: Recalculate dispatches for a specific date
 # ============================================================================
 async def recalculate_dispatches_for_date(date: str) -> dict:
@@ -3915,9 +3986,13 @@ async def get_today_stock_status(current_user: dict = Depends(get_current_user))
                     )
                     status.update(update_data)
             else:
-                if product_id in yesterday_map:
-                    opening_qty = yesterday_map[product_id].get("closing_qty", 0) or 0
-                    opening_price = yesterday_map[product_id].get("avg_price", 0) or 0
+                # Opening uses the most recent earlier CLOSED record (user
+                # ask Feb 2026) so skipping a day's close doesn't reset
+                # stock to zero on the next open day.
+                prev_qty, prev_price = await resolve_opening_stock(product_id, today)
+                if prev_qty > 0 or prev_price > 0:
+                    opening_qty = prev_qty
+                    opening_price = prev_price
                 else:
                     opening_qty = 0
                     opening_price = product.get("price_per_kg", 0) or 0
@@ -4102,9 +4177,14 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
     # Check if force_close flag is set (allows closing despite warnings)
     force_close = entries.force_close if entries.force_close else False
     
-    # Warning: Zero total dispatch qty is unusual
-    if total_dispatch_qty == 0 and not force_close:
-        # Check if there are any pending indents for this date that haven't been dispatched
+    # Collect zero-dispatch warnings instead of blocking. The frontend
+    # confirms with the user and retries the same payload with
+    # force_close=true. Previously this was a 400 that stopped the save
+    # entirely; user ask Feb 2026: show a warning, let the user confirm.
+    pending_qc_indents = 0
+    pending_retailer_indents = 0
+    zero_dispatch_warning = None
+    if total_dispatch_qty == 0:
         pending_qc_indents = await db.qc_indents.count_documents({
             "indent_date": {"$regex": f"^{target_date}"},
             "status": {"$nin": ["dispatched", "cancelled"]}
@@ -4113,31 +4193,29 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
             "indent_date": {"$regex": f"^{target_date}"},
             "status": {"$nin": ["dispatched", "cancelled"]}
         })
-        
         warning_details = []
         if pending_qc_indents > 0:
             warning_details.append(f"{pending_qc_indents} pending QC indents")
         if pending_retailer_indents > 0:
             warning_details.append(f"{pending_retailer_indents} pending retailer indents")
-        
         if warning_details or (total_qc_dispatch_count == 0 and total_retailer_dispatch_count == 0):
-            warning_msg = f"WARNING: Zero dispatch quantity detected for {target_date}. "
+            warning_msg = f"Zero dispatch quantity detected for {target_date}. "
             if warning_details:
                 warning_msg += f"Found: {', '.join(warning_details)}. "
-            warning_msg += "This usually means dispatch data hasn't been entered yet. "
-            warning_msg += "Add dispatches first, or set force_close=true in the request body to proceed anyway."
-            
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "warning": "zero_dispatches",
-                    "message": warning_msg,
-                    "qc_dispatches": total_qc_dispatch_count,
-                    "retailer_dispatches": total_retailer_dispatch_count,
-                    "pending_qc_indents": pending_qc_indents,
-                    "pending_retailer_indents": pending_retailer_indents
-                }
-            )
+            warning_msg += "This usually means dispatch data hasn't been entered yet."
+            zero_dispatch_warning = {
+                "warning": "zero_dispatches",
+                "message": warning_msg,
+                "qc_dispatches": total_qc_dispatch_count,
+                "retailer_dispatches": total_retailer_dispatch_count,
+                "pending_qc_indents": pending_qc_indents,
+                "pending_retailer_indents": pending_retailer_indents,
+                "confirm_hint": "To proceed, confirm and resend with force_close=true.",
+            }
+            if not force_close:
+                # Still return 400 so the client knows to prompt, but with
+                # the warning payload the UI already understands.
+                raise HTTPException(status_code=400, detail=zero_dispatch_warning)
     
     # Build list of all products that REQUIRE closing (opening > 0 OR purchase > 0 OR dispatch > 0, and not already closed)
     products_requiring_closing = []
@@ -4158,7 +4236,11 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
         
         opening_qty = existing.get("opening_qty", 0)
         if opening_qty == 0:
-            # Check yesterday's closing for opening
+            # Determining "which products require a closing today" stays
+            # scoped to YESTERDAY so backfilled historical records don't
+            # suddenly force every product to be closed. The ACTUAL
+            # opening-qty value used when writing the record still uses
+            # the wider resolve_opening_stock lookup (below).
             opening_qty = yesterday_map.get(product_id, {}).get("closing_qty", 0)
         
         purchase_qty = purchases_by_product.get(product_id, 0)
@@ -4207,8 +4289,9 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
             if not product:
                 continue
             
-            # FIX: Get opening from yesterday's closing instead of hardcoding to 0
-            yesterday_closing = yesterday_map.get(entry.product_id, {}).get("closing_qty", 0) or 0
+            # Opening uses the most-recent-earlier-closed record (user ask
+            # Feb 2026). Carries that record's avg_price as opening_price.
+            prev_qty, prev_price = await resolve_opening_stock(entry.product_id, target_date)
             
             # Get price from COGS table for the target date (or yesterday if not available)
             product_name = product.get("name", "")
@@ -4224,18 +4307,19 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
                 )
             
             avg_price_from_cogs = cogs_record.get("daily_cogs", 0) if cogs_record else 0
-            # Fallback to yesterday's stock status avg_price if COGS not available
+            # Fallback to the most-recent-earlier-closed record's avg_price
             if not avg_price_from_cogs:
-                avg_price_from_cogs = yesterday_map.get(entry.product_id, {}).get("avg_price", 0) or 0
+                avg_price_from_cogs = prev_price
             
             status = {
                 "product_id": entry.product_id,
                 "product_name": product_name,
                 "date": target_date,
-                "opening_qty": yesterday_closing,  # Use yesterday's closing as today's opening
+                "opening_qty": prev_qty,
+                "opening_price": prev_price,
                 "purchase_qty": 0,
                 "dispatch_qty": 0,
-                "avg_price": avg_price_from_cogs,  # Use COGS price
+                "avg_price": avg_price_from_cogs,
                 "status": "open"
             }
         
@@ -4327,6 +4411,20 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
             {"$set": {**status, **update_data}},
             upsert=True
         )
+
+        # Cascade the fresh closing qty onto the NEXT day's record
+        # (user ask Feb 2026). If the next day is ALREADY closed, this
+        # recomputes its wastage using the same formula the row-edit
+        # endpoint uses. Non-fatal — a cascade failure never rolls back
+        # the close.
+        try:
+            await recompute_next_day_wastage_after_close(
+                product_id=entry.product_id,
+                closed_date=target_date,
+                new_closing_qty=closing_qty,
+            )
+        except Exception as e:
+            logger.warning(f"[STOCK_CLOSE] next-day cascade failed for {entry.product_id}: {e}")
     
     # SELF-HEALING: Trigger daily COGS recompute from this closed date forward
     try:
@@ -4342,8 +4440,136 @@ async def close_stock_status(entries: StockClosingBulkEntry, date: Optional[str]
     if closing_warnings:
         response["warnings"] = closing_warnings
         logger.warning(f"[STOCK_CLOSE] {len(closing_warnings)} closing qty warnings for {target_date}")
+    if zero_dispatch_warning and force_close:
+        # Surface the warning we honoured so the client can record the
+        # force-close reason in its own UI toast / log.
+        response["zero_dispatch_warning"] = zero_dispatch_warning
     
     return response
+
+
+@router.post("/stock-status/backfill-openings")
+async def backfill_stock_openings(
+    start_date: str,
+    end_date: str,
+    dry_run: bool = True,
+    current_user: dict = Depends(get_current_user),
+):
+    """Admin-only. Walks every day in `[start_date, end_date]` and fills
+    missing openings for days that were left unclosed. For each product
+    on each day:
+
+      * find the most recent EARLIER closed record;
+      * if that record's closing_qty > the day's current opening_qty,
+        rewrite the opening (and carry avg_price into opening_price);
+      * if the day itself is already closed, recompute its wastage with
+        the new opening;
+      * then cascade the day's (new or existing) closing_qty into the
+        NEXT day's opening/wastage the same way close/row-edit do.
+
+    `dry_run=True` (default) returns the full plan without writing.
+    Never overwrites a day's `closing_qty` once it's set.
+
+    User ask, Feb 2026.
+    """
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    try:
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+        end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="start_date and end_date must be YYYY-MM-DD")
+    if end_dt < start_dt:
+        raise HTTPException(status_code=400, detail="end_date must be >= start_date")
+
+    # Cap the span so a 30-year scan doesn't deadlock the API.
+    if (end_dt - start_dt).days > 365 * 2:
+        raise HTTPException(status_code=400, detail="Range too large (max 2 years)")
+
+    plan: list[dict] = []
+    writes_applied = 0
+
+    cursor_dt = start_dt
+    while cursor_dt <= end_dt:
+        day_str = cursor_dt.strftime("%Y-%m-%d")
+        records = await db.daily_stock_status.find(
+            {"date": day_str},
+            {"_id": 0},
+        ).to_list(5000)
+
+        for rec in records:
+            product_id = rec.get("product_id") or ""
+            if not product_id:
+                continue
+
+            prev_qty, prev_price = await resolve_opening_stock(product_id, day_str)
+            cur_opening = float(rec.get("opening_qty") or 0)
+
+            # Case A: opening_qty is behind the most-recent earlier close.
+            needs_open_rewrite = (
+                prev_qty > 0
+                and prev_qty > cur_opening + 1e-6
+            )
+
+            update: dict = {}
+            if needs_open_rewrite:
+                update["opening_qty"] = round(prev_qty, 2)
+                update["opening_price"] = round(prev_price, 2)
+                # If the day is closed, recompute its wastage with the new opening.
+                if (rec.get("status") or "").lower() == "closed":
+                    new_opening = prev_qty
+                    purchase = float(rec.get("purchase_qty") or 0)
+                    dispatch = float(rec.get("dispatch_qty") or 0)
+                    closing = float(rec.get("closing_qty") or 0)
+                    avg_price = float(rec.get("avg_price") or prev_price or 0)
+                    new_wastage_qty = max(0, new_opening + purchase - dispatch - closing)
+                    total_input = new_opening + purchase
+                    new_wastage_pct = (new_wastage_qty / total_input * 100) if total_input > 0 else 0
+                    update["wastage_qty"] = round(new_wastage_qty, 2)
+                    update["wastage_value"] = round(new_wastage_qty * avg_price, 2)
+                    update["wastage_percent"] = round(new_wastage_pct, 2)
+
+            if update:
+                plan.append({
+                    "date": day_str,
+                    "product_id": product_id,
+                    "product_name": rec.get("product_name"),
+                    "current_opening_qty": cur_opening,
+                    "new_opening_qty": update.get("opening_qty"),
+                    "status": rec.get("status"),
+                    "recomputed_wastage": "wastage_qty" in update,
+                })
+                if not dry_run:
+                    await db.daily_stock_status.update_one(
+                        {"id": rec.get("id")},
+                        {"$set": update},
+                    )
+                    writes_applied += 1
+                    # Cascade the (possibly unchanged) closing_qty onto the
+                    # next day so chains of skipped days are healed in one
+                    # pass. Only fires for CLOSED days — open days have
+                    # nothing to cascade.
+                    if (rec.get("status") or "").lower() == "closed":
+                        try:
+                            await recompute_next_day_wastage_after_close(
+                                product_id=product_id,
+                                closed_date=day_str,
+                                new_closing_qty=float(rec.get("closing_qty") or 0),
+                            )
+                        except Exception as e:
+                            logger.warning(f"[BACKFILL] next-day cascade failed for {product_id} on {day_str}: {e}")
+
+        cursor_dt += timedelta(days=1)
+
+    return {
+        "dry_run": dry_run,
+        "start_date": start_date,
+        "end_date": end_date,
+        "planned_updates": len(plan),
+        "writes_applied": writes_applied,
+        "plan": plan,
+    }
 
 
 @router.post("/stock-status/recalculate-dispatches")

@@ -12,7 +12,8 @@ import {
   Users, Plus, Edit, Trash2, Shield, UserCheck, Store, 
   Search, Eye, EyeOff, Mail, Phone, X, MapPin, ChevronDown, ChevronUp,
   ChevronRight,
-  UserPlus, UserCheck2, Activity, UserX, Clock
+  UserPlus, UserCheck2, Activity, UserX, Clock,
+  Sparkles, Moon, History, HelpCircle
 } from 'lucide-react';
 import ZonesPanel from './ZonesPanel';
 import { zoneBgClass } from '../../utils/zoneColors';
@@ -71,6 +72,12 @@ export default function UserManagement() {
   const [showPendingToGoLiveModal, setShowPendingToGoLiveModal] = useState(false);
   const [pendingToGoLiveRetailers, setPendingToGoLiveRetailers] = useState([]);
   const [loadingPendingRetailers, setLoadingPendingRetailers] = useState(false);
+  // "Moved to this category in the last N days" modal, reused for both the
+  // Dormant and Old Leads cards. Backend endpoint returns the transition_date
+  // per retailer so the table can show when exactly they slipped in.
+  const [recentTransitionModal, setRecentTransitionModal] = useState(null); // { bucket, days } | null
+  const [recentTransitionRetailers, setRecentTransitionRetailers] = useState([]);
+  const [loadingRecentTransitions, setLoadingRecentTransitions] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -116,12 +123,36 @@ export default function UserManagement() {
     }
   }, []);
 
+  // Fetch retailers that transitioned into `bucket` within the last `days` days.
+  const loadRecentTransitions = useCallback(async (bucket, days) => {
+    setLoadingRecentTransitions(true);
+    try {
+      const response = await api.get(
+        `/api/retailers-recent-transitions?bucket=${bucket}&days=${days}`,
+      );
+      setRecentTransitionRetailers(response.data.retailers || []);
+    } catch (error) {
+      console.error('Failed to load recent transitions:', error);
+      toast.error('Failed to load recent transitions');
+      setRecentTransitionRetailers([]);
+    } finally {
+      setLoadingRecentTransitions(false);
+    }
+  }, []);
+
   // Load pending retailers when modal opens
   useEffect(() => {
     if (showPendingToGoLiveModal) {
       loadPendingToGoLiveRetailers();
     }
   }, [showPendingToGoLiveModal, loadPendingToGoLiveRetailers]);
+
+  // Reload the recent-transition list whenever the modal's bucket/days change.
+  useEffect(() => {
+    if (recentTransitionModal) {
+      loadRecentTransitions(recentTransitionModal.bucket, recentTransitionModal.days);
+    }
+  }, [recentTransitionModal, loadRecentTransitions]);
 
   useEffect(() => {
     loadUsers();
@@ -558,72 +589,114 @@ export default function UserManagement() {
         ) : (
           <>
 
-        {/* Retailer Summary Cards - Only show when Retailer tab is active */}
-        {filterRole === 'retailer' && retailerStats && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-            <Card className="bg-blue-50 border-blue-200">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-blue-100 rounded-lg">
-                    <UserPlus className="w-4 h-4 text-blue-600" />
+        {/* Retailer Summary Cards — compact 7-column layout so the lifecycle
+            fits in one row on desktop (~1366px+) without horizontal scroll.
+            Order: Live → New → Onboarded Not Live → Dormant → Old Leads →
+            Churned → Total. Dormant / Old Leads each expose two sub-links
+            (7-day and 15-day windows) that open a modal listing the retailers
+            that moved into the bucket within that window. */}
+        {filterRole === 'retailer' && retailerStats && (() => {
+          // Shared card — tight padding, icon + label on top, big number,
+          // optional footer area for sub-links.
+          const StatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, value, footer, titleTooltip, testId }) => (
+            <Card className={`${bg} ${border}`} data-testid={testId}>
+              <CardContent className="p-2.5">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <div className={`p-1 ${iconBg} rounded`}>
+                      <Icon className={`w-3 h-3 ${iconColor}`} />
+                    </div>
+                    <p className={`text-[9px] font-semibold uppercase tracking-wide truncate ${iconColor}`}>
+                      {labelText}
+                    </p>
                   </div>
-                  <div>
-                    <p className="text-[10px] text-blue-700 font-medium uppercase">Total Retailers</p>
-                    <p className="text-xl font-bold text-blue-800">{retailerStats.total_onboarded}</p>
-                  </div>
+                  {titleTooltip && (
+                    <span title={titleTooltip} className="shrink-0">
+                      <HelpCircle className="w-3 h-3 text-gray-400" />
+                    </span>
+                  )}
                 </div>
+                <p className={`text-2xl font-bold mt-1 ${iconColor}`}>{value ?? 0}</p>
+                <div className="h-4 mt-0.5">{footer}</div>
               </CardContent>
             </Card>
-            
-            <Card className="bg-green-50 border-green-200">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-green-100 rounded-lg">
-                    <UserCheck2 className="w-4 h-4 text-green-600" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-green-700 font-medium uppercase">Active Retailers</p>
-                    <p className="text-xl font-bold text-green-800">{retailerStats.active_retailers}</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card className="bg-emerald-50 border-emerald-200">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-emerald-100 rounded-lg">
-                    <Activity className="w-4 h-4 text-emerald-600" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-emerald-700 font-medium uppercase">Live Retailers</p>
-                    <p className="text-xl font-bold text-emerald-800">{retailerStats.live_retailers}</p>
-                    <button 
-                      onClick={() => setShowPendingToGoLiveModal(true)}
-                      className="text-[9px] text-orange-600 hover:text-orange-800 hover:underline cursor-pointer"
-                    >
-                      {retailerStats.pending_to_go_live || 0} Pending to go live →
-                    </button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card className="bg-gray-50 border-gray-300">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-gray-200 rounded-lg">
-                    <UserX className="w-4 h-4 text-gray-600" />
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-gray-600 font-medium uppercase">Churned Retailers</p>
-                    <p className="text-xl font-bold text-gray-700">{retailerStats.churned_retailers}</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
+          );
+          const RecentLinks = ({ bucket, color }) => (
+            <div className={`flex items-center gap-2 text-[10px] ${color}`}>
+              <span className="text-gray-500">Moved in</span>
+              <button
+                type="button"
+                onClick={() => setRecentTransitionModal({ bucket, days: 7 })}
+                className={`${color} hover:underline font-semibold`}
+                data-testid={`${bucket}-moved-7d`}
+              >
+                7d
+              </button>
+              <span className="text-gray-400">·</span>
+              <button
+                type="button"
+                onClick={() => setRecentTransitionModal({ bucket, days: 15 })}
+                className={`${color} hover:underline font-semibold`}
+                data-testid={`${bucket}-moved-15d`}
+              >
+                15d
+              </button>
+            </div>
+          );
+          return (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2 mb-4">
+              <StatCard
+                testId="stat-live"
+                bg="bg-emerald-50" border="border-emerald-200"
+                labelText="Live" iconBg="bg-emerald-100" iconColor="text-emerald-700"
+                Icon={Activity} value={retailerStats.live_retailers}
+                titleTooltip="Active retailers who had at least one delivery in the last 15 days"
+              />
+              <StatCard
+                testId="stat-new"
+                bg="bg-sky-50" border="border-sky-200"
+                labelText="New" iconBg="bg-sky-100" iconColor="text-sky-700"
+                Icon={Sparkles} value={retailerStats.new_retailers}
+                titleTooltip="Active retailers onboarded in the last 15 days with at least one delivery"
+              />
+              <StatCard
+                testId="stat-onboarded-not-live"
+                bg="bg-indigo-50" border="border-indigo-200"
+                labelText="Onboarded Not Live" iconBg="bg-indigo-100" iconColor="text-indigo-700"
+                Icon={UserPlus} value={retailerStats.onboarded_not_live}
+                titleTooltip="Onboarded in the last 15 days but no orders yet"
+              />
+              <StatCard
+                testId="stat-dormant"
+                bg="bg-amber-50" border="border-amber-200"
+                labelText="Dormant" iconBg="bg-amber-100" iconColor="text-amber-700"
+                Icon={Moon} value={retailerStats.dormant_retailers}
+                titleTooltip="Delivered before but nothing in the last 15 days"
+                footer={<RecentLinks bucket="dormant" color="text-amber-700" />}
+              />
+              <StatCard
+                testId="stat-old-leads"
+                bg="bg-orange-50" border="border-orange-200"
+                labelText="Old Leads" iconBg="bg-orange-100" iconColor="text-orange-700"
+                Icon={History} value={retailerStats.old_leads}
+                titleTooltip="Onboarded more than 15 days ago and no orders yet"
+                footer={<RecentLinks bucket="old_leads" color="text-orange-700" />}
+              />
+              <StatCard
+                testId="stat-churned"
+                bg="bg-gray-100" border="border-gray-300"
+                labelText="Churned" iconBg="bg-gray-200" iconColor="text-gray-700"
+                Icon={UserX} value={retailerStats.churned_retailers}
+              />
+              <StatCard
+                testId="stat-total"
+                bg="bg-blue-50" border="border-blue-200"
+                labelText="Total" iconBg="bg-blue-100" iconColor="text-blue-700"
+                Icon={Users} value={retailerStats.total_onboarded}
+              />
+            </div>
+          );
+        })()}
 
         {/* Search */}
         <div className="relative mb-4">
@@ -1602,6 +1675,104 @@ export default function UserManagement() {
                             ? new Date(retailer.created_at).toLocaleDateString('en-IN', {day: '2-digit', month: 'short', year: 'numeric'})
                             : '-'
                           }
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Dormant / Old Leads "moved in last N days" modal */}
+        <Dialog
+          open={!!recentTransitionModal}
+          onOpenChange={(open) => { if (!open) setRecentTransitionModal(null); }}
+        >
+          <DialogContent className="max-w-3xl max-h-[80vh] overflow-hidden flex flex-col">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                {recentTransitionModal?.bucket === 'dormant' ? (
+                  <Moon size={18} className="text-amber-700" />
+                ) : (
+                  <History size={18} className="text-orange-700" />
+                )}
+                <span className={recentTransitionModal?.bucket === 'dormant' ? 'text-amber-800' : 'text-orange-800'}>
+                  {recentTransitionModal?.bucket === 'dormant' ? 'Dormant' : 'Old Leads'}
+                  {' '}— moved in the last {recentTransitionModal?.days ?? 7} days
+                  {' '}({recentTransitionRetailers.length})
+                </span>
+              </DialogTitle>
+            </DialogHeader>
+
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-xs text-gray-500">Window:</span>
+              {[7, 15].map(d => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setRecentTransitionModal(prev => prev ? { ...prev, days: d } : prev)}
+                  className={`text-xs px-2 py-0.5 rounded border ${
+                    recentTransitionModal?.days === d
+                      ? (recentTransitionModal?.bucket === 'dormant'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-orange-600 text-white border-orange-600')
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                  data-testid={`recent-transitions-window-${d}`}
+                >
+                  Last {d} days
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-gray-500 mb-3">
+              {recentTransitionModal?.bucket === 'dormant'
+                ? 'Transition date = last invoice + 15 days. These retailers slipped into Dormant in this window.'
+                : 'Transition date = onboarding + 15 days. These leads crossed 15 days without an order in this window.'}
+            </p>
+
+            {loadingRecentTransitions ? (
+              <div className="flex items-center justify-center py-8">
+                <div className={`animate-spin rounded-full h-8 w-8 border-b-2 ${recentTransitionModal?.bucket === 'dormant' ? 'border-amber-600' : 'border-orange-600'}`}></div>
+              </div>
+            ) : recentTransitionRetailers.length === 0 ? (
+              <div className="text-center py-8 text-gray-500 text-sm">
+                No retailers moved into this bucket in the selected window.
+              </div>
+            ) : (
+              <div className="overflow-y-auto flex-1">
+                <table className="w-full text-sm">
+                  <thead className={`${recentTransitionModal?.bucket === 'dormant' ? 'bg-amber-50' : 'bg-orange-50'} sticky top-0`}>
+                    <tr>
+                      <th className="p-2 text-left font-medium">#</th>
+                      <th className="p-2 text-left font-medium">Shop</th>
+                      <th className="p-2 text-left font-medium">Owner</th>
+                      <th className="p-2 text-left font-medium">Mobile</th>
+                      <th className="p-2 text-left font-medium">Zone / Locality</th>
+                      <th className="p-2 text-left font-medium">Assigned</th>
+                      <th className="p-2 text-left font-medium">Moved On</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentTransitionRetailers.map((r, idx) => (
+                      <tr key={r.id} className={`border-b ${recentTransitionModal?.bucket === 'dormant' ? 'hover:bg-amber-50' : 'hover:bg-orange-50'}`}>
+                        <td className="p-2 text-gray-500">{idx + 1}</td>
+                        <td className="p-2">
+                          <div className="font-medium">{r.company_name || r.name}</div>
+                          <div className="text-xs text-gray-500">{r.email}</div>
+                        </td>
+                        <td className="p-2 text-gray-700">{r.name || '-'}</td>
+                        <td className="p-2 text-gray-600">{r.contact || '-'}</td>
+                        <td className="p-2 text-gray-700 text-xs">
+                          <div>{r.zone || 'Unassigned'}</div>
+                          <div className="text-gray-500">{r.area || '-'}</div>
+                        </td>
+                        <td className="p-2 text-gray-600 text-xs">{r.assigned_to || '-'}</td>
+                        <td className="p-2 text-gray-700 text-xs">
+                          {r.transition_date
+                            ? new Date(r.transition_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+                            : '-'}
                         </td>
                       </tr>
                     ))}

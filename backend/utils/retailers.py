@@ -10,7 +10,8 @@ from typing import Dict, Iterable, List, Any, Set
 # ---------------------------------------------------------------------------
 # Mutually-exclusive buckets so every retailer falls into exactly one of these:
 #   churned             - status == 'churned'
-#   onboarded_not_live  - status active, zero deliveries ever
+#   onboarded_not_live  - status active, zero deliveries ever, onboarded <= 15 days ago
+#   old_leads           - status active, zero deliveries ever, onboarded >  15 days ago
 #   new                 - status active, onboarded <= 15 days ago AND >= 1 delivery
 #   dormant             - status active, onboarded > 15 days ago, delivered before but
 #                         zero deliveries in the last 15 days
@@ -22,6 +23,7 @@ RETAILER_LIFECYCLE_CATEGORIES = (
     "new",
     "onboarded_not_live",
     "dormant",
+    "old_leads",
     "churned",
 )
 
@@ -65,11 +67,13 @@ def classify_retailer_lifecycle(
     has_delivered = rid in delivered_ever
     has_recent = rid in delivered_recent
 
-    if not has_delivered:
-        return "onboarded_not_live"
-
     created = _as_date(retailer.get("created_at")) or today
     is_new_window = (today - created).days <= window_days
+
+    if not has_delivered:
+        # Split zero-delivery retailers by onboarding age so the admin can
+        # tell apart genuinely new shops from aged leads that never ordered.
+        return "onboarded_not_live" if is_new_window else "old_leads"
 
     if is_new_window:
         return "new"

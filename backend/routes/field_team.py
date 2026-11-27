@@ -128,6 +128,7 @@ async def get_field_team_portfolio_summary(
             "new_retailers": 0,
             "dormant_retailers": 0,
             "onboarded_not_live": 0,
+            "old_leads": 0,
             "pending_to_go_live": 0,
             "summary": {
                 "total_outstanding": 0,
@@ -322,6 +323,7 @@ async def get_field_team_portfolio_summary(
         "new_retailers": lifecycle_counts["new"],
         "dormant_retailers": lifecycle_counts["dormant"],
         "onboarded_not_live": lifecycle_counts["onboarded_not_live"],
+        "old_leads": lifecycle_counts["old_leads"],
         "churned_retailers": churned_count,
         "pending_to_go_live": pending_to_go_live,
         "summary": {

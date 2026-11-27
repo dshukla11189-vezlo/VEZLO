@@ -549,6 +549,7 @@ async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
         "new_retailers": counts["new"],
         "dormant_retailers": counts["dormant"],
         "onboarded_not_live": counts["onboarded_not_live"],
+        "old_leads": counts["old_leads"],
         "churned_retailers": counts["churned"],
         # Backwards-compat aliases kept so older UI consumers still render.
         "active_retailers": active_count,
@@ -861,6 +862,146 @@ async def get_retailers_pending_to_go_live(current_user: dict = Depends(get_curr
     return {
         "count": len(pending_retailers),
         "retailers": pending_retailers
+    }
+
+
+@router.get("/retailers-recent-transitions")
+async def get_retailers_recent_transitions(
+    bucket: str,
+    days: int = 7,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Return retailers that moved into the given lifecycle bucket within the
+    last `days` days. Supported buckets:
+      - dormant   : moved on last_delivery_date + 15 days. Include if that
+                    transition date is between today - days and today.
+      - old_leads : moved on created_at + 15 days. Include if that transition
+                    date is between today - days and today.
+
+    `days` is clamped to [1, 60]; callers typically pass 7 or 15.
+    """
+    if current_user["role"] not in ["admin", "staff"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    if bucket not in ("dormant", "old_leads"):
+        raise HTTPException(
+            status_code=400,
+            detail="bucket must be 'dormant' or 'old_leads'",
+        )
+    try:
+        days = max(1, min(int(days), 60))
+    except (TypeError, ValueError):
+        days = 7
+
+    today = _get_ist_today()
+    cutoff_iso = recent_invoice_cutoff_iso(today)  # today - 15 days
+
+    retailers = await db.users.find(
+        {"role": "retailer", "status": {"$ne": "churned"}},
+        {
+            "_id": 0, "id": 1, "name": 1, "company_name": 1, "email": 1,
+            "contact": 1, "city": 1, "area": 1, "zone": 1, "assigned_to": 1,
+            "created_at": 1,
+        },
+    ).to_list(10000)
+
+    retailer_ids = [r["id"] for r in retailers]
+    # Current bucket membership — include only retailers currently in the bucket.
+    delivered_ever = set(await db.retailer_invoices.distinct(
+        "retailer_id", {"retailer_id": {"$in": retailer_ids}}
+    ))
+    delivered_recent = set(await db.retailer_invoices.distinct(
+        "retailer_id",
+        {"retailer_id": {"$in": retailer_ids}, "invoice_date": {"$gte": cutoff_iso}},
+    ))
+
+    # For dormant, we need the last invoice date per retailer.
+    last_invoice_by_rid: dict = {}
+    if bucket == "dormant":
+        pipeline = [
+            {"$match": {"retailer_id": {"$in": retailer_ids}}},
+            {"$group": {"_id": "$retailer_id", "last_date": {"$max": "$invoice_date"}}},
+        ]
+        async for doc in db.retailer_invoices.aggregate(pipeline):
+            if doc.get("_id"):
+                last_invoice_by_rid[doc["_id"]] = (doc.get("last_date") or "")[:10]
+
+    # Resolve assigned_to -> display name (admin / staff view).
+    field_team_map: dict = {}
+    fts = await db.users.find(
+        {"role": "field_team"},
+        {"_id": 0, "id": 1, "email": 1, "name": 1},
+    ).to_list(1000)
+    for ft in fts:
+        disp = ft.get("name") or ft.get("email", "")
+        if ft.get("id"):
+            field_team_map[ft["id"]] = disp
+        if ft.get("email"):
+            field_team_map[ft["email"]] = disp
+
+    window_start = today - timedelta(days=days)
+    out = []
+    for r in retailers:
+        current_bucket = classify_retailer_lifecycle(
+            r, today=today,
+            delivered_ever=delivered_ever,
+            delivered_recent=delivered_recent,
+        )
+        if current_bucket != bucket:
+            continue
+
+        if bucket == "dormant":
+            last_iso = last_invoice_by_rid.get(r["id"])
+            if not last_iso:
+                continue
+            try:
+                last_date = datetime.fromisoformat(last_iso[:10]).date()
+            except Exception:
+                continue
+            transition_date = last_date + timedelta(days=15)
+        else:  # old_leads
+            created_raw = r.get("created_at") or ""
+            try:
+                created_date = datetime.fromisoformat(str(created_raw)[:10]).date()
+            except Exception:
+                continue
+            transition_date = created_date + timedelta(days=15)
+
+        if transition_date < window_start or transition_date > today:
+            continue
+
+        assigned_raw = r.get("assigned_to") or ""
+        if isinstance(assigned_raw, list):
+            assigned_display = ", ".join(
+                [field_team_map.get(a, a) for a in assigned_raw if a]
+            ) or "-"
+        elif assigned_raw:
+            assigned_display = field_team_map.get(assigned_raw, assigned_raw)
+        else:
+            assigned_display = "-"
+
+        out.append({
+            "id": r["id"],
+            "name": r.get("name") or "",
+            "company_name": r.get("company_name") or "",
+            "email": r.get("email") or "",
+            "contact": r.get("contact") or "",
+            "city": r.get("city") or "",
+            "area": r.get("area") or "",
+            "zone": r.get("zone") or "",
+            "assigned_to": assigned_display,
+            "created_at": r.get("created_at") or "",
+            "transition_date": transition_date.isoformat(),
+        })
+
+    # Most-recent transition first.
+    out.sort(key=lambda x: x["transition_date"], reverse=True)
+    return {
+        "bucket": bucket,
+        "days": days,
+        "count": len(out),
+        "retailers": out,
     }
 
 

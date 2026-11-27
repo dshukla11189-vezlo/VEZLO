@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 27, 2026) — Retailer lifecycle: 7-card compact bar + Dormant / Old Leads movers modal
+- **New bucket `old_leads`** added to `RETAILER_LIFECYCLE_CATEGORIES` in `backend/utils/retailers.py`. `classify_retailer_lifecycle` now splits the zero-delivery branch by onboarding age: ≤15 days → `onboarded_not_live`, >15 days → `old_leads`.
+- `GET /api/retailer-stats` returns all 7 counts. Field-team portfolio also returns `old_leads`.
+- **New endpoint `GET /api/retailers-recent-transitions?bucket=dormant|old_leads&days=7|15`** returns retailers that moved into the bucket within the given window. Transition date = `last_invoice + 15d` for dormant, `created_at + 15d` for old_leads. Payload includes shop, owner, mobile, zone, locality, assigned field-rep and the exact transition date.
+- **Frontend `UserManagement.js`**: the old 4 cards are replaced by **7 compact cards** in order Live → New → Onboarded Not Live → Dormant → Old Leads → Churned → Total. `lg:grid-cols-7` keeps them in a single row at desktop widths (verified at 1440px — no horizontal scroll). Each card has an icon + tiny HelpCircle tooltip explaining the rule.
+- **Dormant and Old Leads** cards expose `Moved in 7d · 15d` sub-links that open a shared modal with a date-sorted table and 7/15 window toggle.
+
 ## Recent (Nov 27, 2026) — User Management ▸ Retailer tab: nested zone / status groups + wider search
 - **Everything collapses by default**: every zone starts closed, so the admin first sees just the zone headers (colour-coded from the shared zone palette) with retailer counts.
 - **Active / Churned sub-groups per zone**: clicking a zone reveals an "Active" bucket (light green) and a "Churned" bucket (grey), each with its own expand chevron and count. Serial numbers reset inside each bucket.

@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 27, 2026) — Retailer Orders page: same 7-card lifecycle bar + movers modal
+- Retailer Orders admin page (`frontend/src/pages/admin/RetailerOrders.js`) now uses the same compact **7-card** lifecycle bar introduced on User Management ▸ Retailers: Live · New · Onboarded Not Live · Dormant · Old Leads · Churned · Total. `lg:grid-cols-7`, fits one row at 1440px without horizontal scroll.
+- Each card is still clickable → opens the existing full zone-grouped category drilldown (`openCategoryModal`). Backend already supports `old_leads` as a valid category.
+- **Dormant** and **Old Leads** each show the same `Moved in 7d · 15d` sub-links wired to `GET /api/retailers-recent-transitions`. The modal on this page is identical to the one on User Management.
+- `RetailerStatCard` and `RetailerMovedLinks` are pulled out to **module scope** so React doesn't unmount / remount the button components on every parent re-render (the parent re-renders a lot while the Rejection Loss block fetches).
+- The "Pending to go live" secondary chip is now `onboarded_not_live + old_leads` so it still means "every active retailer with zero deliveries ever" after the split.
+
 ## Recent (Nov 27, 2026) — Retailer lifecycle: 7-card compact bar + Dormant / Old Leads movers modal
 - **New bucket `old_leads`** added to `RETAILER_LIFECYCLE_CATEGORIES` in `backend/utils/retailers.py`. `classify_retailer_lifecycle` now splits the zero-delivery branch by onboarding age: ≤15 days → `onboarded_not_live`, >15 days → `old_leads`.
 - `GET /api/retailer-stats` returns all 7 counts. Field-team portfolio also returns `old_leads`.

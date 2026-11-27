@@ -21,6 +21,13 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import * as XLSX from 'xlsx';
+import {
+  buildAliasResolver,
+  buildRejectionMaps,
+  convertRejectionToPurchase,
+  sumLineItems,
+  computeProductMetrics,
+} from '../../utils/productPnl';
 
 const COLORS = ['#14532D', '#D97706', '#3B82F6', '#8B5CF6', '#EF4444', '#10B981', '#F59E0B', '#6366F1'];
 
@@ -1103,32 +1110,18 @@ export default function AdminDashboard() {
       
       const dailyPnl = pnlResponse.data?.daily_pnl || [];
       const rejections = rejectionsResponse.data || [];
-      
-      // Build rejection map by product name - store both qty and value at MRP
-      const rejectionByProduct = {};
-      rejections.forEach(rej => {
-        const prodName = rej.product_name;
-        if (!rejectionByProduct[prodName]) {
-          rejectionByProduct[prodName] = { qty: 0, value_at_mrp: 0 };
-        }
-        rejectionByProduct[prodName].qty += rej.quantity || 0;
-        rejectionByProduct[prodName].value_at_mrp += rej.rejection_value || 0;  // qty × MRP
-      });
-      
-      // Build a map of product aliases: {product_name: alias_product_name}
       const productList = productsResponse.data || [];
-      const productIdToName = {};
-      productList.forEach(p => { productIdToName[p.id] = p.name; });
-      
-      const aliasMap = {}; // {aliased_product: [products_that_alias_to_it]}
-      productList.forEach(p => {
-        if (p.cost_alias_product_id && productIdToName[p.cost_alias_product_id]) {
-          const aliasName = productIdToName[p.cost_alias_product_id];
-          if (!aliasMap[aliasName]) aliasMap[aliasName] = [];
-          aliasMap[aliasName].push(p.name);
-        }
-      });
-      
+
+      // Shared alias resolver — a product with cost_alias_product_id rolls
+      // its figures under the target product's name in Product-wise P&L.
+      const { resolveName, productIdToName } = buildAliasResolver(productList);
+
+      // Rejection map keyed by the ALIAS-TARGET product name so a row's
+      // rejection and the popup's rejection draw from the same bucket. This
+      // was broken for aliased products before: the rejection sat under the
+      // child product name and never found its way to the aggregated row.
+      const { byProduct: rejectionByProduct } = buildRejectionMaps(rejections, resolveName);
+
       // First pass: Calculate average purchase price AND selling price per product from line items
       const productPriceData = {};
       dailyPnl.forEach(day => {
@@ -1136,16 +1129,9 @@ export default function AdminDashboard() {
         lineItems.forEach(item => {
           // Only consider Retail items for price calculation
           if (item.customer_type !== 'Retail') return;
-          
-          let productName = item.product;
-          // Check if this product is aliased to another
-          for (const [aliasTarget, aliases] of Object.entries(aliasMap)) {
-            if (aliases.includes(productName)) {
-              productName = aliasTarget;
-              break;
-            }
-          }
-          
+
+          const productName = resolveName(item.product);
+
           if (!productPriceData[productName]) {
             productPriceData[productName] = { totalCogs: 0, totalSales: 0, totalKg: 0 };
           }
@@ -1154,7 +1140,7 @@ export default function AdminDashboard() {
           productPriceData[productName].totalKg += item.supplied_kg || 0;
         });
       });
-      
+
       // Calculate average purchase and selling prices per Kg for each product
       const avgPricesByProduct = {};
       for (const [prodName, data] of Object.entries(productPriceData)) {
@@ -1163,41 +1149,33 @@ export default function AdminDashboard() {
           avgSellingPrice: data.totalKg > 0 ? data.totalSales / data.totalKg : 0
         };
       }
-      
-      // Now calculate rejection value at purchase price using the ratio
+
+      // Now calculate rejection value at purchase price using the ratio.
+      // Uses the shared convertRejectionToPurchase so the popup sees the same
+      // conversion when it reuses this ratio per day.
       for (const [prodName, rejData] of Object.entries(rejectionByProduct)) {
         const prices = avgPricesByProduct[prodName] || { avgPurchasePrice: 0, avgSellingPrice: 0 };
-        // Convert MRP-based rejection to purchase price basis
-        // rejection_at_purchase = rejection_at_mrp × (purchase_price / selling_price)
-        if (prices.avgSellingPrice > 0) {
-          rejData.value = rejData.value_at_mrp * (prices.avgPurchasePrice / prices.avgSellingPrice);
-        } else {
-          rejData.value = rejData.value_at_mrp;  // Fallback to MRP if no selling price
-        }
+        rejData.value = convertRejectionToPurchase(
+          rejData.value_at_mrp,
+          prices.avgPurchasePrice,
+          prices.avgSellingPrice,
+        );
       }
-      
+
       // Collect all line items with customer_type for vertical filtering
       const allLineItems = [];
       dailyPnl.forEach(day => {
         const lineItems = day.line_items || [];
         lineItems.forEach(item => {
-          let productName = item.product;
-          // Check if this product is aliased to another
-          for (const [aliasTarget, aliases] of Object.entries(aliasMap)) {
-            if (aliases.includes(productName)) {
-              productName = aliasTarget;
-              break;
-            }
-          }
           allLineItems.push({
             ...item,
-            product: productName, // Use aliased name
+            product: resolveName(item.product), // Use aliased name
             customer_type: item.customer_type || 'Unknown',
             commission: item.commission || 0  // Commission from line item
           });
         });
       });
-      
+
       // Build product metadata map (category, product_type) by name for grouping
       // Aliased products aggregate under alias target name, which already exists in productList
       const productMetaByName = {};
@@ -1209,6 +1187,9 @@ export default function AdminDashboard() {
           };
         }
       });
+      // productIdToName is kept for parity with the previous raw-data shape in
+      // case downstream code needs it.
+      void productIdToName;
 
       // Store raw data and rejection data for filtering
       setProductPnlRawData({ lineItems: allLineItems, rejectionByProduct, avgPricesByProduct, productMetaByName });
@@ -1238,80 +1219,55 @@ export default function AdminDashboard() {
       filteredItems = lineItems.filter(item => item.customer_type === 'Retail');
     }
     
-    // Aggregate product data
-    const productAggregates = {};
-    
+    // Aggregate line items per product using the shared summation (so the
+    // popup and this row stay in sync).
+    const itemsByProduct = {};
     filteredItems.forEach(item => {
-      const productName = item.product;
-      
-      if (!productAggregates[productName]) {
-        productAggregates[productName] = {
-          product: productName,
-          sales_amount: 0,
-          sales_qty: 0,
-          purchase_amount: 0,  // COGS (actual consumed cost)
-          purchase_qty: 0,     // Supplied Kg
-          wastage_amount: 0,
-          commission_amount: 0,  // Commission (from line items or calculated)
-        };
-      }
-      
-      const agg = productAggregates[productName];
-      agg.sales_amount += item.revenue || 0;
-      agg.sales_qty += item.supplied_qty || 0;
-      agg.purchase_amount += item.cogs || 0;
-      agg.purchase_qty += item.supplied_kg || 0;
-      agg.wastage_amount += item.wastage_value || 0;
-      agg.commission_amount += item.commission || 0;  // Add commission from line item
+      const key = item.product;
+      if (!itemsByProduct[key]) itemsByProduct[key] = [];
+      itemsByProduct[key].push(item);
     });
-    
-    // Calculate profit, margin, and profit_per_unit for each product
-    const productsWithProfit = Object.values(productAggregates).map(p => {
-      // Get rejection data for this product (only for Retail vertical)
-      let rejection_amount = 0;
-      let rejection_qty = 0;
-      let rejection_pct = 0;
-      
-      if (productVertical === 'retail' && rejectionByProduct && rejectionByProduct[p.product]) {
-        rejection_amount = rejectionByProduct[p.product].value || 0;
-        rejection_qty = rejectionByProduct[p.product].qty || 0;
-        // Rejection % = Rejection Amount / Sales Amount * 100
-        rejection_pct = p.sales_amount > 0 ? (rejection_amount / p.sales_amount) * 100 : 0;
-      }
-      
-      // For Retail: show the ACTUAL commission summed from line items (which
-      // already carry each dispatch's real commission_percentage). The old
-      // code forced a flat 20% which hid retailer-specific rates. The % shown
-      // next to the amount is now the weighted average across the dispatches
-      // that moved this product, not a hard-coded constant. User ask, Feb 2026.
-      const commission_amount = productVertical === 'retail' ? (p.commission_amount || 0) : 0;
-      const commission_pct = (commission_amount > 0 && p.sales_amount > 0)
-        ? (commission_amount / p.sales_amount) * 100
-        : 0;
-      
-      // Gross P/L calculation depends on vertical:
-      // QC/All: Sales - COGS - Wastage
-      // Retail: Sales - COGS - Wastage - Rejection - Commission
-      let profit;
-      if (productVertical === 'retail') {
-        profit = p.sales_amount - p.purchase_amount - p.wastage_amount - rejection_amount - commission_amount;
-      } else {
-        profit = p.sales_amount - p.purchase_amount - p.wastage_amount;
-      }
-      
-      const margin = p.sales_amount > 0 ? (profit / p.sales_amount) * 100 : 0;
-      const profit_per_unit = p.sales_qty > 0 ? profit / p.sales_qty : 0;
-      
+
+    // Compute profit, margin and profit_per_unit for each product via the
+    // shared metrics helper (no flat 20% anywhere).
+    const productsWithProfit = Object.entries(itemsByProduct).map(([productName, items]) => {
+      const sums = sumLineItems(items);
+
+      const rejData = (productVertical === 'retail' && rejectionByProduct && rejectionByProduct[productName]) || null;
+      const rejectionAmtAtPurchase = rejData?.value || 0;
+      const rejectionQty = rejData?.qty || 0;
+      const rejectionValueAtMrp = rejData?.value_at_mrp || 0;
+
+      const metrics = computeProductMetrics({
+        salesAmt: sums.salesAmt,
+        salesQty: sums.salesQty,
+        salesKg: sums.salesKg,
+        cogsAmt: sums.cogsAmt,
+        wastageAmt: sums.wastageAmt,
+        commissionFromLineItems: sums.commissionFromLineItems,
+        rejectionAmtAtPurchase,
+        rejectionQty,
+        rejectionValueAtMrp,
+        vertical: productVertical,
+      });
+
+      const profit_per_unit = sums.salesQty > 0 ? metrics.gross_profit / sums.salesQty : 0;
+
       return {
-        ...p,
-        rejection_amount,
-        rejection_qty,
-        rejection_pct,
-        commission_amount,
-        commission_pct,
-        profit,
-        margin,
-        profit_per_unit
+        product: productName,
+        sales_amount: metrics.sales_amount,
+        sales_qty: metrics.sales_qty,
+        purchase_amount: metrics.purchase_amount,
+        purchase_qty: metrics.sales_kg, // supplied Kg
+        wastage_amount: metrics.wastage_amount,
+        rejection_amount: metrics.rejection_amount,
+        rejection_qty: metrics.rejection_qty,
+        rejection_pct: metrics.rejection_pct,
+        commission_amount: metrics.commission_amount,
+        commission_pct: metrics.commission_pct,
+        profit: metrics.gross_profit,
+        margin: metrics.margin,
+        profit_per_unit,
       };
     });
     
@@ -1342,34 +1298,35 @@ export default function AdminDashboard() {
       ]);
       const dailyPnl = pnlResponse.data?.daily_pnl || [];
       const rejections = rejectionsResponse.data || [];
-      
-      // Build rejection map by product name and date
-      // Store qty, value (at MRP), and MRP to convert to purchase price later
-      const rejectionByProductDate = {};
-      rejections.forEach(rej => {
-        const prodName = rej.product_name;
-        const rejDate = (rej.rejection_date || '').substring(0, 10);
-        const key = `${prodName}_${rejDate}`;
-        if (!rejectionByProductDate[key]) {
-          rejectionByProductDate[key] = { qty: 0, value_at_mrp: 0 };
-        }
-        rejectionByProductDate[key].qty += rej.quantity || 0;
-        rejectionByProductDate[key].value_at_mrp += rej.rejection_value || 0;  // This is qty × MRP
-      });
-      
-      // Build alias map to find products that alias to this one
       const productList = productsResponse.data || [];
-      const productIdToName = {};
-      productList.forEach(p => { productIdToName[p.id] = p.name; });
-      
-      // Find products that alias to the selected product
-      const aliasedProducts = [productName];
-      productList.forEach(p => {
-        if (p.cost_alias_product_id && productIdToName[p.cost_alias_product_id] === productName) {
-          aliasedProducts.push(p.name);
-        }
+
+      // Shared alias resolver — matches the row aggregator (loadProductPnlData)
+      // so the popup groups rejection and line items under the same target
+      // product name.
+      const { resolveName, aliasedProductsFor } = buildAliasResolver(productList);
+      const aliasedProducts = aliasedProductsFor(productName);
+
+      // Rejection map keyed by alias-target product name, so the popup looks
+      // up rejection the same way the row does.
+      const { byProductDate: rejectionByProductDate } = buildRejectionMaps(rejections, resolveName);
+
+      // First pass: compute the aggregate Retail avg purchase / selling price
+      // for this product across the whole range. The row uses this ratio to
+      // convert rejection from MRP to Purchase Price; the popup now reuses the
+      // SAME ratio per day so daily rejection values add up to the row's.
+      let aggRetailCogs = 0, aggRetailSales = 0, aggRetailKg = 0;
+      dailyPnl.forEach(day => {
+        (day.line_items || []).forEach(item => {
+          if (item.customer_type !== 'Retail') return;
+          if (!aliasedProducts.includes(item.product)) return;
+          aggRetailCogs += item.cogs || 0;
+          aggRetailSales += item.revenue || 0;
+          aggRetailKg += item.supplied_kg || 0;
+        });
       });
-      
+      const rowAvgPurchasePrice = aggRetailKg > 0 ? aggRetailCogs / aggRetailKg : 0;
+      const rowAvgSellingPrice = aggRetailKg > 0 ? aggRetailSales / aggRetailKg : 0;
+
       // Extract date-wise data for this product and its aliases
       const productDailyData = [];
       
@@ -1393,70 +1350,50 @@ export default function AdminDashboard() {
         // If no line items AND no unsold wastage, skip this day
         if (productLineItems.length === 0 && productUnsoldWastage.length === 0) return;
         
-        // Aggregate data from line items (sales data)
-        const salesAmt = productLineItems.reduce((sum, item) => sum + (item.revenue || 0), 0);
-        const salesQty = productLineItems.reduce((sum, item) => sum + (item.supplied_qty || 0), 0);
-        const salesKg = productLineItems.reduce((sum, item) => sum + (item.supplied_kg || 0), 0);
-        const cogsAmt = productLineItems.reduce((sum, item) => sum + (item.cogs || 0), 0);
-        let wastageAmt = productLineItems.reduce((sum, item) => sum + (item.wastage_value || 0), 0);
-        
+        // Aggregate data from line items using shared helper
+        const sums = sumLineItems(productLineItems);
+
         // Add unsold wastage (products with wastage but no sales) - only for non-retail
         const unsoldWastageAmt = productUnsoldWastage.reduce((sum, item) => sum + (item.value || 0), 0);
-        wastageAmt += unsoldWastageAmt;
-        
-        // Calculate average purchase price per Kg for this day
-        const avgPurchasePrice = salesKg > 0 ? cogsAmt / salesKg : 0;
-        const avgSellingPrice = salesKg > 0 ? salesAmt / salesKg : 0;
-        
-        // Get rejection data for this product on this date (for Retail)
-        // Rejection is stored at MRP value, convert to purchase price basis
-        let rejectionAmt = 0;
+        const wastageAmtWithUnsold = sums.wastageAmt + unsoldWastageAmt;
+
+        // Get rejection data for this product on this date (for Retail).
+        // Rejection is stored at MRP value; convert to Purchase Price basis
+        // using the SAME aggregate ratio the row uses, so the days add up.
         let rejectionQty = 0;
         let rejectionValueAtMrp = 0;
-        let rejectionPct = 0;
         if (vertical === 'retail') {
-          // Check rejection for each aliased product on this date
-          for (const alias of aliasedProducts) {
-            const key = `${alias}_${day.date}`;
-            if (rejectionByProductDate[key]) {
-              rejectionQty += rejectionByProductDate[key].qty || 0;
-              rejectionValueAtMrp += rejectionByProductDate[key].value_at_mrp || 0;
-            }
+          // One lookup per day — the rejection map is already keyed by the
+          // alias-target name.
+          const key = `${productName}_${day.date}`;
+          if (rejectionByProductDate[key]) {
+            rejectionQty = rejectionByProductDate[key].qty || 0;
+            rejectionValueAtMrp = rejectionByProductDate[key].value_at_mrp || 0;
           }
-          // Convert rejection value from MRP basis to Purchase Price basis
-          // rejection_at_purchase = rejection_at_mrp × (purchase_price / selling_price)
-          if (avgSellingPrice > 0) {
-            rejectionAmt = rejectionValueAtMrp * (avgPurchasePrice / avgSellingPrice);
-          } else {
-            rejectionAmt = rejectionValueAtMrp;  // Fallback to MRP value if no sales
-          }
-          rejectionPct = salesAmt > 0 ? (rejectionAmt / salesAmt) * 100 : 0;
         }
-        
-        // Calculate commission for Retail (fixed 20%)
-        let commissionAmt = 0;
-        const commissionPct = 20;
-        if (vertical === 'retail') {
-          commissionAmt = salesAmt * 0.20;
-        }
-        
-        // Calculate Gross P/L: 
-        // QC/All: Sales - COGS - Wastage
-        // Retail: Sales - COGS - Wastage - Rejection - Commission
-        let grossProfit;
-        if (vertical === 'retail') {
-          grossProfit = salesAmt - cogsAmt - wastageAmt - rejectionAmt - commissionAmt;
-        } else {
-          grossProfit = salesAmt - cogsAmt - wastageAmt;
-        }
-        const marginPct = salesAmt > 0 ? (grossProfit / salesAmt) * 100 : 0;
-        
-        // Calculate average prices (already calculated above)
-        
+        const rejectionAmtAtPurchase = vertical === 'retail'
+          ? convertRejectionToPurchase(rejectionValueAtMrp, rowAvgPurchasePrice, rowAvgSellingPrice)
+          : 0;
+
+        // Commission per day is the sum of each line item's commission — no
+        // flat 20% here; mixed retailer rates (15% / 20% / 0%) are honoured.
+        const metrics = computeProductMetrics({
+          salesAmt: sums.salesAmt,
+          salesQty: sums.salesQty,
+          salesKg: sums.salesKg,
+          cogsAmt: sums.cogsAmt,
+          wastageAmt: wastageAmtWithUnsold,
+          commissionFromLineItems: sums.commissionFromLineItems,
+          rejectionAmtAtPurchase,
+          rejectionQty,
+          rejectionValueAtMrp,
+          vertical,
+        });
+
         // Get wastage % from product_wastage_summary if available (matches Wastage Dashboard formula)
         // product_wastage_summary has pre-calculated wastage_pct = Wastage / (Opening + Purchase) * 100
         const productWastageSummary = day.product_wastage_summary || {};
-        
+
         // Check for the product (try exact name and aliased products)
         let productWastageData = productWastageSummary[productName] || {};
         if (!productWastageData.wastage_pct && aliasedProducts.length > 1) {
@@ -1468,37 +1405,37 @@ export default function AdminDashboard() {
             }
           }
         }
-        
+
         // Use pre-calculated wastage_pct from backend, or calculate as fallback
         let wastagePct = productWastageData.wastage_pct || 0;
-        if (wastagePct === 0 && wastageAmt > 0) {
+        if (wastagePct === 0 && wastageAmtWithUnsold > 0) {
           // Fallback: calculate from line item data using correct formula: Wastage / (Opening + Purchase)
           const wastageKg = productLineItems.reduce((sum, item) => sum + (item.wastage_kg || 0), 0);
           const unsoldWastageKg = productUnsoldWastage.reduce((sum, item) => sum + (item.qty || 0), 0);
           const totalWastageKg = wastageKg + unsoldWastageKg;
           // Use total_input from backend if available, otherwise estimate
-          const totalInput = productWastageData.total_input || (salesKg + totalWastageKg);
+          const totalInput = productWastageData.total_input || (sums.salesKg + totalWastageKg);
           wastagePct = totalInput > 0 ? (totalWastageKg / totalInput) * 100 : 0;
         }
-        
+
         productDailyData.push({
           date: day.date,
-          sales_amount: salesAmt,
-          sales_qty: salesQty,
-          sales_kg: salesKg,
-          purchase_amount: cogsAmt,  // COGS
-          purchase_qty: salesKg,      // Supplied Kg
-          wastage_amount: wastageAmt,
-          rejection_amount: rejectionAmt,
-          rejection_qty: rejectionQty,
-          rejection_pct: rejectionPct,
-          commission_amount: commissionAmt,
-          commission_pct: commissionPct,
-          gross_profit: grossProfit,
-          margin: marginPct.toFixed(1),
+          sales_amount: metrics.sales_amount,
+          sales_qty: metrics.sales_qty,
+          sales_kg: metrics.sales_kg,
+          purchase_amount: metrics.purchase_amount,  // COGS
+          purchase_qty: metrics.sales_kg,            // Supplied Kg
+          wastage_amount: metrics.wastage_amount,
+          rejection_amount: metrics.rejection_amount,
+          rejection_qty: metrics.rejection_qty,
+          rejection_pct: metrics.rejection_pct,
+          commission_amount: metrics.commission_amount,
+          commission_pct: metrics.commission_pct,
+          gross_profit: metrics.gross_profit,
+          margin: metrics.margin.toFixed(1),
           wastage_pct: wastagePct.toFixed(1),
-          avg_purchase_price: avgPurchasePrice.toFixed(2),
-          avg_selling_price: salesKg > 0 ? (salesAmt / salesKg).toFixed(2) : 0,
+          avg_purchase_price: metrics.avg_purchase_price.toFixed(2),
+          avg_selling_price: sums.salesKg > 0 ? (sums.salesAmt / sums.salesKg).toFixed(2) : 0,
           is_wastage_only: productLineItems.length === 0 && productUnsoldWastage.length > 0,  // Flag for wastage-only days
           // Line items for this product on this date (filtered by vertical) — used by retailer breakdown
           line_items: productLineItems
@@ -5406,6 +5343,7 @@ export default function AdminDashboard() {
                             sales_amount: 0, sales_qty: 0, sales_kg: 0,
                             purchase_amount: 0, wastage_amount: 0,
                             rejection_cogs_sum: 0,
+                            commission_sum: 0,
                           };
                         }
                         byCustomer[c].sales_amount += it.revenue || 0;
@@ -5414,6 +5352,7 @@ export default function AdminDashboard() {
                         byCustomer[c].purchase_amount += it.cogs || 0;
                         byCustomer[c].wastage_amount += it.wastage_value || 0;
                         byCustomer[c].rejection_cogs_sum += it.rejection_cogs || 0;
+                        byCustomer[c].commission_sum += it.commission || 0;
                       });
                       // Scale per-customer rejection so children sum to the parent date-row rejection
                       const parentRejection = day.rejection_amount || 0;
@@ -5433,7 +5372,12 @@ export default function AdminDashboard() {
                             rejection_amount = parentRejection * ((cr.sales_amount || 0) / parentSales);
                           }
                         }
-                        const commission_amount = productVertical === 'retail' ? cr.sales_amount * 0.20 : 0;
+                        // Commission = sum of this customer's line-item commissions (honours
+                        // the retailer's real rate — 15% / 20% / 0%), never a flat 20%.
+                        const commission_amount = productVertical === 'retail' ? (cr.commission_sum || 0) : 0;
+                        const commission_pct = (commission_amount > 0 && cr.sales_amount > 0)
+                          ? (commission_amount / cr.sales_amount) * 100
+                          : 0;
                         const gross_profit = productVertical === 'retail'
                           ? cr.sales_amount - cr.purchase_amount - cr.wastage_amount - rejection_amount - commission_amount
                           : cr.sales_amount - cr.purchase_amount - cr.wastage_amount;
@@ -5442,7 +5386,7 @@ export default function AdminDashboard() {
                         // consistent with the parent row's product-level Wastage % metric.
                         const wastagePct = parseFloat(day.wastage_pct || 0) || 0;
                         const rejection_pct = cr.sales_amount > 0 ? (rejection_amount / cr.sales_amount) * 100 : 0;
-                        return { ...cr, avgSP, avgPP, rejection_amount, commission_amount, gross_profit, margin, wastagePct, rejection_pct };
+                        return { ...cr, avgSP, avgPP, rejection_amount, commission_amount, commission_pct, gross_profit, margin, wastagePct, rejection_pct };
                       }).sort((a, b) => b.sales_amount - a.sales_amount);
 
                       return (
@@ -5487,7 +5431,7 @@ export default function AdminDashboard() {
                                 </td>
                                 <td className="p-2 text-right text-purple-600 text-xs">
                                   <div>₹{(day.commission_amount || 0).toLocaleString()}</div>
-                                  <div className="text-[10px] text-purple-500">({day.commission_pct || 20}%)</div>
+                                  <div className="text-[10px] text-purple-500">({(day.commission_pct || 0).toFixed(1)}%)</div>
                                 </td>
                               </>
                             )}
@@ -5555,7 +5499,7 @@ export default function AdminDashboard() {
                                             </td>
                                             <td className="p-1.5 text-right text-purple-700">
                                               <div>₹{Math.round(cr.commission_amount).toLocaleString()}</div>
-                                              <div className="text-[9px] text-purple-500">(20%)</div>
+                                              <div className="text-[9px] text-purple-500">({(cr.commission_pct || 0).toFixed(1)}%)</div>
                                             </td>
                                           </>
                                         )}
@@ -5601,6 +5545,7 @@ export default function AdminDashboard() {
                       const avgPP = totals.purchaseQty > 0 ? (totals.purchase / totals.purchaseQty).toFixed(2) : 0;
                       const wastagePct = (totals.wastage + totals.purchase) > 0 ? ((totals.wastage / (totals.wastage + totals.purchase)) * 100).toFixed(1) : 0;
                       const rejectionPct = totals.sales > 0 ? ((totals.rejection / totals.sales) * 100).toFixed(1) : 0;
+                      const commissionPct = totals.sales > 0 ? ((totals.commission / totals.sales) * 100).toFixed(1) : 0;
                       const marginPct = totals.sales > 0 ? ((totals.grossProfit / totals.sales) * 100).toFixed(1) : 0;
                       
                       return (
@@ -5631,7 +5576,7 @@ export default function AdminDashboard() {
                               </td>
                               <td className="p-2 text-right text-purple-700">
                                 <div>₹{totals.commission.toLocaleString()}</div>
-                                <div className="text-[10px]">(20%)</div>
+                                <div className="text-[10px]">({commissionPct}%)</div>
                               </td>
                             </>
                           )}

@@ -62,6 +62,10 @@ def classify_retailer_lifecycle(
     status = (retailer.get("status") or "active").lower()
     if status == "churned":
         return "churned"
+    # Retailers that were already auto-flipped (or admin-flipped) to
+    # old_leads stay in that bucket until an admin reactivates them.
+    if status == "old_leads":
+        return "old_leads"
 
     rid = retailer.get("id")
     has_delivered = rid in delivered_ever

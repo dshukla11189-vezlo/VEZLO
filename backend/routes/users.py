@@ -271,10 +271,22 @@ async def update_user(user_id: str, input: UserUpdate, current_user: dict = Depe
                 update_data['commission_history'] = hist
                 logger.info(f"Commission change: {existing.get('company_name', existing.get('name'))} changed from {old_commission}% to {input.commission_percentage}%")
     
-    # Handle status changes for retailers (active/churned)
+    # Handle status changes for retailers (active / churned / old_leads)
     if input.status is not None:
-        if input.status == 'churned' and existing.get('status') != 'churned':
-            # Check if retailer has pending payments before allowing churn
+        new_status = (input.status or "").lower()
+        current_status = (existing.get('status') or 'active').lower()
+
+        if new_status == 'churned' and current_status != 'churned':
+            # (b) Churn remark is MANDATORY. Guard first so we don't even
+            # check payments without a reason recorded.
+            remark = (input.churn_remark or "").strip()
+            if not remark:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please add a remark before marking the retailer as churned.",
+                )
+
+            # (a) Block churn when any pending receivable is open.
             pending_invoices = await db.retailer_invoices.find(
                 {
                     "retailer_id": user_id,
@@ -291,26 +303,57 @@ async def update_user(user_id: str, input: UserUpdate, current_user: dict = Depe
                 },
                 {"_id": 0, "invoice_number": 1, "net_receivable": 1, "paid_amount": 1}
             ).to_list(1000)
-            
+
             # Calculate total pending amount
             total_pending = sum(
                 (inv.get("net_receivable") or 0) - (inv.get("paid_amount") or 0)
                 for inv in pending_invoices
             )
-            
+
             if total_pending > 0:
                 raise HTTPException(
-                    status_code=400, 
-                    detail=f"Cannot mark retailer as churned. There is ₹{total_pending:,.2f} pending payment across {len(pending_invoices)} invoice(s). Please clear all payments first."
+                    status_code=400,
+                    detail="Payment is pending. Can't mark as churn",
                 )
-            
+
+            now_iso = datetime.now(timezone.utc).isoformat()
             update_data['status'] = 'churned'
-            update_data['churned_at'] = datetime.now(timezone.utc).isoformat()
-            logger.info(f"Retailer {existing.get('company_name', existing.get('name'))} marked as churned")
-        elif input.status == 'active' and existing.get('status') == 'churned':
+            update_data['churned_at'] = now_iso
+            # Save the remark on the user doc (latest reason) and append to
+            # a churn_history list for a per-churn audit trail.
+            update_data['churn_remark'] = remark
+            history_entry = {
+                "id": str(uuid.uuid4()),
+                "action": "churned",
+                "remark": remark,
+                "at": now_iso,
+                "by": current_user["user_id"],
+                "by_name": current_user.get("name", "Admin"),
+            }
+            prev_history = existing.get('churn_history') or []
+            update_data['churn_history'] = prev_history + [history_entry]
+            logger.info(f"Retailer {existing.get('company_name', existing.get('name'))} marked as churned: {remark}")
+        elif new_status == 'active' and current_status in ('churned', 'old_leads'):
+            # Reactivation. Covers both the churned path (clears churned_at)
+            # and the old_leads path (clears the auto flag so stats don't
+            # instantly re-flip the retailer back on the next admin refresh).
             update_data['status'] = 'active'
-            update_data['churned_at'] = None
-            logger.info(f"Retailer {existing.get('company_name', existing.get('name'))} reactivated")
+            if current_status == 'churned':
+                update_data['churned_at'] = None
+            if current_status == 'old_leads':
+                update_data['old_leads_reactivated_at'] = datetime.now(timezone.utc).isoformat()
+            logger.info(
+                f"Retailer {existing.get('company_name', existing.get('name'))} "
+                f"reactivated from {current_status}"
+            )
+        elif new_status == 'old_leads' and current_status != 'old_leads':
+            # Admin-initiated flip (rare — the usual path is the auto flag
+            # from /retailer-stats). Marking the manual intervention so the
+            # auto path doesn't double-run.
+            update_data['status'] = 'old_leads'
+            update_data['auto_old_leads_marked'] = True
+            update_data['auto_old_leads_marked_at'] = datetime.now(timezone.utc).isoformat()
+            logger.info(f"Retailer {existing.get('company_name', existing.get('name'))} marked as old_leads (manual)")
     
     # Track upfront percentage changes for retailers
     upfront_change_log = None
@@ -514,7 +557,7 @@ async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
 
     retailers = await db.users.find(
         {"role": "retailer"},
-        {"_id": 0, "id": 1, "status": 1, "created_at": 1}
+        {"_id": 0, "id": 1, "status": 1, "created_at": 1, "auto_old_leads_marked": 1}
     ).to_list(10000)
 
     total_onboarded = len(retailers)
@@ -533,6 +576,12 @@ async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
 
     counts = {k: 0 for k in RETAILER_LIFECYCLE_CATEGORIES}
     active_count = 0
+    # Collect retailers whose bucket is `old_leads` but whose stored status
+    # is still `active` and which haven't already been auto-flipped once.
+    # We mark them so their portal login gets blocked (user ask, Nov 2026).
+    # Admin can reactivate from the status dropdown; the flag stays set so
+    # we never re-flip over an admin's decision.
+    to_mark_old_leads = []
     for r in retailers:
         bucket = classify_retailer_lifecycle(
             r, today=today,
@@ -542,6 +591,26 @@ async def get_retailer_stats(current_user: dict = Depends(get_current_user)):
         counts[bucket] = counts.get(bucket, 0) + 1
         if bucket != "churned":
             active_count += 1
+        if (
+            bucket == "old_leads"
+            and (r.get("status") or "active").lower() == "active"
+            and not r.get("auto_old_leads_marked")
+        ):
+            to_mark_old_leads.append(r["id"])
+
+    if to_mark_old_leads:
+        await db.users.update_many(
+            {"id": {"$in": to_mark_old_leads}},
+            {"$set": {
+                "status": "old_leads",
+                "auto_old_leads_marked": True,
+                "auto_old_leads_marked_at": datetime.now(timezone.utc).isoformat(),
+            }},
+        )
+        logger.info(
+            "Auto-marked %d retailer(s) as old_leads (no deliveries + onboarded >15d)",
+            len(to_mark_old_leads),
+        )
 
     return {
         "total_onboarded": total_onboarded,

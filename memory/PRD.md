@@ -1,5 +1,15 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 28, 2026) — Old Leads block portal login + mandatory churn remark
+- **Old Leads auto-flip + login block**: `/api/retailer-stats` now auto-marks every retailer currently in the `old_leads` bucket as `status: "old_leads"` (once, guarded by `auto_old_leads_marked`). `classify_retailer_lifecycle` short-circuits on that status so counts stay stable. `POST /api/auth/login` blocks retailer accounts with `status == "old_leads"` returning the exact message `"Account Blocked. Contact Vezlo team at below details:\nemail: vezlofreshtech@gmail.com\nnumber: 9987919966"`.
+- **Admin reactivation**: status dropdown now has Active / Old Leads / Churned. Changing an Old Leads retailer back to Active clears the auto flag's effect (`old_leads_reactivated_at` recorded) — subsequent `/api/retailer-stats` calls honour the admin's decision and never re-flip.
+- **Mandatory churn remark**: `UserUpdate` carries `churn_remark`. `PUT /api/users/{id}` with status → `churned` now:
+  (a) **hard-blocks** on any pending payment with the exact message `"Payment is pending. Can't mark as churn"`;
+  (b) **requires** a non-blank `churn_remark`, otherwise returns `"Please add a remark before marking the retailer as churned."`;
+  (c) appends the remark to a `churn_history` audit list with timestamp, admin id and admin name.
+- **UI** (`UserManagement.js`): status badge shows `Old Leads` in orange; edit modal exposes the new status option with a hint, and a mandatory multi-line Churn remark textarea appears the moment Churned is selected, with client-side validation that matches the backend.
+- **Validated end-to-end** on preview: login block returns the exact message, reactivation lifts the block, stats-refresh no longer re-flips, churn without remark returns the correct 400, churn with remark succeeds.
+
 ## Recent (Nov 28, 2026) — Product-wise P&L: kg-based rejection % + unified display formatters
 - **Helper `frontend/src/utils/productPnl.js`** gets two new exports — `formatInt(n) = Math.round(n || 0).toLocaleString('en-IN')` and `formatPct(n) = (n || 0).toFixed(1)`. Every currency / qty / kg value (including Avg ₹/kg and profit per unit) in the Product-wise P&L tab, its category / sub-group / product rows, its footer and the date-wise popup (day rows, customer sub-rows, totals) now goes through these. Rounding happens only at display time; all calculations stay at full precision.
 - **`buildRejectionMaps`** now also accumulates `qty_kg` using `resolveVariantWeight(variant_name, variant_id, { packagingsById })` with `qc_packaging` weights. When weight can't be resolved, quantity is treated as kg. Both the row and popup load packagings from `/api/qc-packaging` and feed them in.

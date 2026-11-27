@@ -137,7 +137,11 @@ class UserUpdate(BaseModel):
     commission_percentage: Optional[float] = None
     upfront_collection_percentage: Optional[float] = None
     model_changed_at: Optional[str] = None  # Date when retailer switched to 100% upfront (YYYY-MM-DD)
-    status: Optional[str] = None  # 'active' | 'churned'
+    status: Optional[str] = None  # 'active' | 'churned' | 'old_leads'
+    # Mandatory remark when transitioning status -> 'churned' (user ask,
+    # Nov 2026). Stored on the user doc for audit; also appended to the
+    # churn_history list.
+    churn_remark: Optional[str] = None
     # Delivery route planning hints (see RegisterRequest for details).
     delivery_sequence_num: Optional[int] = None
     delivery_after_retailer_id: Optional[str] = None

@@ -126,6 +126,19 @@ async def login(input: LoginRequest):
     # Block churned retailers from logging in
     if user.get("role") == "retailer" and user.get("status") == "churned":
         raise HTTPException(status_code=403, detail="Your account has been deactivated. Please contact support.")
+
+    # Block retailers that have been auto-flagged as old leads (onboarded
+    # >15 days ago, zero deliveries). Admin can reactivate from the admin
+    # console; the message points the user to Vezlo support.
+    if user.get("role") == "retailer" and user.get("status") == "old_leads":
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Account Blocked. Contact Vezlo team at below details:\n"
+                "email: vezlofreshtech@gmail.com\n"
+                "number: 9987919966"
+            ),
+        )
     
     token = create_token(user["id"], user["email"], user["role"])
     user.pop("password")

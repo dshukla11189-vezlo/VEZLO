@@ -57,6 +57,9 @@ export default function UserManagement() {
     upfront_collection_percentage: 50,
     model_changed_at: '',
     status: 'active',
+    // Mandatory remark when the admin marks a retailer as churned (user
+    // ask, Nov 2026). Backend rejects the update if this is blank.
+    churn_remark: '',
     // Delivery route planning (Feb 2026, user ask):
     // - delivery_sequence_num: 1-100, blank by default; higher-priority
     //   hint used first by the route-plan builder.
@@ -193,6 +196,19 @@ export default function UserManagement() {
       }
     }
 
+    // Retailer transitioning to churned must carry a reason. The backend
+    // enforces the same rule; this pre-check gives immediate feedback.
+    if (
+      formData.role === 'retailer'
+      && formData.status === 'churned'
+      && editingUser
+      && (editingUser.status || 'active') !== 'churned'
+      && !(formData.churn_remark || '').trim()
+    ) {
+      toast.error('Please add a churn remark before marking the retailer as churned.');
+      return;
+    }
+
     try {
       // Clean up form data - remove empty strings for optional numeric fields
       const cleanFormData = { ...formData };
@@ -312,6 +328,9 @@ export default function UserManagement() {
       upfront_collection_percentage: user.upfront_collection_percentage ?? 50,
       model_changed_at: user.model_changed_at || '',
       status: user.status || 'active',
+      // Only used when transitioning TO churned; blank on load so the
+      // admin has to type the reason afresh each time.
+      churn_remark: '',
       delivery_sequence_num: user.delivery_sequence_num ?? '',
       delivery_after_retailer_id: user.delivery_after_retailer_id || ''
     });
@@ -356,6 +375,7 @@ export default function UserManagement() {
       upfront_collection_percentage: 50,
       model_changed_at: '',
       status: 'active',
+      churn_remark: '',
       delivery_sequence_num: '',
       delivery_after_retailer_id: ''
     });
@@ -803,11 +823,16 @@ export default function UserManagement() {
                             </span>
                           </td>
                           <td className="p-3 text-center">
-                            {user.role === 'retailer' ? (
-                              <span className={`px-2 py-1 rounded text-xs font-medium ${user.status === 'churned' ? 'bg-gray-200 text-gray-600' : 'bg-green-100 text-green-700'}`}>
-                                {user.status === 'churned' ? 'Churned' : 'Active'}
-                              </span>
-                            ) : '-'}
+                            {user.role === 'retailer' ? (() => {
+                              const s = (user.status || 'active').toLowerCase();
+                              if (s === 'churned') {
+                                return <span className="px-2 py-1 rounded text-xs font-medium bg-gray-200 text-gray-600">Churned</span>;
+                              }
+                              if (s === 'old_leads') {
+                                return <span className="px-2 py-1 rounded text-xs font-medium bg-orange-100 text-orange-700" title="Portal login blocked — reactivate from the edit modal">Old Leads</span>;
+                              }
+                              return <span className="px-2 py-1 rounded text-xs font-medium bg-green-100 text-green-700">Active</span>;
+                            })() : '-'}
                           </td>
                           <td className="p-3 text-gray-600">{user.contact || '-'}</td>
                           <td className="p-3 text-gray-600">
@@ -1537,11 +1562,36 @@ export default function UserManagement() {
                         data-testid="user-status-select"
                       >
                         <option value="active">Active</option>
+                        <option value="old_leads">Old Leads</option>
                         <option value="churned">Churned</option>
                       </select>
                       {formData.status === 'churned' && (
-                        <p className="text-[10px] text-red-600 mt-1">
-                          Churned retailers will not appear in dropdowns for new indents/dispatches
+                        <>
+                          <p className="text-[10px] text-red-600 mt-1">
+                            Churned retailers will not appear in dropdowns for new indents/dispatches
+                          </p>
+                          <div className="mt-2">
+                            <label className="block text-xs font-medium text-gray-700 mb-1">
+                              Churn remark <span className="text-red-600">*</span>
+                            </label>
+                            <textarea
+                              value={formData.churn_remark}
+                              onChange={(e) => setFormData(prev => ({ ...prev, churn_remark: e.target.value }))}
+                              rows={2}
+                              placeholder="Why is this retailer being marked as churned?"
+                              className="w-full px-3 py-1.5 rounded-md border border-gray-200 text-xs focus:border-red-400 focus:outline-none"
+                              data-testid="churn-remark-input"
+                              required
+                            />
+                            <p className="text-[10px] text-gray-500 mt-0.5">
+                              Required. Will be stored in the churn audit trail.
+                            </p>
+                          </div>
+                        </>
+                      )}
+                      {formData.status === 'old_leads' && (
+                        <p className="text-[10px] text-orange-600 mt-1">
+                          Old Lead retailers are blocked from logging in. Set back to Active to restore access.
                         </p>
                       )}
                     </div>

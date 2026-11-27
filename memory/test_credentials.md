@@ -16,6 +16,12 @@
 |-----------|-------|--------|
 | Balaji Agro Mart, Baner | mayaa.mane@gmail.com | Churned |
 
+## Old Leads (blocked from login — see /api/retailer-stats auto-flip)
+Retailers with status `old_leads` are blocked from logging in with the message:
+"Account Blocked. Contact Vezlo team at below details: email: vezlofreshtech@gmail.com number: 9987919966".
+Admin can reactivate by changing status back to Active in User Management → Retailer edit modal.
+The `auto_old_leads_marked` flag prevents re-flipping once admin has reactivated.
+
 ## Staff Account (Vanita Chopade)
 - **Email**: vanitachopade99@gmail.com
 - **Password**: staff123

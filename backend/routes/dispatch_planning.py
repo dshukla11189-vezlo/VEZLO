@@ -722,15 +722,158 @@ async def save_dispatch_plan(input: SaveDispatchPlanRequest, current_user: dict 
     return {"success": True, "saved": saved, "total": len(input.products)}
 
 
+@router.get("/dispatch-plans/dpr-report")
+async def dpr_report(date: str, current_user: dict = Depends(get_current_user)):
+    """READ-ONLY report. Per shop and product for `date`, returns:
+      - indent_qty: sum across every active indent the retailer has
+      - planned_qty: sum of dispatch_plans.retailers entries for that
+        (retailer_id, product_id)
+      - invoiced_qty: sum of supplied_qty across dispatches that are
+        actually attached to an invoice for that date
+
+    No writes. Feb 2026 user ask.
+    """
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+
+    rows: dict[tuple[str, str], dict] = {}
+
+    # 1) Indent qty.
+    async for i in db.retailer_indents.find(
+        {"indent_date": {"$regex": f"^{date}"}},
+        {"_id": 0, "retailer_id": 1, "retailer_name": 1, "items": 1},
+    ):
+        rid = i.get("retailer_id") or ""
+        rname = i.get("retailer_name") or ""
+        for it in (i.get("items") or []):
+            pid = it.get("product_id") or ""
+            pname = it.get("product_name") or ""
+            if not rid or not pid:
+                continue
+            key = (rid, pid)
+            row = rows.setdefault(key, {
+                "retailer_id": rid, "product_id": pid,
+                "retailer_name": rname, "product_name": pname,
+                "indent_qty": 0.0, "planned_qty": 0.0, "invoiced_qty": 0.0,
+            })
+            row["indent_qty"] += float(it.get("quantity") or 0)
+            if not row["retailer_name"]:
+                row["retailer_name"] = rname
+            if not row["product_name"]:
+                row["product_name"] = pname
+
+    # 2) Planned qty.
+    async for p in db.dispatch_plans.find(
+        {"plan_date": date},
+        {"_id": 0, "product_id": 1, "product_name": 1, "retailers": 1},
+    ):
+        pid = p.get("product_id") or ""
+        pname = p.get("product_name") or ""
+        for r in (p.get("retailers") or []):
+            rid = r.get("retailer_id") or ""
+            if not rid or not pid:
+                continue
+            key = (rid, pid)
+            row = rows.setdefault(key, {
+                "retailer_id": rid, "product_id": pid,
+                "retailer_name": r.get("retailer_name") or "",
+                "product_name": pname,
+                "indent_qty": 0.0, "planned_qty": 0.0, "invoiced_qty": 0.0,
+            })
+            row["planned_qty"] += float(r.get("planned_qty") or 0)
+            if not row["retailer_name"]:
+                row["retailer_name"] = r.get("retailer_name") or ""
+            if not row["product_name"]:
+                row["product_name"] = pname
+
+    # 3) Invoiced qty - only count dispatches that are linked to an invoice.
+    invoiced_dispatch_ids: set[str] = set()
+    async for inv in db.retailer_invoices.find(
+        {"invoice_date": {"$regex": f"^{date}"}},
+        {"_id": 0, "dispatch_ids": 1},
+    ):
+        for did in (inv.get("dispatch_ids") or []):
+            if did:
+                invoiced_dispatch_ids.add(did)
+
+    if invoiced_dispatch_ids:
+        async for d in db.retailer_dispatches.find(
+            {"id": {"$in": list(invoiced_dispatch_ids)}},
+            {"_id": 0, "retailer_id": 1, "retailer_name": 1, "items": 1},
+        ):
+            rid = d.get("retailer_id") or ""
+            rname = d.get("retailer_name") or ""
+            for it in (d.get("items") or []):
+                pid = it.get("product_id") or ""
+                pname = it.get("product_name") or ""
+                if not rid or not pid:
+                    continue
+                key = (rid, pid)
+                row = rows.setdefault(key, {
+                    "retailer_id": rid, "product_id": pid,
+                    "retailer_name": rname, "product_name": pname,
+                    "indent_qty": 0.0, "planned_qty": 0.0, "invoiced_qty": 0.0,
+                })
+                row["invoiced_qty"] += float(it.get("supplied_qty") or 0)
+                if not row["retailer_name"]:
+                    row["retailer_name"] = rname
+                if not row["product_name"]:
+                    row["product_name"] = pname
+
+    # Fill any still-missing retailer names from users (scoped $in).
+    missing_rids = {k[0] for k, v in rows.items() if not v["retailer_name"]}
+    if missing_rids:
+        async for u in db.users.find(
+            {"id": {"$in": list(missing_rids)}},
+            {"_id": 0, "id": 1, "name": 1, "company_name": 1},
+        ):
+            nm = u.get("company_name") or u.get("name")
+            if nm:
+                for (rid, pid), row in rows.items():
+                    if rid == u["id"] and not row["retailer_name"]:
+                        row["retailer_name"] = nm
+
+    # Round to 2dp and sort for a predictable, printable table.
+    result = []
+    for row in rows.values():
+        result.append({
+            "retailer_id": row["retailer_id"],
+            "retailer_name": row["retailer_name"] or "Unknown",
+            "product_id": row["product_id"],
+            "product_name": row["product_name"] or "?",
+            "indent_qty": round(row["indent_qty"], 2),
+            "planned_qty": round(row["planned_qty"], 2),
+            "invoiced_qty": round(row["invoiced_qty"], 2),
+        })
+    result.sort(key=lambda r: ((r["retailer_name"] or "").lower(), (r["product_name"] or "").lower()))
+
+    distinct_retailers = len({r["retailer_id"] for r in result})
+    distinct_products = len({r["product_id"] for r in result})
+    totals = {
+        "indent_qty": round(sum(r["indent_qty"] for r in result), 2),
+        "planned_qty": round(sum(r["planned_qty"] for r in result), 2),
+        "invoiced_qty": round(sum(r["invoiced_qty"] for r in result), 2),
+    }
+    return {
+        "date": date,
+        "row_count": len(result),
+        "distinct_retailers": distinct_retailers,
+        "distinct_products": distinct_products,
+        "totals": totals,
+        "rows": result,
+    }
+
+
 async def _cleanup_orphan_plan_retailers(plan_date: str):
     """Walk every dispatch_plans doc on `plan_date` and drop any retailer
-    entry that no longer maps to that retailer having this product with
-    qty>0 in an active indent on the same date. Plan docs where no
-    retailer is left and that are NOT flagged `not_available` are kept
-    (they can still carry planning metadata). Idempotent. Feb 2026."""
-    # Build (retailer_id, product_id, variant_id) set from active indents.
+    entry that no longer has that product on an active indent for that
+    date. Match on (retailer_id, product_id) ONLY; the plan row's
+    variant (allocated pack size) and the indent's variant (ordered
+    size) are deliberately different and must NOT be compared here.
+    Feb 2026 fix.
+    """
+    # (retailer_id, product_id) set from active indents.
     active = set()
-    product_active = set()
     async for idnt in db.retailer_indents.find(
         {"indent_date": plan_date},
         {"_id": 0, "retailer_id": 1, "items": 1},
@@ -745,8 +888,7 @@ async def _cleanup_orphan_plan_retailers(plan_date: str):
             qty = float(it.get("quantity") or 0)
             if qty <= 0:
                 continue
-            active.add((rid, pid, it.get("variant_id") or ""))
-            product_active.add(pid)
+            active.add((rid, pid))
 
     plans = await db.dispatch_plans.find(
         {"plan_date": plan_date},
@@ -759,8 +901,7 @@ async def _cleanup_orphan_plan_retailers(plan_date: str):
         keep = []
         for r in retailers:
             rid = r.get("retailer_id") or ""
-            vid = r.get("variant_id") or ""
-            if (rid, pid, vid) in active:
+            if (rid, pid) in active:
                 keep.append(r)
         if len(keep) != len(retailers):
             await db.dispatch_plans.update_one(

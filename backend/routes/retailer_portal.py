@@ -1845,19 +1845,21 @@ async def _reassign_plan_lines_to_receiving_retailer(input: RetailerDispatchCrea
 async def _sync_plan_lines_to_indent(plan_date: str, retailer_id: str):
     """Reconcile dispatch_plans retailer entries with the retailer's active
     indent items on a given date. Called after an indent is edited or
-    deleted so stale plan lines don't block Bulk Invoice. Feb 2026.
+    deleted so stale plan lines don't block Bulk Invoice.
 
-    Rule:
-      * For every dispatch_plans doc on `plan_date`:
-          - drop every retailer entry for `retailer_id` whose (product_id,
-            variant_id) is NOT present with qty>0 in the retailer's
-            CURRENT active indent on that date.
+    Rule (Feb 2026 fix):
+      * Match on (retailer_id, product_id) ONLY, variant_id is ignored.
+        The indent's variant (ordered size, e.g. "Packets") and the plan
+        row's variant (allocated pack size, e.g. "200 gm Packet") are
+        two different fields — comparing them wiped valid Auto-Allocated
+        plan rows. We now keep the plan row as long as the retailer has
+        ANY active indent item for that product on that date.
       * Plan docs that lose all retailers stay in place; the save endpoint
         runs an orphan cleanup pass.
 
     Non-fatal: a reconcile failure must never block the indent write.
     """
-    active_keys: set = set()
+    active_pids: set = set()
     async for idnt in db.retailer_indents.find(
         {"retailer_id": retailer_id, "indent_date": plan_date},
         {"_id": 0, "items": 1},
@@ -1869,7 +1871,7 @@ async def _sync_plan_lines_to_indent(plan_date: str, retailer_id: str):
             qty = float(it.get("quantity") or 0)
             if qty <= 0:
                 continue
-            active_keys.add((pid, it.get("variant_id") or ""))
+            active_pids.add(pid)
 
     plans = await db.dispatch_plans.find(
         {"plan_date": plan_date},
@@ -1885,8 +1887,10 @@ async def _sync_plan_lines_to_indent(plan_date: str, retailer_id: str):
             if r.get("retailer_id") != retailer_id:
                 keep.append(r)
                 continue
-            vid = r.get("variant_id") or ""
-            if (pid, vid) in active_keys:
+            # Variant-agnostic: keep the row when the retailer still has
+            # this product on an active indent for the date, regardless
+            # of which pack size the plan allocated.
+            if pid in active_pids:
                 keep.append(r)
             else:
                 changed = True

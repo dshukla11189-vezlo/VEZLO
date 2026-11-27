@@ -5,6 +5,22 @@
 //
 // Display-only helpers: no API calls, no side effects.
 
+import { resolveVariantWeight } from './variantWeight';
+
+/** Round for display and format with the Indian grouping (1,23,456).
+ * Calculations must stay at full precision; only the UI uses this.
+ */
+export function formatInt(n) {
+  return Math.round(n || 0).toLocaleString('en-IN');
+}
+
+/** Format a percentage with one decimal place. Nulls / NaN map to "0.0". */
+export function formatPct(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '0.0';
+  return v.toFixed(1);
+}
+
 /** Build alias resolver from a product list.
  *
  * `cost_alias_product_id` on a product points to the "target" product that it
@@ -47,14 +63,26 @@ export function buildAliasResolver(productList) {
 /** Build rejection maps keyed by the alias-target product name, so a product
  * row and the popup see the SAME rejection bucket.
  *
+ * Also accumulates `qty_kg` — the rejected kg converted via `qc_packaging`
+ * weights. `rejected_kg = quantity × packaging_weight_gm / 1000`; when the
+ * variant's weight can't be resolved we fall back to treating `quantity`
+ * itself as kg so the money/kg does not silently vanish from the report.
+ *
  * Returns:
- *   - byProduct:     { [targetName]: { qty, value_at_mrp } }
- *   - byProductDate: { [`${targetName}_${YYYY-MM-DD}`]: { qty, value_at_mrp } }
+ *   - byProduct:     { [targetName]: { qty, qty_kg, value_at_mrp } }
+ *   - byProductDate: { [`${targetName}_${YYYY-MM-DD}`]:
+ *                       { qty, qty_kg, value_at_mrp } }
+ *
+ * @param {Array}   rejections
+ * @param {Function} resolveName  (rejection.product_name) -> alias target
+ * @param {Object}  [opts]
+ * @param {Object<string,{name:string,weight_gm:number}>} [opts.packagingsById]
  */
-export function buildRejectionMaps(rejections, resolveName) {
+export function buildRejectionMaps(rejections, resolveName, opts = {}) {
   const byProduct = {};
   const byProductDate = {};
   const resolve = typeof resolveName === 'function' ? resolveName : (n) => n;
+  const packagingsById = opts.packagingsById || null;
 
   (rejections || []).forEach((rej) => {
     if (!rej) return;
@@ -63,14 +91,40 @@ export function buildRejectionMaps(rejections, resolveName) {
     const qty = rej.quantity || 0;
     const val = rej.rejection_value || 0; // qty × MRP
 
-    if (!byProduct[targetName]) byProduct[targetName] = { qty: 0, value_at_mrp: 0 };
+    // Convert quantity to kg using the same cascade the dispatch/plan
+    // overlay uses, so this table reconciles on weight, not on free-text
+    // variant labels.
+    let qtyKg;
+    if (packagingsById) {
+      const weightInfo = resolveVariantWeight(
+        rej.variant_name || '',
+        rej.variant_id || '',
+        { packagingsById },
+      );
+      if (weightInfo.weight && weightInfo.weight > 0) {
+        qtyKg = qty * (weightInfo.weight / 1000);
+      } else {
+        qtyKg = qty; // Fallback: treat quantity as kg
+      }
+    } else {
+      // No packaging map provided — treat quantity as kg, same fallback.
+      qtyKg = qty;
+    }
+
+    if (!byProduct[targetName]) {
+      byProduct[targetName] = { qty: 0, qty_kg: 0, value_at_mrp: 0 };
+    }
     byProduct[targetName].qty += qty;
+    byProduct[targetName].qty_kg += qtyKg;
     byProduct[targetName].value_at_mrp += val;
 
     if (rejDate) {
       const key = `${targetName}_${rejDate}`;
-      if (!byProductDate[key]) byProductDate[key] = { qty: 0, value_at_mrp: 0 };
+      if (!byProductDate[key]) {
+        byProductDate[key] = { qty: 0, qty_kg: 0, value_at_mrp: 0 };
+      }
       byProductDate[key].qty += qty;
+      byProductDate[key].qty_kg += qtyKg;
       byProductDate[key].value_at_mrp += val;
     }
   });
@@ -135,9 +189,15 @@ export function sumLineItems(lineItems) {
  *                                  for the whole range, the popup reuses that
  *                                  same aggregate ratio per day so daily rows
  *                                  sum to the row)
- *   - rejectionQty, rejectionValueAtMrp: carried through for display
+ *   - rejectionQty:                units rejected (display only)
+ *   - rejectionKg:                 rejected kg, used for rejection %
+ *   - rejectionValueAtMrp:         carried through for display
  *   - vertical: 'all' | 'qc' | 'retail'; rejection and commission only count
  *               for 'retail'
+ *
+ * Rejection % is `rejection_kg / supplied_kg × 100`, i.e. on a weight basis.
+ * The old amount / sales ratio hid chunky weight losses when SP/kg was high
+ * relative to the rejection's MRP. The rejection AMOUNT itself is unchanged.
  *
  * Output: an object with sales/cogs/wastage/rejection/commission/gross_profit/
  * margin fields plus the computed commission_pct and rejection_pct.
@@ -151,6 +211,7 @@ export function computeProductMetrics({
   commissionFromLineItems = 0,
   rejectionAmtAtPurchase = 0,
   rejectionQty = 0,
+  rejectionKg = 0,
   rejectionValueAtMrp = 0,
   vertical = 'all',
 } = {}) {
@@ -158,7 +219,11 @@ export function computeProductMetrics({
 
   const rejectionAmount = isRetail ? rejectionAmtAtPurchase : 0;
   const rejectionQtyOut = isRetail ? rejectionQty : 0;
-  const rejectionPct = isRetail && salesAmt > 0 ? (rejectionAmount / salesAmt) * 100 : 0;
+  const rejectionKgOut = isRetail ? rejectionKg : 0;
+  // Kg-based rejection % — the user ask (28 Nov 2026).
+  const rejectionPct = isRetail && salesKg > 0
+    ? (rejectionKgOut / salesKg) * 100
+    : 0;
 
   // Commission is the sum of each line item's commission for Retail. The old
   // code hard-coded 20%, which hid retailer-specific rates like 15% and 0%.
@@ -183,6 +248,7 @@ export function computeProductMetrics({
     wastage_amount: wastageAmt,
     rejection_amount: rejectionAmount,
     rejection_qty: rejectionQtyOut,
+    rejection_kg: rejectionKgOut,
     rejection_value_at_mrp: rejectionValueAtMrp,
     rejection_pct: rejectionPct,
     commission_amount: commissionAmount,

@@ -13,6 +13,8 @@ import {
   convertRejectionToPurchase,
   sumLineItems,
   computeProductMetrics,
+  formatInt,
+  formatPct,
 } from './productPnl';
 
 // --- Test fixtures --------------------------------------------------------
@@ -337,5 +339,106 @@ describe('popup days vs row parity (mixed 15/20/0 % commissions)', () => {
     // aggregate PP = 3900/65 = 60, aggregate SP = 6500/65 = 100, ratio 0.6
     // 450 × 0.6 = 270
     expect(row.metrics.rejection_amount).toBeCloseTo(270, 6);
+  });
+});
+
+// --- Nov 28 2026: kg-based rejection %, formatters, packaging weights -----
+
+describe('formatInt / formatPct', () => {
+  test('formatInt rounds and groups in the Indian style', () => {
+    expect(formatInt(1234.567)).toBe('1,235');
+    expect(formatInt(0)).toBe('0');
+    expect(formatInt(null)).toBe('0');
+    expect(formatInt(123456)).toBe('1,23,456');
+  });
+  test('formatPct keeps one decimal, defaults to 0.0', () => {
+    expect(formatPct(2.0237)).toBe('2.0');
+    expect(formatPct(null)).toBe('0.0');
+    expect(formatPct(NaN)).toBe('0.0');
+    expect(formatPct(13.95)).toBe('13.9'); // toFixed banker-ish rounding
+  });
+});
+
+describe('buildRejectionMaps with packaging weights', () => {
+  const ONION_PRODUCTS = [{ id: 'oni', name: 'Onion', cost_alias_product_id: null }];
+  // Packagings: `g1000` is a 1000 g packet, `g500` is a 500 g packet.
+  // Rejection records use just `variant_name` (that's how the collection
+  // stores them for most retailers), so the resolver will fall through to
+  // the normalized-name match / name parse branches.
+  const PACKAGINGS_BY_ID = {
+    g1000: { id: 'g1000', name: '1000 gm Packet', weight_gm: 1000 },
+    g500: { id: 'g500', name: '500 gm Packet', weight_gm: 500 },
+  };
+
+  const SUPPLIED_LINE_ITEMS = [
+    // 528 × 1000 g = 528 kg
+    { product: 'Onion', customer: 'A', customer_type: 'Retail', revenue: 10000, supplied_qty: 528, supplied_kg: 528, cogs: 7000, wastage_value: 0, commission: 0 },
+    // 353 × 500 g = 176.5 kg
+    { product: 'Onion', customer: 'B', customer_type: 'Retail', revenue: 4000, supplied_qty: 353, supplied_kg: 176.5, cogs: 2500, wastage_value: 0, commission: 0 },
+    // 24 × 500 g = 12 kg
+    { product: 'Onion', customer: 'C', customer_type: 'Retail', revenue: 400, supplied_qty: 24, supplied_kg: 12, cogs: 240, wastage_value: 0, commission: 0 },
+  ];
+  const SUPPLIED_KG = 528 + 176.5 + 12; // 716.5
+
+  const REJECTIONS = [
+    // 10 × 1000 g rejected = 10 kg (day 1)
+    { product_name: 'Onion', variant_name: '1000 gm', rejection_date: '2026-11-25', quantity: 10, rejection_value: 200 },
+    // 9 × 500 g rejected = 4.5 kg (day 2)
+    { product_name: 'Onion', variant_name: '500 gm', rejection_date: '2026-11-26', quantity: 9, rejection_value: 90 },
+  ];
+
+  test('sums rejected kg from the packaging cascade', () => {
+    const { resolveName } = buildAliasResolver(ONION_PRODUCTS);
+    const { byProduct, byProductDate } = buildRejectionMaps(REJECTIONS, resolveName, { packagingsById: PACKAGINGS_BY_ID });
+    expect(byProduct.Onion.qty_kg).toBeCloseTo(14.5, 6);
+    // Daily sums must equal the row.
+    const dailyKg =
+      (byProductDate['Onion_2026-11-25'].qty_kg || 0) +
+      (byProductDate['Onion_2026-11-26'].qty_kg || 0);
+    expect(dailyKg).toBeCloseTo(14.5, 6);
+    expect(Math.abs(dailyKg - byProduct.Onion.qty_kg)).toBeLessThan(0.001);
+  });
+
+  test('falls back to quantity-as-kg when weight cannot be resolved', () => {
+    const { resolveName } = buildAliasResolver(ONION_PRODUCTS);
+    const weird = [
+      // Unresolvable variant → treated as 3 kg.
+      { product_name: 'Onion', variant_name: 'Loose', rejection_date: '2026-11-27', quantity: 3, rejection_value: 50 },
+    ];
+    const { byProduct } = buildRejectionMaps(weird, resolveName, { packagingsById: PACKAGINGS_BY_ID });
+    expect(byProduct.Onion.qty_kg).toBe(3);
+  });
+
+  test('kg-based rejection % and unchanged amount for the Onion case', () => {
+    const { resolveName } = buildAliasResolver(ONION_PRODUCTS);
+    const { byProduct } = buildRejectionMaps(REJECTIONS, resolveName, { packagingsById: PACKAGINGS_BY_ID });
+    const sums = sumLineItems(SUPPLIED_LINE_ITEMS);
+    expect(sums.salesKg).toBeCloseTo(SUPPLIED_KG, 6);
+
+    // Simulate the row: aggregate pp/sp ratio only matters for the AMOUNT.
+    const avgPP = sums.cogsAmt / sums.salesKg;
+    const avgSP = sums.salesAmt / sums.salesKg;
+    const rejectionAmtAtPurchase = convertRejectionToPurchase(
+      byProduct.Onion.value_at_mrp,
+      avgPP,
+      avgSP,
+    );
+    const metrics = computeProductMetrics({
+      salesAmt: sums.salesAmt,
+      salesKg: sums.salesKg,
+      cogsAmt: sums.cogsAmt,
+      wastageAmt: sums.wastageAmt,
+      commissionFromLineItems: sums.commissionFromLineItems,
+      rejectionAmtAtPurchase,
+      rejectionQty: byProduct.Onion.qty,
+      rejectionKg: byProduct.Onion.qty_kg,
+      rejectionValueAtMrp: byProduct.Onion.value_at_mrp,
+      vertical: 'retail',
+    });
+
+    // Rejection % = 14.5 / 716.5 × 100 = 2.0237...
+    expect(metrics.rejection_pct).toBeCloseTo(2.02, 1);
+    // Rejection AMOUNT is untouched by the %-formula change.
+    expect(metrics.rejection_amount).toBeCloseTo(rejectionAmtAtPurchase, 6);
   });
 });

@@ -27,6 +27,8 @@ import {
   convertRejectionToPurchase,
   sumLineItems,
   computeProductMetrics,
+  formatInt,
+  formatPct,
 } from '../../utils/productPnl';
 
 const COLORS = ['#14532D', '#D97706', '#3B82F6', '#8B5CF6', '#EF4444', '#10B981', '#F59E0B', '#6366F1'];
@@ -1102,15 +1104,20 @@ export default function AdminDashboard() {
   const loadProductPnlData = useCallback(async () => {
     setLoadingProductPnl(true);
     try {
-      const [pnlResponse, productsResponse, rejectionsResponse] = await Promise.all([
+      const [pnlResponse, productsResponse, rejectionsResponse, packagingResponse] = await Promise.all([
         api.get(`/api/reports/pnl?from_date=${productDateFrom}&to_date=${productDateTo}`),
         api.get('/api/products?include_images=false'),
-        api.get(`/api/retailer-rejections?start_date=${productDateFrom}&end_date=${productDateTo}`)
+        api.get(`/api/retailer-rejections?start_date=${productDateFrom}&end_date=${productDateTo}`),
+        api.get('/api/qc-packaging'),
       ]);
       
       const dailyPnl = pnlResponse.data?.daily_pnl || [];
       const rejections = rejectionsResponse.data || [];
       const productList = productsResponse.data || [];
+      // Packaging map used to convert rejection quantity -> kg so the kg-based
+      // rejection % reconciles with weight, not labels.
+      const packagingsById = {};
+      (packagingResponse.data || []).forEach((p) => { if (p.id) packagingsById[p.id] = p; });
 
       // Shared alias resolver — a product with cost_alias_product_id rolls
       // its figures under the target product's name in Product-wise P&L.
@@ -1120,7 +1127,7 @@ export default function AdminDashboard() {
       // rejection and the popup's rejection draw from the same bucket. This
       // was broken for aliased products before: the rejection sat under the
       // child product name and never found its way to the aggregated row.
-      const { byProduct: rejectionByProduct } = buildRejectionMaps(rejections, resolveName);
+      const { byProduct: rejectionByProduct } = buildRejectionMaps(rejections, resolveName, { packagingsById });
 
       // First pass: Calculate average purchase price AND selling price per product from line items
       const productPriceData = {};
@@ -1236,6 +1243,7 @@ export default function AdminDashboard() {
       const rejData = (productVertical === 'retail' && rejectionByProduct && rejectionByProduct[productName]) || null;
       const rejectionAmtAtPurchase = rejData?.value || 0;
       const rejectionQty = rejData?.qty || 0;
+      const rejectionKg = rejData?.qty_kg || 0;
       const rejectionValueAtMrp = rejData?.value_at_mrp || 0;
 
       const metrics = computeProductMetrics({
@@ -1247,6 +1255,7 @@ export default function AdminDashboard() {
         commissionFromLineItems: sums.commissionFromLineItems,
         rejectionAmtAtPurchase,
         rejectionQty,
+        rejectionKg,
         rejectionValueAtMrp,
         vertical: productVertical,
       });
@@ -1262,6 +1271,7 @@ export default function AdminDashboard() {
         wastage_amount: metrics.wastage_amount,
         rejection_amount: metrics.rejection_amount,
         rejection_qty: metrics.rejection_qty,
+        rejection_kg: metrics.rejection_kg,
         rejection_pct: metrics.rejection_pct,
         commission_amount: metrics.commission_amount,
         commission_pct: metrics.commission_pct,
@@ -1291,14 +1301,19 @@ export default function AdminDashboard() {
     setLoadingProductDetail(true);
     
     try {
-      const [pnlResponse, productsResponse, rejectionsResponse] = await Promise.all([
+      const [pnlResponse, productsResponse, rejectionsResponse, packagingResponse] = await Promise.all([
         api.get(`/api/reports/pnl?from_date=${productDateFrom}&to_date=${productDateTo}`),
         api.get('/api/products?include_images=false'),
-        api.get(`/api/retailer-rejections?start_date=${productDateFrom}&end_date=${productDateTo}`)
+        api.get(`/api/retailer-rejections?start_date=${productDateFrom}&end_date=${productDateTo}`),
+        api.get('/api/qc-packaging'),
       ]);
       const dailyPnl = pnlResponse.data?.daily_pnl || [];
       const rejections = rejectionsResponse.data || [];
       const productList = productsResponse.data || [];
+      // Packaging map — same source the dispatch / plan overlay uses to
+      // reconcile on kg. Lets rejection quantity convert to kg below.
+      const packagingsById = {};
+      (packagingResponse.data || []).forEach((p) => { if (p.id) packagingsById[p.id] = p; });
 
       // Shared alias resolver — matches the row aggregator (loadProductPnlData)
       // so the popup groups rejection and line items under the same target
@@ -1308,7 +1323,7 @@ export default function AdminDashboard() {
 
       // Rejection map keyed by alias-target product name, so the popup looks
       // up rejection the same way the row does.
-      const { byProductDate: rejectionByProductDate } = buildRejectionMaps(rejections, resolveName);
+      const { byProductDate: rejectionByProductDate } = buildRejectionMaps(rejections, resolveName, { packagingsById });
 
       // First pass: compute the aggregate Retail avg purchase / selling price
       // for this product across the whole range. The row uses this ratio to
@@ -1360,7 +1375,10 @@ export default function AdminDashboard() {
         // Get rejection data for this product on this date (for Retail).
         // Rejection is stored at MRP value; convert to Purchase Price basis
         // using the SAME aggregate ratio the row uses, so the days add up.
+        // rejection_kg comes straight from the aggregated map — summing per
+        // day MUST equal the row's rejection_kg by construction.
         let rejectionQty = 0;
+        let rejectionKg = 0;
         let rejectionValueAtMrp = 0;
         if (vertical === 'retail') {
           // One lookup per day — the rejection map is already keyed by the
@@ -1368,6 +1386,7 @@ export default function AdminDashboard() {
           const key = `${productName}_${day.date}`;
           if (rejectionByProductDate[key]) {
             rejectionQty = rejectionByProductDate[key].qty || 0;
+            rejectionKg = rejectionByProductDate[key].qty_kg || 0;
             rejectionValueAtMrp = rejectionByProductDate[key].value_at_mrp || 0;
           }
         }
@@ -1386,6 +1405,7 @@ export default function AdminDashboard() {
           commissionFromLineItems: sums.commissionFromLineItems,
           rejectionAmtAtPurchase,
           rejectionQty,
+          rejectionKg,
           rejectionValueAtMrp,
           vertical,
         });
@@ -1428,14 +1448,17 @@ export default function AdminDashboard() {
           wastage_amount: metrics.wastage_amount,
           rejection_amount: metrics.rejection_amount,
           rejection_qty: metrics.rejection_qty,
+          rejection_kg: metrics.rejection_kg,
           rejection_pct: metrics.rejection_pct,
           commission_amount: metrics.commission_amount,
           commission_pct: metrics.commission_pct,
           gross_profit: metrics.gross_profit,
-          margin: metrics.margin.toFixed(1),
-          wastage_pct: wastagePct.toFixed(1),
-          avg_purchase_price: metrics.avg_purchase_price.toFixed(2),
-          avg_selling_price: sums.salesKg > 0 ? (sums.salesAmt / sums.salesKg).toFixed(2) : 0,
+          // Keep margin / wastage % / avg prices at FULL PRECISION. Display
+          // formatting happens in JSX via formatInt / formatPct.
+          margin: metrics.margin,
+          wastage_pct: wastagePct,
+          avg_purchase_price: metrics.avg_purchase_price,
+          avg_selling_price: sums.salesKg > 0 ? (sums.salesAmt / sums.salesKg) : 0,
           is_wastage_only: productLineItems.length === 0 && productUnsoldWastage.length > 0,  // Flag for wastage-only days
           // Line items for this product on this date (filtered by vertical) — used by retailer breakdown
           line_items: productLineItems
@@ -4333,25 +4356,25 @@ export default function AdminDashboard() {
                                   <span className="text-[11px] font-normal text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">{a.count}</span>
                                 </div>
                               </td>
-                              <td className="p-2.5 text-right text-green-700">₹{Math.round(a.sales_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right text-green-700">₹{formatInt(a.sales_amount)}</td>
                               <td className="p-2.5 text-right text-gray-700">
-                                {a.purchase_qty > 0 ? `₹${(a.sales_amount / a.purchase_qty).toFixed(2)}` : '-'}
+                                {a.purchase_qty > 0 ? `₹${formatInt(a.sales_amount / a.purchase_qty)}` : '-'}
                               </td>
-                              <td className="p-2.5 text-right">{Math.round(a.sales_qty).toLocaleString()}</td>
-                              <td className="p-2.5 text-right text-orange-700">₹{Math.round(a.purchase_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right">{formatInt(a.sales_qty)}</td>
+                              <td className="p-2.5 text-right text-orange-700">₹{formatInt(a.purchase_amount)}</td>
                               <td className="p-2.5 text-right text-orange-700">
-                                {a.purchase_qty > 0 ? `₹${(a.purchase_amount / a.purchase_qty).toFixed(2)}` : '-'}
+                                {a.purchase_qty > 0 ? `₹${formatInt(a.purchase_amount / a.purchase_qty)}` : '-'}
                               </td>
-                              <td className="p-2.5 text-right">{Math.round(a.purchase_qty).toLocaleString()} Kg</td>
-                              <td className="p-2.5 text-right text-red-700">₹{Math.round(a.wastage_amount).toLocaleString()}</td>
+                              <td className="p-2.5 text-right">{formatInt(a.purchase_qty)} Kg</td>
+                              <td className="p-2.5 text-right text-red-700">₹{formatInt(a.wastage_amount)}</td>
                               {productVertical === 'retail' && (
                                 <>
-                                  <td className="p-2.5 text-right text-pink-700">₹{Math.round(a.rejection_amount).toLocaleString()}</td>
-                                  <td className="p-2.5 text-right text-purple-700">₹{Math.round(a.commission_amount).toLocaleString()}</td>
+                                  <td className="p-2.5 text-right text-pink-700">₹{formatInt(a.rejection_amount)}</td>
+                                  <td className="p-2.5 text-right text-purple-700">₹{formatInt(a.commission_amount)}</td>
                                 </>
                               )}
                               <td className={`p-2.5 text-right ${a.profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
-                                {a.profit >= 0 ? '+' : ''}₹{Math.round(a.profit).toLocaleString()}
+                                {a.profit >= 0 ? '+' : ''}₹{formatInt(a.profit)}
                               </td>
                               <td className="p-2.5 text-right">
                                 <span className={`px-2 py-0.5 rounded text-xs font-medium ${
@@ -4360,11 +4383,11 @@ export default function AdminDashboard() {
                                   a.margin >= 0 ? 'bg-orange-100 text-orange-700' :
                                   'bg-red-100 text-red-700'
                                 }`}>
-                                  {a.margin.toFixed(1)}%
+                                  {formatPct(a.margin)}%
                                 </span>
                               </td>
                               <td className={`p-2.5 text-right ${a.profit_per_unit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                                ₹{a.profit_per_unit.toFixed(2)}
+                                ₹{formatInt(a.profit_per_unit)}
                               </td>
                             </tr>
                             {groupOpen && group.subGroups.map((sg) => {
@@ -4385,25 +4408,25 @@ export default function AdminDashboard() {
                                         <span className="text-[10px] font-normal text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded">{sa.count}</span>
                                       </div>
                                     </td>
-                                    <td className="p-2 text-right text-green-700 text-xs">₹{Math.round(sa.sales_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-green-700 text-xs">₹{formatInt(sa.sales_amount)}</td>
                                     <td className="p-2 text-right text-gray-700 text-xs">
-                                      {sa.purchase_qty > 0 ? `₹${(sa.sales_amount / sa.purchase_qty).toFixed(2)}` : '-'}
+                                      {sa.purchase_qty > 0 ? `₹${formatInt(sa.sales_amount / sa.purchase_qty)}` : '-'}
                                     </td>
-                                    <td className="p-2 text-right text-xs">{Math.round(sa.sales_qty).toLocaleString()}</td>
-                                    <td className="p-2 text-right text-orange-700 text-xs">₹{Math.round(sa.purchase_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-xs">{formatInt(sa.sales_qty)}</td>
+                                    <td className="p-2 text-right text-orange-700 text-xs">₹{formatInt(sa.purchase_amount)}</td>
                                     <td className="p-2 text-right text-orange-700 text-xs">
-                                      {sa.purchase_qty > 0 ? `₹${(sa.purchase_amount / sa.purchase_qty).toFixed(2)}` : '-'}
+                                      {sa.purchase_qty > 0 ? `₹${formatInt(sa.purchase_amount / sa.purchase_qty)}` : '-'}
                                     </td>
-                                    <td className="p-2 text-right text-xs">{Math.round(sa.purchase_qty).toLocaleString()} Kg</td>
-                                    <td className="p-2 text-right text-red-700 text-xs">₹{Math.round(sa.wastage_amount).toLocaleString()}</td>
+                                    <td className="p-2 text-right text-xs">{formatInt(sa.purchase_qty)} Kg</td>
+                                    <td className="p-2 text-right text-red-700 text-xs">₹{formatInt(sa.wastage_amount)}</td>
                                     {productVertical === 'retail' && (
                                       <>
-                                        <td className="p-2 text-right text-pink-700 text-xs">₹{Math.round(sa.rejection_amount).toLocaleString()}</td>
-                                        <td className="p-2 text-right text-purple-700 text-xs">₹{Math.round(sa.commission_amount).toLocaleString()}</td>
+                                        <td className="p-2 text-right text-pink-700 text-xs">₹{formatInt(sa.rejection_amount)}</td>
+                                        <td className="p-2 text-right text-purple-700 text-xs">₹{formatInt(sa.commission_amount)}</td>
                                       </>
                                     )}
                                     <td className={`p-2 text-right font-medium text-xs ${sa.profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
-                                      {sa.profit >= 0 ? '+' : ''}₹{Math.round(sa.profit).toLocaleString()}
+                                      {sa.profit >= 0 ? '+' : ''}₹{formatInt(sa.profit)}
                                     </td>
                                     <td className="p-2 text-right">
                                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -4412,11 +4435,11 @@ export default function AdminDashboard() {
                                         sa.margin >= 0 ? 'bg-orange-100 text-orange-700' :
                                         'bg-red-100 text-red-700'
                                       }`}>
-                                        {sa.margin.toFixed(1)}%
+                                        {formatPct(sa.margin)}%
                                       </span>
                                     </td>
                                     <td className={`p-2 text-right text-xs ${sa.profit_per_unit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                                      ₹{sa.profit_per_unit.toFixed(2)}
+                                      ₹{formatInt(sa.profit_per_unit)}
                                     </td>
                                   </tr>
                                   {subOpen && sg.products.map((p, pIdx) => (
@@ -4431,31 +4454,31 @@ export default function AdminDashboard() {
                                           {p.product}
                                         </button>
                                       </td>
-                                      <td className="p-2.5 text-right text-green-600">₹{p.sales_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right text-green-600">₹{formatInt(p.sales_amount)}</td>
                                       <td className="p-2.5 text-right text-gray-700">
-                                        {p.purchase_qty > 0 ? `₹${(p.sales_amount / p.purchase_qty).toFixed(2)}` : '-'}
+                                        {p.purchase_qty > 0 ? `₹${formatInt(p.sales_amount / p.purchase_qty)}` : '-'}
                                       </td>
-                                      <td className="p-2.5 text-right">{p.sales_qty?.toLocaleString()}</td>
-                                      <td className="p-2.5 text-right text-orange-600">₹{p.purchase_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right">{formatInt(p.sales_qty)}</td>
+                                      <td className="p-2.5 text-right text-orange-600">₹{formatInt(p.purchase_amount)}</td>
                                       <td className="p-2.5 text-right text-orange-600">
-                                        {p.purchase_qty > 0 ? `₹${(p.purchase_amount / p.purchase_qty).toFixed(2)}` : '-'}
+                                        {p.purchase_qty > 0 ? `₹${formatInt(p.purchase_amount / p.purchase_qty)}` : '-'}
                                       </td>
-                                      <td className="p-2.5 text-right">{p.purchase_qty?.toLocaleString()} Kg</td>
-                                      <td className="p-2.5 text-right text-red-600">₹{p.wastage_amount?.toLocaleString()}</td>
+                                      <td className="p-2.5 text-right">{formatInt(p.purchase_qty)} Kg</td>
+                                      <td className="p-2.5 text-right text-red-600">₹{formatInt(p.wastage_amount)}</td>
                                       {productVertical === 'retail' && (
                                         <>
                                           <td className="p-2.5 text-right text-pink-600">
-                                            <div>₹{(p.rejection_amount || 0).toLocaleString()}</div>
-                                            <div className="text-xs text-pink-500">({(p.rejection_pct || 0).toFixed(1)}%)</div>
+                                            <div>₹{formatInt(p.rejection_amount)}</div>
+                                            <div className="text-xs text-pink-500">({formatPct(p.rejection_pct)}%)</div>
                                           </td>
                                           <td className="p-2.5 text-right text-purple-600">
-                                            <div>₹{(p.commission_amount || 0).toLocaleString()}</div>
-                                            <div className="text-xs text-purple-500">({(p.commission_pct || 0).toFixed(1)}%)</div>
+                                            <div>₹{formatInt(p.commission_amount)}</div>
+                                            <div className="text-xs text-purple-500">({formatPct(p.commission_pct)}%)</div>
                                           </td>
                                         </>
                                       )}
                                       <td className={`p-2.5 text-right font-semibold ${p.profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                                        {p.profit >= 0 ? '+' : ''}₹{p.profit?.toLocaleString()}
+                                        {p.profit >= 0 ? '+' : ''}₹{formatInt(p.profit)}
                                       </td>
                                       <td className="p-2.5 text-right">
                                         <span className={`px-2 py-0.5 rounded text-xs font-medium ${
@@ -4464,11 +4487,11 @@ export default function AdminDashboard() {
                                           p.margin >= 0 ? 'bg-orange-100 text-orange-700' :
                                           'bg-red-100 text-red-700'
                                         }`}>
-                                          {p.margin?.toFixed(1)}%
+                                          {formatPct(p.margin)}%
                                         </span>
                                       </td>
                                       <td className={`p-2.5 text-right ${p.profit_per_unit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                                        ₹{p.profit_per_unit?.toFixed(2) || '0.00'}
+                                        ₹{formatInt(p.profit_per_unit)}
                                       </td>
                                     </tr>
                                   ))}
@@ -4498,20 +4521,20 @@ export default function AdminDashboard() {
                           <tr>
                             <td className="p-2.5 text-center text-gray-400">-</td>
                             <td className="p-2.5">TOTAL ({productPnlData.length} products)</td>
-                            <td className="p-2.5 text-right text-green-700">₹{totSales.toLocaleString()}</td>
-                            <td className="p-2.5 text-right text-gray-700">{totKg > 0 ? `₹${(totSales / totKg).toFixed(2)}` : '-'}</td>
-                            <td className="p-2.5 text-right">{totSalesQty.toLocaleString()}</td>
-                            <td className="p-2.5 text-right text-orange-700">₹{totCogs.toLocaleString()}</td>
-                            <td className="p-2.5 text-right text-orange-700">{totKg > 0 ? `₹${(totCogs / totKg).toFixed(2)}` : '-'}</td>
-                            <td className="p-2.5 text-right">{totKg.toLocaleString()} Kg</td>
-                            <td className="p-2.5 text-right text-red-700">₹{totWastage.toLocaleString()}</td>
+                            <td className="p-2.5 text-right text-green-700">₹{formatInt(totSales)}</td>
+                            <td className="p-2.5 text-right text-gray-700">{totKg > 0 ? `₹${formatInt(totSales / totKg)}` : '-'}</td>
+                            <td className="p-2.5 text-right">{formatInt(totSalesQty)}</td>
+                            <td className="p-2.5 text-right text-orange-700">₹{formatInt(totCogs)}</td>
+                            <td className="p-2.5 text-right text-orange-700">{totKg > 0 ? `₹${formatInt(totCogs / totKg)}` : '-'}</td>
+                            <td className="p-2.5 text-right">{formatInt(totKg)} Kg</td>
+                            <td className="p-2.5 text-right text-red-700">₹{formatInt(totWastage)}</td>
                             {productVertical === 'retail' && (
                               <>
-                                <td className="p-2.5 text-right text-pink-700">₹{totRejection.toLocaleString()}</td>
-                                <td className="p-2.5 text-right text-purple-700">₹{totCommission.toLocaleString()}</td>
+                                <td className="p-2.5 text-right text-pink-700">₹{formatInt(totRejection)}</td>
+                                <td className="p-2.5 text-right text-purple-700">₹{formatInt(totCommission)}</td>
                               </>
                             )}
-                            <td className={`p-2.5 text-right ${totProfit >= 0 ? 'text-green-700' : 'text-red-700'}`}>₹{totProfit.toLocaleString()}</td>
+                            <td className={`p-2.5 text-right ${totProfit >= 0 ? 'text-green-700' : 'text-red-700'}`}>₹{formatInt(totProfit)}</td>
                             <td className="p-2.5 text-right">-</td>
                             <td className="p-2.5 text-right">-</td>
                           </tr>
@@ -5356,6 +5379,7 @@ export default function AdminDashboard() {
                       });
                       // Scale per-customer rejection so children sum to the parent date-row rejection
                       const parentRejection = day.rejection_amount || 0;
+                      const parentRejectionKg = day.rejection_kg || 0;
                       const totalChildRejCogs = Object.values(byCustomer)
                         .reduce((s, cr) => s + (cr.rejection_cogs_sum || 0), 0);
                       const parentSales = Object.values(byCustomer)
@@ -5364,13 +5388,17 @@ export default function AdminDashboard() {
                         const avgSP = cr.sales_kg > 0 ? (cr.sales_amount / cr.sales_kg) : 0;
                         const avgPP = cr.sales_kg > 0 ? (cr.purchase_amount / cr.sales_kg) : 0;
                         // Allocate rejection: proportional to rejection_cogs if any exist; else by sales
+                        let allocationRatio = 0;
                         let rejection_amount = 0;
-                        if (productVertical === 'retail' && parentRejection > 0) {
+                        let rejection_kg = 0;
+                        if (productVertical === 'retail' && (parentRejection > 0 || parentRejectionKg > 0)) {
                           if (totalChildRejCogs > 0) {
-                            rejection_amount = parentRejection * ((cr.rejection_cogs_sum || 0) / totalChildRejCogs);
+                            allocationRatio = (cr.rejection_cogs_sum || 0) / totalChildRejCogs;
                           } else if (parentSales > 0) {
-                            rejection_amount = parentRejection * ((cr.sales_amount || 0) / parentSales);
+                            allocationRatio = (cr.sales_amount || 0) / parentSales;
                           }
+                          rejection_amount = parentRejection * allocationRatio;
+                          rejection_kg = parentRejectionKg * allocationRatio;
                         }
                         // Commission = sum of this customer's line-item commissions (honours
                         // the retailer's real rate — 15% / 20% / 0%), never a flat 20%.
@@ -5385,8 +5413,9 @@ export default function AdminDashboard() {
                         // Use the parent day's wastage_pct for per-customer rows so the shown % stays
                         // consistent with the parent row's product-level Wastage % metric.
                         const wastagePct = parseFloat(day.wastage_pct || 0) || 0;
-                        const rejection_pct = cr.sales_amount > 0 ? (rejection_amount / cr.sales_amount) * 100 : 0;
-                        return { ...cr, avgSP, avgPP, rejection_amount, commission_amount, commission_pct, gross_profit, margin, wastagePct, rejection_pct };
+                        // Kg-based rejection % matches the day row and the product row.
+                        const rejection_pct = cr.sales_kg > 0 ? (rejection_kg / cr.sales_kg) * 100 : 0;
+                        return { ...cr, avgSP, avgPP, rejection_amount, rejection_kg, commission_amount, commission_pct, gross_profit, margin, wastagePct, rejection_pct };
                       }).sort((a, b) => b.sales_amount - a.sales_amount);
 
                       return (
@@ -5406,13 +5435,13 @@ export default function AdminDashboard() {
                                 {new Date(day.date).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })}
                               </button>
                             </td>
-                            <td className="p-2 text-right text-green-600 text-xs">₹{day.sales_amount?.toLocaleString()}</td>
-                            <td className="p-2 text-right text-xs">{day.sales_qty?.toLocaleString()}</td>
-                            <td className="p-2 text-right text-green-700 text-xs font-medium">₹{day.avg_selling_price}</td>
-                            <td className="p-2 text-right text-orange-600 text-xs">₹{day.purchase_amount?.toLocaleString()}</td>
-                            <td className="p-2 text-right text-xs">{day.purchase_qty?.toLocaleString()} Kg</td>
-                            <td className="p-2 text-right text-orange-700 text-xs font-medium">₹{day.avg_purchase_price}</td>
-                            <td className="p-2 text-right text-red-600 text-xs">₹{day.wastage_amount?.toLocaleString()}</td>
+                            <td className="p-2 text-right text-green-600 text-xs">₹{formatInt(day.sales_amount)}</td>
+                            <td className="p-2 text-right text-xs">{formatInt(day.sales_qty)}</td>
+                            <td className="p-2 text-right text-green-700 text-xs font-medium">₹{formatInt(day.avg_selling_price)}</td>
+                            <td className="p-2 text-right text-orange-600 text-xs">₹{formatInt(day.purchase_amount)}</td>
+                            <td className="p-2 text-right text-xs">{formatInt(day.purchase_qty)} Kg</td>
+                            <td className="p-2 text-right text-orange-700 text-xs font-medium">₹{formatInt(day.avg_purchase_price)}</td>
+                            <td className="p-2 text-right text-red-600 text-xs">₹{formatInt(day.wastage_amount)}</td>
                             <td className="p-2 text-right text-xs">
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                                 day.wastage_pct <= 5 ? 'bg-green-100 text-green-700' :
@@ -5420,23 +5449,23 @@ export default function AdminDashboard() {
                                 day.wastage_pct <= 25 ? 'bg-orange-100 text-orange-700' :
                                 'bg-red-100 text-red-700'
                               }`}>
-                                {day.wastage_pct}%
+                                {formatPct(day.wastage_pct)}%
                               </span>
                             </td>
                             {productVertical === 'retail' && (
                               <>
                                 <td className="p-2 text-right text-pink-600 text-xs">
-                                  <div>₹{(day.rejection_amount || 0).toLocaleString()}</div>
-                                  <div className="text-[10px] text-pink-500">({(day.rejection_pct || 0).toFixed(1)}%)</div>
+                                  <div>₹{formatInt(day.rejection_amount)}</div>
+                                  <div className="text-[10px] text-pink-500">({formatPct(day.rejection_pct)}%)</div>
                                 </td>
                                 <td className="p-2 text-right text-purple-600 text-xs">
-                                  <div>₹{(day.commission_amount || 0).toLocaleString()}</div>
-                                  <div className="text-[10px] text-purple-500">({(day.commission_pct || 0).toFixed(1)}%)</div>
+                                  <div>₹{formatInt(day.commission_amount)}</div>
+                                  <div className="text-[10px] text-purple-500">({formatPct(day.commission_pct)}%)</div>
                                 </td>
                               </>
                             )}
                             <td className={`p-2 text-right font-semibold text-xs ${day.gross_profit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                              {day.gross_profit >= 0 ? '+' : ''}₹{day.gross_profit?.toLocaleString()}
+                              {day.gross_profit >= 0 ? '+' : ''}₹{formatInt(day.gross_profit)}
                             </td>
                             <td className="p-2 text-right text-xs">
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -5445,7 +5474,7 @@ export default function AdminDashboard() {
                                 day.margin >= 0 ? 'bg-orange-100 text-orange-700' :
                                 'bg-red-100 text-red-700'
                               }`}>
-                                {day.margin}%
+                                {formatPct(day.margin)}%
                               </span>
                             </td>
                           </tr>
@@ -5483,28 +5512,28 @@ export default function AdminDashboard() {
                                             <span className="ml-1.5 text-[9px] bg-white/70 text-blue-700 px-1 rounded border border-blue-200">{cr.customer_type}</span>
                                           )}
                                         </td>
-                                        <td className="p-1.5 text-right text-green-700">₹{Math.round(cr.sales_amount).toLocaleString()}</td>
-                                        <td className="p-1.5 text-right">{cr.sales_qty.toLocaleString()}</td>
-                                        <td className="p-1.5 text-right text-green-700">₹{cr.avgSP.toFixed(2)}</td>
-                                        <td className="p-1.5 text-right text-orange-700">₹{Math.round(cr.purchase_amount).toLocaleString()}</td>
-                                        <td className="p-1.5 text-right">{cr.sales_kg.toFixed(2)} Kg</td>
-                                        <td className="p-1.5 text-right text-orange-700">₹{cr.avgPP.toFixed(2)}</td>
-                                        <td className="p-1.5 text-right text-red-700">₹{Math.round(cr.wastage_amount).toLocaleString()}</td>
-                                        <td className="p-1.5 text-right">{cr.wastagePct.toFixed(1)}%</td>
+                                        <td className="p-1.5 text-right text-green-700">₹{formatInt(cr.sales_amount)}</td>
+                                        <td className="p-1.5 text-right">{formatInt(cr.sales_qty)}</td>
+                                        <td className="p-1.5 text-right text-green-700">₹{formatInt(cr.avgSP)}</td>
+                                        <td className="p-1.5 text-right text-orange-700">₹{formatInt(cr.purchase_amount)}</td>
+                                        <td className="p-1.5 text-right">{formatInt(cr.sales_kg)} Kg</td>
+                                        <td className="p-1.5 text-right text-orange-700">₹{formatInt(cr.avgPP)}</td>
+                                        <td className="p-1.5 text-right text-red-700">₹{formatInt(cr.wastage_amount)}</td>
+                                        <td className="p-1.5 text-right">{formatPct(cr.wastagePct)}%</td>
                                         {productVertical === 'retail' && (
                                           <>
                                             <td className="p-1.5 text-right text-pink-700">
-                                              <div>₹{Math.round(cr.rejection_amount).toLocaleString()}</div>
-                                              <div className="text-[9px] text-pink-500">({cr.rejection_pct.toFixed(1)}%)</div>
+                                              <div>₹{formatInt(cr.rejection_amount)}</div>
+                                              <div className="text-[9px] text-pink-500">({formatPct(cr.rejection_pct)}%)</div>
                                             </td>
                                             <td className="p-1.5 text-right text-purple-700">
-                                              <div>₹{Math.round(cr.commission_amount).toLocaleString()}</div>
-                                              <div className="text-[9px] text-purple-500">({(cr.commission_pct || 0).toFixed(1)}%)</div>
+                                              <div>₹{formatInt(cr.commission_amount)}</div>
+                                              <div className="text-[9px] text-purple-500">({formatPct(cr.commission_pct)}%)</div>
                                             </td>
                                           </>
                                         )}
                                         <td className={`p-1.5 text-right font-semibold ${cr.gross_profit >= 0 ? 'text-green-800' : 'text-red-800'}`}>
-                                          {cr.gross_profit >= 0 ? '+' : ''}₹{Math.round(cr.gross_profit).toLocaleString()}
+                                          {cr.gross_profit >= 0 ? '+' : ''}₹{formatInt(cr.gross_profit)}
                                         </td>
                                         <td className="p-1.5 text-right">
                                           <span className={`px-1 py-0.5 rounded text-[9px] font-medium ${
@@ -5513,7 +5542,7 @@ export default function AdminDashboard() {
                                             cr.margin >= 0 ? 'bg-orange-100 text-orange-700' :
                                             'bg-red-100 text-red-700'
                                           }`}>
-                                            {cr.margin.toFixed(1)}%
+                                            {formatPct(cr.margin)}%
                                           </span>
                                         </td>
                                       </tr>
@@ -5537,27 +5566,31 @@ export default function AdminDashboard() {
                         purchaseQty: acc.purchaseQty + (d.purchase_qty || 0),
                         wastage: acc.wastage + (d.wastage_amount || 0),
                         rejection: acc.rejection + (d.rejection_amount || 0),
+                        rejectionKg: acc.rejectionKg + (d.rejection_kg || 0),
                         commission: acc.commission + (d.commission_amount || 0),
                         grossProfit: acc.grossProfit + (d.gross_profit || 0)
-                      }), { sales: 0, salesQty: 0, salesKg: 0, purchase: 0, purchaseQty: 0, wastage: 0, rejection: 0, commission: 0, grossProfit: 0 });
-                      
-                      const avgSP = totals.salesKg > 0 ? (totals.sales / totals.salesKg).toFixed(2) : 0;  // Avg SP per Kg
-                      const avgPP = totals.purchaseQty > 0 ? (totals.purchase / totals.purchaseQty).toFixed(2) : 0;
-                      const wastagePct = (totals.wastage + totals.purchase) > 0 ? ((totals.wastage / (totals.wastage + totals.purchase)) * 100).toFixed(1) : 0;
-                      const rejectionPct = totals.sales > 0 ? ((totals.rejection / totals.sales) * 100).toFixed(1) : 0;
-                      const commissionPct = totals.sales > 0 ? ((totals.commission / totals.sales) * 100).toFixed(1) : 0;
-                      const marginPct = totals.sales > 0 ? ((totals.grossProfit / totals.sales) * 100).toFixed(1) : 0;
+                      }), { sales: 0, salesQty: 0, salesKg: 0, purchase: 0, purchaseQty: 0, wastage: 0, rejection: 0, rejectionKg: 0, commission: 0, grossProfit: 0 });
+
+                      // Avg SP / PP per Kg + percentages — calculations stay at
+                      // FULL precision, formatInt / formatPct round at display.
+                      const avgSP = totals.salesKg > 0 ? (totals.sales / totals.salesKg) : 0;
+                      const avgPP = totals.purchaseQty > 0 ? (totals.purchase / totals.purchaseQty) : 0;
+                      const wastagePct = (totals.wastage + totals.purchase) > 0 ? ((totals.wastage / (totals.wastage + totals.purchase)) * 100) : 0;
+                      // Kg-based rejection % at the total row too.
+                      const rejectionPct = totals.salesKg > 0 ? ((totals.rejectionKg / totals.salesKg) * 100) : 0;
+                      const commissionPct = totals.sales > 0 ? ((totals.commission / totals.sales) * 100) : 0;
+                      const marginPct = totals.sales > 0 ? ((totals.grossProfit / totals.sales) * 100) : 0;
                       
                       return (
                         <tr>
                           <td className="p-2 font-bold">TOTAL</td>
-                          <td className="p-2 text-right text-green-700">₹{totals.sales.toLocaleString()}</td>
-                          <td className="p-2 text-right">{totals.salesQty.toLocaleString()}</td>
-                          <td className="p-2 text-right text-green-700 font-bold">₹{avgSP}</td>
-                          <td className="p-2 text-right text-orange-700">₹{totals.purchase.toLocaleString()}</td>
-                          <td className="p-2 text-right">{totals.purchaseQty.toLocaleString()} Kg</td>
-                          <td className="p-2 text-right text-orange-700 font-bold">₹{avgPP}</td>
-                          <td className="p-2 text-right text-red-700">₹{totals.wastage.toLocaleString()}</td>
+                          <td className="p-2 text-right text-green-700">₹{formatInt(totals.sales)}</td>
+                          <td className="p-2 text-right">{formatInt(totals.salesQty)}</td>
+                          <td className="p-2 text-right text-green-700 font-bold">₹{formatInt(avgSP)}</td>
+                          <td className="p-2 text-right text-orange-700">₹{formatInt(totals.purchase)}</td>
+                          <td className="p-2 text-right">{formatInt(totals.purchaseQty)} Kg</td>
+                          <td className="p-2 text-right text-orange-700 font-bold">₹{formatInt(avgPP)}</td>
+                          <td className="p-2 text-right text-red-700">₹{formatInt(totals.wastage)}</td>
                           <td className="p-2 text-right">
                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                               wastagePct <= 5 ? 'bg-green-100 text-green-700' : 
@@ -5565,23 +5598,23 @@ export default function AdminDashboard() {
                               wastagePct <= 25 ? 'bg-orange-100 text-orange-700' :
                               'bg-red-100 text-red-700'
                             }`}>
-                              {wastagePct}%
+                              {formatPct(wastagePct)}%
                             </span>
                           </td>
                           {productVertical === 'retail' && (
                             <>
                               <td className="p-2 text-right text-pink-700">
-                                <div>₹{totals.rejection.toLocaleString()}</div>
-                                <div className="text-[10px]">({rejectionPct}%)</div>
+                                <div>₹{formatInt(totals.rejection)}</div>
+                                <div className="text-[10px]">({formatPct(rejectionPct)}%)</div>
                               </td>
                               <td className="p-2 text-right text-purple-700">
-                                <div>₹{totals.commission.toLocaleString()}</div>
-                                <div className="text-[10px]">({commissionPct}%)</div>
+                                <div>₹{formatInt(totals.commission)}</div>
+                                <div className="text-[10px]">({formatPct(commissionPct)}%)</div>
                               </td>
                             </>
                           )}
                           <td className={`p-2 text-right ${totals.grossProfit >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                            ₹{totals.grossProfit.toLocaleString()}
+                            ₹{formatInt(totals.grossProfit)}
                           </td>
                           <td className="p-2 text-right">
                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
@@ -5590,7 +5623,7 @@ export default function AdminDashboard() {
                               marginPct >= 0 ? 'bg-orange-100 text-orange-700' :
                               'bg-red-100 text-red-700'
                             }`}>
-                              {marginPct}%
+                              {formatPct(marginPct)}%
                             </span>
                           </td>
                         </tr>

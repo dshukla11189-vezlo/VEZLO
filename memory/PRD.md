@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 28, 2026) — Product-wise P&L: kg-based rejection % + unified display formatters
+- **Helper `frontend/src/utils/productPnl.js`** gets two new exports — `formatInt(n) = Math.round(n || 0).toLocaleString('en-IN')` and `formatPct(n) = (n || 0).toFixed(1)`. Every currency / qty / kg value (including Avg ₹/kg and profit per unit) in the Product-wise P&L tab, its category / sub-group / product rows, its footer and the date-wise popup (day rows, customer sub-rows, totals) now goes through these. Rounding happens only at display time; all calculations stay at full precision.
+- **`buildRejectionMaps`** now also accumulates `qty_kg` using `resolveVariantWeight(variant_name, variant_id, { packagingsById })` with `qc_packaging` weights. When weight can't be resolved, quantity is treated as kg. Both the row and popup load packagings from `/api/qc-packaging` and feed them in.
+- **Rejection %** is now `rejection_kg / supplied_kg × 100` at every level (product row, popup day row, popup customer sub-rows, popup totals). Rejection AMOUNT is unchanged. Days sum to the row exactly by construction.
+- **Tests**: `frontend/src/utils/productPnl.test.js` grew from 17 → **22 tests, all green**. Added fixtures guarantee `formatInt(1234.567)` → `"1,235"`, Indian grouping for `1,23,456`, and the Onion scenario (528 × 1000 g + 353 × 500 g + 24 × 500 g supplied, 10 × 1000 g + 9 × 500 g rejected) hits **rejection % ≈ 2.02** with rejection amount unchanged.
+- No backend, API, or database changes.
+
 ## Recent (Nov 27, 2026) — Retailer Orders page: same 7-card lifecycle bar + movers modal
 - Retailer Orders admin page (`frontend/src/pages/admin/RetailerOrders.js`) now uses the same compact **7-card** lifecycle bar introduced on User Management ▸ Retailers: Live · New · Onboarded Not Live · Dormant · Old Leads · Churned · Total. `lg:grid-cols-7`, fits one row at 1440px without horizontal scroll.
 - Each card is still clickable → opens the existing full zone-grouped category drilldown (`openCategoryModal`). Backend already supports `old_leads` as a valid category.

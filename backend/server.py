@@ -3351,9 +3351,18 @@ async def calculate_daily_purchase_requirement(
         # Key is just product_id to combine all variants of the same product
         product_aggregation = {}
         skipped_items = []  # Track skipped items for debugging
-        
+        # Record each indent's retailer_name keyed by retailer_id so we can
+        # fall back to it when the users collection lookup misses (user
+        # ask, Feb 2026). Last indent on this date wins if they disagree;
+        # it's a display-only fallback.
+        indent_retailer_names: dict = {}
+
         for indent in target_indents:
             retailer_id = indent.get("retailer_id", "")
+            if retailer_id:
+                nm = (indent.get("retailer_name") or "").strip()
+                if nm:
+                    indent_retailer_names[retailer_id] = nm
             
             for item in indent.get("items", []):
                 product_id = item.get("product_id")
@@ -3515,11 +3524,28 @@ async def calculate_daily_purchase_requirement(
                 else:
                     product_aggregation[agg_key]["retailers"].append({"retailer_id": retailer_id, "qty": quantity})
         
-        # Get retailer names for lookup
-        all_retailers = await db.users.find({"role": "retailer"}, {"_id": 0, "id": 1, "company_name": 1, "name": 1}).to_list(200)
+        # Get retailer names for lookup.
+        # User ask (Feb 2026): look up ONLY the retailer ids present in
+        # this DPR via $in with no limit so a DPR that includes 200+
+        # distinct retailers doesn't silently drop names past the first
+        # batch. The to_list(200) cap also affected which retailers got
+        # names at all (unsorted), causing "Unknown" labels.
+        dpr_retailer_ids = set()
+        for data in product_aggregation.values():
+            for r in data.get("retailers", []):
+                rid = r.get("retailer_id")
+                if rid:
+                    dpr_retailer_ids.add(rid)
         retailer_name_map = {}
-        for r in all_retailers:
-            retailer_name_map[r.get("id")] = r.get("company_name") or r.get("name", "Unknown")
+        if dpr_retailer_ids:
+            cursor = db.users.find(
+                {"role": "retailer", "id": {"$in": list(dpr_retailer_ids)}},
+                {"_id": 0, "id": 1, "company_name": 1, "name": 1},
+            )
+            async for r in cursor:
+                nm = r.get("company_name") or r.get("name") or ""
+                if nm and nm.strip():
+                    retailer_name_map[r.get("id")] = nm
         
         # Build result items
         result_items = []
@@ -3551,11 +3577,19 @@ async def calculate_daily_purchase_requirement(
                 purchase_weight_name = variant_name_map.get(purchase_weight_id, "") if purchase_weight_id else ""
             
             # Resolve retailer names
+            # Three-step fallback (user ask, Feb 2026):
+            #   1) users collection lookup (freshest display name);
+            #   2) retailer_name captured from the indent itself;
+            #   3) literal "Unknown".
             retailers_with_names = []
             for r in data.get("retailers", []):
                 retailer_id = r.get("retailer_id")
                 qty = r.get("qty", 0)
-                name = retailer_name_map.get(retailer_id, "Unknown")
+                name = (
+                    retailer_name_map.get(retailer_id)
+                    or indent_retailer_names.get(retailer_id)
+                    or "Unknown"
+                )
                 retailers_with_names.append({"name": name, "qty": qty})
             
             # Combine variant names for display

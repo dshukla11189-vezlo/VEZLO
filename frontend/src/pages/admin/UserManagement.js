@@ -350,12 +350,18 @@ export default function UserManagement() {
     setShowModal(true);
   };
 
-  // Filter users
+  // Filter users. For Retailer tab the search also looks into contact
+  // (mobile) and area (locality) so the admin can find a shop by any of
+  // the four identifiers shown on the row.
   const filteredUsers = users.filter(user => {
-    const matchesSearch = 
-      user.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      user.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      user.company_name?.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.toLowerCase();
+    const matchesSearch =
+      !q ||
+      user.name?.toLowerCase().includes(q) ||
+      user.email?.toLowerCase().includes(q) ||
+      user.company_name?.toLowerCase().includes(q) ||
+      user.contact?.toLowerCase().includes(q) ||
+      user.area?.toLowerCase().includes(q);
     const matchesRole = filterRole === 'all' || user.role === filterRole;
     return matchesSearch && matchesRole;
   });
@@ -371,12 +377,21 @@ export default function UserManagement() {
 
   // ============================================================================
   // Retailer tab only: group retailers by their `zone` field so the user can
-  // expand/collapse per zone. Everything else keeps the flat list. Serial
-  // numbers are zero-based inside each group (user ask: per-retailer S No).
+  // expand/collapse per zone. Each zone splits further into Active + Churned
+  // sub-groups. The Unassigned zone gets an extra level: Locality → Active /
+  // Churned. Everything starts collapsed so the admin sees only the zone
+  // headers by default. Everything else keeps the flat list. Serial numbers
+  // are 1-based inside each innermost group.
   // ============================================================================
-  const [collapsedZones, setCollapsedZones] = useState({});
-  const toggleZoneCollapsed = useCallback((zoneKey) => {
-    setCollapsedZones(prev => ({ ...prev, [zoneKey]: !prev[zoneKey] }));
+  // Single keyed map holds the expansion state of every group:
+  //   'zone:<zoneName>'                       — zone header
+  //   'zone:<zoneName>:<status>'              — Active / Churned under a zone
+  //   'loc:<zoneName>:<locality>'             — locality header under Unassigned
+  //   'loc:<zoneName>:<locality>:<status>'    — Active / Churned under a locality
+  // Absent key = collapsed. Search auto-expands everything so matches show.
+  const [expandedKeys, setExpandedKeys] = useState({});
+  const toggleExpandedKey = useCallback((key) => {
+    setExpandedKeys(prev => ({ ...prev, [key]: !prev[key] }));
   }, []);
   // Sort state for Sequence Num + Onboarding Date columns (user ask).
   // Click once → asc, click again → desc, click a third time → clear sort.
@@ -430,18 +445,54 @@ export default function UserManagement() {
       if (b === 'Unassigned') return -1;
       return a.localeCompare(b);
     });
-    return names.map(name => ({
-      zone: name,
-      retailers: buckets[name].sort((a, b) => {
-        // Apply the chosen column sort if active; otherwise keep the
-        // previous alphabetical-by-name ordering as the stable default.
-        if (retailerSort.column) {
-          const c = compareUsersBy(a, b, retailerSort.column, retailerSort.dir);
-          if (c !== 0) return c;
-        }
-        return (a.name || '').localeCompare(b.name || '');
-      }),
-    }));
+    const sortRetailers = (list) => list.slice().sort((a, b) => {
+      // Apply the chosen column sort if active; otherwise keep the
+      // previous alphabetical-by-name ordering as the stable default.
+      if (retailerSort.column) {
+        const c = compareUsersBy(a, b, retailerSort.column, retailerSort.dir);
+        if (c !== 0) return c;
+      }
+      return (a.name || '').localeCompare(b.name || '');
+    });
+    const splitByStatus = (list) => {
+      const active = [];
+      const churned = [];
+      list.forEach(u => (u.status === 'churned' ? churned : active).push(u));
+      return { active: sortRetailers(active), churned: sortRetailers(churned) };
+    };
+    return names.map(name => {
+      const all = buckets[name];
+      if (name === 'Unassigned') {
+        // Unassigned: group first by locality (user.area), then by status.
+        const byLocality = {};
+        all.forEach(u => {
+          const loc = (u.area || '').trim() || 'No locality';
+          if (!byLocality[loc]) byLocality[loc] = [];
+          byLocality[loc].push(u);
+        });
+        const locNames = Object.keys(byLocality).sort((a, b) => {
+          if (a === 'No locality') return 1;
+          if (b === 'No locality') return -1;
+          return a.localeCompare(b);
+        });
+        return {
+          zone: name,
+          total: all.length,
+          kind: 'unassigned',
+          localities: locNames.map(loc => ({
+            locality: loc,
+            total: byLocality[loc].length,
+            ...splitByStatus(byLocality[loc]),
+          })),
+        };
+      }
+      return {
+        zone: name,
+        total: all.length,
+        kind: 'zone',
+        ...splitByStatus(all),
+      };
+    });
   }, [filterRole, filteredUsers, retailerSort, compareUsersBy]);
 
   // Flat list used by the non-retailer tabs. Sorts across everyone when
@@ -578,7 +629,9 @@ export default function UserManagement() {
         <div className="relative mb-4">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
           <Input
-            placeholder="Search by name, email, or company..."
+            placeholder={filterRole === 'retailer'
+              ? 'Search by shop name, owner name, mobile or locality…'
+              : 'Search by name, email, or company...'}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-9 max-w-md"
@@ -849,35 +902,136 @@ export default function UserManagement() {
                       </React.Fragment>
                         );
                       };
-                      // Branch: retailer tab → grouped by zone; else → flat list.
+                      // Branch: retailer tab → grouped by zone with Active /
+                      // Churned sub-groups (and an extra Locality level under
+                      // Unassigned); else → flat list.
                       if (filterRole === 'retailer' && retailerZoneGroups) {
+                        // Any typed search auto-opens every group so matches
+                        // are visible without the admin having to click through
+                        // each zone.
+                        const searchActive = !!searchQuery.trim();
+                        const isOpen = (key) => searchActive || !!expandedKeys[key];
+
+                        // Shared sub-group renderer: a status header row
+                        // ("Active (3)" / "Churned (1)") and, when open, the
+                        // retailer rows underneath. `indent` controls the
+                        // left-padding so sub-groups under Unassigned →
+                        // Locality nest visibly.
+                        const renderStatusBucket = (key, label, list, indent, headerBg, badgeBg) => {
+                          if (list.length === 0) return null;
+                          const open = isOpen(key);
+                          return (
+                            <React.Fragment key={key}>
+                              <tr
+                                className={`${headerBg} cursor-pointer border-b`}
+                                onClick={() => toggleExpandedKey(key)}
+                                data-testid={`sub-group-${key}`}
+                              >
+                                <td colSpan={13} className="py-1.5" style={{ paddingLeft: `${indent}px` }}>
+                                  <div className="flex items-center gap-2 text-xs font-medium text-gray-700">
+                                    {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                    <span>{label}</span>
+                                    <span className={`text-[10px] font-semibold text-gray-700 ${badgeBg} px-1.5 py-0.5 rounded`}>
+                                      {list.length}
+                                    </span>
+                                  </div>
+                                </td>
+                              </tr>
+                              {open && list.map((user, idx) => renderUserRow(user, idx + 1))}
+                            </React.Fragment>
+                          );
+                        };
+
                         return retailerZoneGroups.map(group => {
                           const zoneKey = group.zone;
-                          const collapsed = !!collapsedZones[zoneKey];
+                          const zoneExpKey = `zone:${zoneKey}`;
+                          const zoneOpen = isOpen(zoneExpKey);
                           // Each zone picks its own colour from the shared
                           // palette so the Retailers tab mirrors Indent /
-                          // Dispatch / Invoice colouring (user ask: distinct
-                          // colour per zone header).
+                          // Dispatch / Invoice colouring.
                           const bg = zoneBgClass(zoneKey);
                           return (
                             <React.Fragment key={`zg-${zoneKey}`}>
                               <tr
                                 className={`${bg} cursor-pointer border-y-2 font-semibold`}
-                                onClick={() => toggleZoneCollapsed(zoneKey)}
+                                onClick={() => toggleExpandedKey(zoneExpKey)}
                                 data-testid={`zone-group-row-${zoneKey}`}
                               >
                                 <td colSpan={13} className="p-2 pl-3">
                                   <div className="flex items-center gap-2">
-                                    {collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                                    {zoneOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                                     <MapPin size={14} className="text-gray-700" />
                                     <span className="text-gray-900">{zoneKey}</span>
                                     <span className="text-xs font-normal text-gray-700 bg-white/70 px-1.5 py-0.5 rounded">
-                                      {group.retailers.length} retailer{group.retailers.length === 1 ? '' : 's'}
+                                      {group.total} retailer{group.total === 1 ? '' : 's'}
                                     </span>
                                   </div>
                                 </td>
                               </tr>
-                              {!collapsed && group.retailers.map((user, idx) => renderUserRow(user, idx + 1))}
+                              {zoneOpen && group.kind === 'zone' && (
+                                <>
+                                  {renderStatusBucket(
+                                    `${zoneExpKey}:active`,
+                                    'Active',
+                                    group.active,
+                                    32,
+                                    'bg-green-50 hover:bg-green-100',
+                                    'bg-green-100',
+                                  )}
+                                  {renderStatusBucket(
+                                    `${zoneExpKey}:churned`,
+                                    'Churned',
+                                    group.churned,
+                                    32,
+                                    'bg-gray-100 hover:bg-gray-200',
+                                    'bg-gray-200',
+                                  )}
+                                </>
+                              )}
+                              {zoneOpen && group.kind === 'unassigned' && group.localities.map(loc => {
+                                const locExpKey = `loc:${zoneKey}:${loc.locality}`;
+                                const locOpen = isOpen(locExpKey);
+                                return (
+                                  <React.Fragment key={locExpKey}>
+                                    <tr
+                                      className="bg-slate-100 hover:bg-slate-200 cursor-pointer border-b"
+                                      onClick={() => toggleExpandedKey(locExpKey)}
+                                      data-testid={`locality-group-row-${loc.locality}`}
+                                    >
+                                      <td colSpan={13} className="py-1.5" style={{ paddingLeft: '32px' }}>
+                                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                                          {locOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                          <MapPin size={12} className="text-slate-600" />
+                                          <span>{loc.locality}</span>
+                                          <span className="text-[10px] font-medium text-slate-700 bg-white/80 px-1.5 py-0.5 rounded">
+                                            {loc.total} retailer{loc.total === 1 ? '' : 's'}
+                                          </span>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                    {locOpen && (
+                                      <>
+                                        {renderStatusBucket(
+                                          `${locExpKey}:active`,
+                                          'Active',
+                                          loc.active,
+                                          56,
+                                          'bg-green-50 hover:bg-green-100',
+                                          'bg-green-100',
+                                        )}
+                                        {renderStatusBucket(
+                                          `${locExpKey}:churned`,
+                                          'Churned',
+                                          loc.churned,
+                                          56,
+                                          'bg-gray-100 hover:bg-gray-200',
+                                          'bg-gray-200',
+                                        )}
+                                      </>
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
                             </React.Fragment>
                           );
                         });

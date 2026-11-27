@@ -1,5 +1,12 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 27, 2026) — User Management ▸ Retailer tab: nested zone / status groups + wider search
+- **Everything collapses by default**: every zone starts closed, so the admin first sees just the zone headers (colour-coded from the shared zone palette) with retailer counts.
+- **Active / Churned sub-groups per zone**: clicking a zone reveals an "Active" bucket (light green) and a "Churned" bucket (grey), each with its own expand chevron and count. Serial numbers reset inside each bucket.
+- **Unassigned → Locality → Active / Churned**: the Unassigned zone adds an intermediate level. Retailers are first grouped by their `area` (locality) in alphabetical order (with "No locality" last), and each locality then splits into Active / Churned.
+- **Search broadens to 4 fields**: shop name (`company_name`), owner name (`name`), mobile (`contact`) and locality (`area`). Placeholder updates on the Retailer tab. Any non-empty search auto-expands every matching group so results stay visible.
+- Implementation: a single `expandedKeys` map holds the expansion state for zone / status-bucket / locality / locality-status levels using keys like `zone:<zone>:active` and `loc:Unassigned:<loc>:churned`. No backend or data-model changes.
+
 ## Recent (Nov 27, 2026) — Product-wise P&L: real commission per line, popup ≡ row parity
 - **Shared helper `frontend/src/utils/productPnl.js`**: `buildAliasResolver`, `buildRejectionMaps`, `convertRejectionToPurchase`, `sumLineItems`, `computeProductMetrics`. The per-product row (`loadProductPnlData` + computeProductsPnl `useEffect`) AND the date-wise popup (`loadProductDetail`) now both go through these helpers, so the daily rows in the popup add up to the row they were opened from.
 - **Flat 20 % removed everywhere in the popup**: `loadProductDetail`, the per-customer sub-rows and the totals row no longer multiply `sales × 0.20` or print a hard-coded `(20 %)` label. Commission per day = sum of each line item's `item.commission`; commission % = commission / sales. Honours mixed retailer rates (15 % / 20 % / 0 %).

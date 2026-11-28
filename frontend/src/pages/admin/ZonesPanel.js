@@ -20,7 +20,7 @@ import { Card, CardContent } from '../../components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import {
   Plus, Edit, Trash2, Search, MapPin, ChevronDown, ChevronRight, X,
-  Check as CheckIcon,
+  Check as CheckIcon, RefreshCw,
 } from 'lucide-react';
 
 export default function ZonesPanel() {
@@ -257,14 +257,35 @@ export default function ZonesPanel() {
           <CardContent className="p-4">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-semibold text-gray-800">Zones</h3>
-              <Button
-                size="sm"
-                onClick={openCreateZone}
-                className="bg-emerald-600 hover:bg-emerald-700"
-                data-testid="zones-add-btn"
-              >
-                <Plus size={14} className="mr-1" /> Add Zone
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      const res = await api.post('/api/master-localities/sync-retailer-zones');
+                      toast.success(`${res.data?.updated ?? 0} retailer${res.data?.updated === 1 ? '' : 's'} re-synced.`);
+                      await loadAll();
+                    } catch (e) {
+                      console.error('sync failed', e);
+                      toast.error('Could not sync retailer zones.');
+                    }
+                  }}
+                  className="border-blue-300 text-blue-700 hover:bg-blue-50"
+                  data-testid="zones-sync-retailers-btn"
+                  title="Reapply the current zone from every retailer's locality in one click"
+                >
+                  <RefreshCw size={14} className="mr-1" /> Sync Retailer Zones
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={openCreateZone}
+                  className="bg-emerald-600 hover:bg-emerald-700"
+                  data-testid="zones-add-btn"
+                >
+                  <Plus size={14} className="mr-1" /> Add Zone
+                </Button>
+              </div>
             </div>
             {loading ? (
               <div className="py-8 text-center text-gray-400 text-sm">Loading zones…</div>

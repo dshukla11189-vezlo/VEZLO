@@ -145,14 +145,66 @@ def _require_admin_or_staff(user: dict):
 
 async def _resync_retailer_zones_for_locality_names(locality_names, new_zone_name: Optional[str]):
     """Update `zone` on every retailer whose `area` matches any of the given
-    locality names. Pass new_zone_name='' or None to clear."""
+    locality names (case-insensitive). Pass new_zone_name='' or None to clear.
+
+    Match is case-insensitive via regex because historically retailer `area`
+    was free-text and admins typed names with inconsistent casing / spacing;
+    we still want their zone to track the master locality.
+    """
     if not locality_names:
         return 0
+    patterns = [
+        {"area": {"$regex": f"^{_regex_escape(n)}$", "$options": "i"}}
+        for n in locality_names if n
+    ]
+    if not patterns:
+        return 0
     res = await db.users.update_many(
-        {"role": "retailer", "area": {"$in": list(locality_names)}},
+        {"role": "retailer", "$or": patterns},
         {"$set": {"zone": (new_zone_name or "")}},
     )
     return res.modified_count
+
+
+async def _backfill_all_retailer_zones_from_master():
+    """Walk every master locality and make sure every retailer whose `area`
+    matches that locality has the locality's current zone on their record.
+    Runs once on bootstrap and whenever an admin hits the sync endpoint.
+    """
+    localities = await db.master_localities.find({}, {"_id": 0, "name": 1, "zone_id": 1}).to_list(5000)
+    if not localities:
+        return 0
+    zone_ids = [l["zone_id"] for l in localities if l.get("zone_id")]
+    zone_name_by_id: dict = {}
+    if zone_ids:
+        zones = await db.zones.find({"id": {"$in": zone_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(zone_ids))
+        zone_name_by_id = {z["id"]: z["name"] for z in zones}
+    # Group localities by target zone_name so we fire fewer update_manys.
+    buckets: dict = {}
+    for l in localities:
+        zone_name = zone_name_by_id.get(l.get("zone_id")) if l.get("zone_id") else ""
+        buckets.setdefault(zone_name or "", []).append(l["name"])
+    total = 0
+    for zone_name, names in buckets.items():
+        total += await _resync_retailer_zones_for_locality_names(names, zone_name)
+    return total
+
+
+# Guard so the opportunistic sweep from GET /master-localities only runs
+# once per process, not on every request.
+_retailer_zones_backfilled_once = False
+
+
+async def _ensure_retailer_zones_backfilled():
+    global _retailer_zones_backfilled_once
+    if _retailer_zones_backfilled_once:
+        return 0
+    _retailer_zones_backfilled_once = True
+    try:
+        return await _backfill_all_retailer_zones_from_master()
+    except Exception:  # pragma: no cover - never let backfill break list
+        logger.exception("retailer zone backfill failed")
+        return 0
 
 
 # ---------- master localities ----------
@@ -161,6 +213,11 @@ async def list_master_localities(current_user: dict = Depends(get_current_user))
     """Return every master locality + the zone it currently belongs to."""
     _require_admin_or_staff(current_user)
     await _ensure_seeded()
+    # Opportunistic backfill: once per process, make sure every retailer's
+    # `zone` reflects its locality's current zone (case-insensitive match).
+    # Historical data may have had free-text areas with casing drift, so a
+    # one-time sweep fixes shops that are stuck on a blank zone.
+    await _ensure_retailer_zones_backfilled()
 
     localities = await db.master_localities.find(
         {}, {"_id": 0}
@@ -175,6 +232,22 @@ async def list_master_localities(current_user: dict = Depends(get_current_user))
     for loc in localities:
         loc["zone_name"] = zones.get(loc.get("zone_id")) if loc.get("zone_id") else None
     return localities
+
+
+@router.post("/master-localities/sync-retailer-zones")
+async def sync_all_retailer_zones(current_user: dict = Depends(get_current_user)):
+    """One-shot admin tool: for every master locality, set the `zone` field
+    on every retailer whose `area` matches that locality (case-insensitive)
+    to the locality's current zone name. Clears `zone` for retailers whose
+    locality is detached. Safe to run repeatedly.
+
+    Used when retailers show a blank zone even though their area is mapped
+    to a zone (user ask, Nov 2026).
+    """
+    _require_admin_or_staff(current_user)
+    await _ensure_seeded()
+    modified = await _backfill_all_retailer_zones_from_master()
+    return {"updated": modified}
 
 
 @router.post("/master-localities")

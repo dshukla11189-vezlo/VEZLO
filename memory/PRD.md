@@ -1,5 +1,13 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 28, 2026) — Field Team modal: segregate by "next-day indent" + Created By, drop Upfront/Comm
+- **Backend (`backend/routes/users.py`)**: `GET /api/retailers-by-category/{category}` now attaches `next_order_date` and `next_order_created_by` to **every** bucket's rows (previously only `new`). Same bulk indent + creator lookup; one extra `retailer_indents` query capped by `retailer_ids`.
+- **Frontend (`frontend/src/pages/field_team/Dashboard.js`)**: clicking any Live / New / Onboarded-Not-Live / Dormant / Churned card now fetches the enriched list for that bucket. The modal body:
+  (a) splits retailers into a green **"With indent for tomorrow (N)"** section and an amber **"Without indent for tomorrow (N)"** section using IST tomorrow;
+  (b) shows **"Created By: <name>"** under each shop that has a tomorrow indent (admin / field team / retailer / auto — resolved on the server by `created_by_role` + user lookup);
+  (c) drops the "100% Upfront · 20% Comm." line from every row.
+- Validated live: posted a tomorrow indent for Jai Bhawani Traders (one of Ayaz's dormant shops) → modal showed `WITH INDENT FOR TOMORROW (1) · Jai Bhawani Traders Mundhwa · Created By: Admin User · ₹36,108` above `WITHOUT INDENT FOR TOMORROW (53)`. Indent deleted after screenshot.
+
 ## Recent (Nov 28, 2026) — Old Leads block portal login + mandatory churn remark
 - **Old Leads auto-flip + login block**: `/api/retailer-stats` now auto-marks every retailer currently in the `old_leads` bucket as `status: "old_leads"` (once, guarded by `auto_old_leads_marked`). `classify_retailer_lifecycle` short-circuits on that status so counts stay stable. `POST /api/auth/login` blocks retailer accounts with `status == "old_leads"` returning the exact message `"Account Blocked. Contact Vezlo team at below details:\nemail: vezlofreshtech@gmail.com\nnumber: 9987919966"`.
 - **Admin reactivation**: status dropdown now has Active / Old Leads / Churned. Changing an Old Leads retailer back to Active clears the auto flag's effect (`old_leads_reactivated_at` recorded) — subsequent `/api/retailer-stats` calls honour the admin's decision and never re-flip.

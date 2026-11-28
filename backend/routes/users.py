@@ -752,11 +752,14 @@ async def get_retailers_by_category(
             if ft.get("email"):
                 field_team_name_map[ft["email"]] = display
 
-    # "New" retailers get two extra columns in the UI: the date of the next
-    # upcoming indent and who created it. Compute them in bulk so the modal
-    # never blocks on per-retailer lookups.
+    # Compute the next upcoming indent per retailer (date + creator display
+    # name) so the field team modal can segregate shops by "has an indent
+    # for the next day" and show who created it (admin / field team /
+    # retailer / auto).  Previously only the "New" bucket got this info —
+    # field team needs it for every bucket (Live / Dormant / Churned / ...)
+    # per user ask, Nov 2026.
     next_order_by_rid: dict = {}
-    if category == "new" and retailer_ids:
+    if retailer_ids:
         today_iso = today.isoformat()
         indents = await db.retailer_indents.find(
             {
@@ -851,11 +854,11 @@ async def get_retailers_by_category(
             "commission_percentage": r.get("commission_percentage", 0),
             "assigned_to": assigned_display,
         }
-        # Attach next-order metadata for the New Retailers modal columns.
-        if category == "new":
-            info = next_order_by_rid.get(r["id"])
-            row["next_order_date"] = info["indent_date"] if info else None
-            row["next_order_created_by"] = info["created_by_name"] if info else None
+        # Attach next-order metadata to every row (admin modals + field
+        # team modal both segregate by "has indent for the next day").
+        info = next_order_by_rid.get(r["id"])
+        row["next_order_date"] = info["indent_date"] if info else None
+        row["next_order_created_by"] = info["created_by_name"] if info else None
         out.append(row)
 
     out.sort(key=lambda x: (x["zone"], (x["name"] or "").lower()))

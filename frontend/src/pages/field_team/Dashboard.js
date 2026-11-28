@@ -1825,24 +1825,22 @@ export default function FieldTeamDashboard() {
                   onClick={async () => {
                     setCategoryModalKey(cat.key);
                     setShowCategoryModal(true);
-                    // Fetch the enriched row shape (with next_order_date +
-                    // next_order_created_by) only for the "New" bucket - the
-                    // other buckets stay on the in-memory assignedRetailers
-                    // filter so the modal opens instantly.
-                    if (cat.key === 'new') {
-                      setCategoryModalLoading(true);
-                      try {
-                        const res = await api.get(`/api/retailers-by-category/${cat.key}`);
-                        const map = {};
-                        (res.data?.retailers || []).forEach(row => { map[row.id] = row; });
-                        setCategoryModalExtras(map);
-                      } catch (err) {
-                        console.error('Failed to load new-retailer details', err);
-                      } finally {
-                        setCategoryModalLoading(false);
-                      }
-                    } else {
+                    // Fetch enriched rows (incl. next_order_date and
+                    // next_order_created_by) for EVERY bucket so the modal
+                    // can segregate retailers by "has indent for tomorrow"
+                    // and show who created it (Admin / Field Team /
+                    // Retailer / Auto). User ask, Nov 2026.
+                    setCategoryModalLoading(true);
+                    try {
+                      const res = await api.get(`/api/retailers-by-category/${cat.key}`);
+                      const map = {};
+                      (res.data?.retailers || []).forEach(row => { map[row.id] = row; });
+                      setCategoryModalExtras(map);
+                    } catch (err) {
+                      console.error('Failed to load category details', err);
                       setCategoryModalExtras({});
+                    } finally {
+                      setCategoryModalLoading(false);
                     }
                   }}
                   data-testid={`ft-retailer-card-${cat.key}`}
@@ -3341,58 +3339,97 @@ export default function FieldTeamDashboard() {
               if (fullList.length === 0) {
                 return <p className="text-center text-gray-400 py-10 text-sm">No retailers in this category.</p>;
               }
-              if (cat?.key === 'new' && categoryModalLoading) {
+              if (categoryModalLoading) {
                 return (
                   <div className="flex items-center justify-center py-10">
                     <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-indigo-600"></div>
                   </div>
                 );
               }
-              return (
-                <div className="overflow-y-auto flex-1 divide-y">
-                  {fullList.map(r => {
-                    const extra = cat?.key === 'new' ? (categoryModalExtras[r.retailer_id] || null) : null;
-                    return (
-                    <button
-                      key={r.retailer_id}
-                      onClick={() => {
-                        setShowCategoryModal(false);
-                        handleViewRetailer(r.retailer_id);
-                      }}
-                      className="w-full flex items-start justify-between p-3 hover:bg-gray-50 text-left"
-                      data-testid={`ft-category-modal-row-${r.retailer_id}`}
-                    >
-                      <div className="min-w-0 pr-2">
-                        <p className="font-medium text-sm text-gray-800 truncate">{r.retailer_name}</p>
-                        <p className="text-[11px] text-gray-500">
-                          {r.upfront_percentage || 0}% Upfront · {r.commission_percentage || 0}% Comm.
-                        </p>
-                        {cat?.key === 'new' && (
-                          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
-                            <span>
-                              <span className="text-gray-500">Next Order:</span>{' '}
-                              {extra?.next_order_date ? (
-                                <span className="text-gray-700 font-medium">
-                                  {new Date(extra.next_order_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-                                </span>
-                              ) : (
-                                <span className="font-semibold text-red-600">Order Not Placed</span>
-                              )}
+
+              // Compute tomorrow in IST so the "next day" bucket matches the
+              // header card (Tomorrow (29 Nov) etc). Server returns indent
+              // dates as YYYY-MM-DD strings, so we compare strings.
+              const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+              const tomorrowIst = new Date(nowIst);
+              tomorrowIst.setDate(tomorrowIst.getDate() + 1);
+              const tomorrowIso = tomorrowIst.toISOString().slice(0, 10);
+
+              // Attach enriched data and split into two groups.
+              const enriched = fullList.map(r => ({
+                ...r,
+                extra: categoryModalExtras[r.retailer_id] || null,
+              }));
+              const withIndent = enriched.filter(r => r.extra?.next_order_date === tomorrowIso);
+              const withoutIndent = enriched.filter(r => r.extra?.next_order_date !== tomorrowIso);
+
+              const renderRow = (r) => (
+                <button
+                  key={r.retailer_id}
+                  onClick={() => {
+                    setShowCategoryModal(false);
+                    handleViewRetailer(r.retailer_id);
+                  }}
+                  className="w-full flex items-start justify-between p-3 hover:bg-gray-50 text-left"
+                  data-testid={`ft-category-modal-row-${r.retailer_id}`}
+                >
+                  <div className="min-w-0 pr-2">
+                    <p className="font-medium text-sm text-gray-800 truncate">{r.retailer_name}</p>
+                    {r.extra?.next_order_created_by && r.extra?.next_order_date && (
+                      <p className="text-[11px] text-gray-600 mt-0.5">
+                        <span className="text-gray-500">Created By:</span>{' '}
+                        <span className="text-gray-700 font-medium">{r.extra.next_order_created_by}</span>
+                        {r.extra.next_order_date !== tomorrowIso && (
+                          <>
+                            <span className="mx-1 text-gray-400">·</span>
+                            <span className="text-gray-500">For</span>{' '}
+                            <span className="text-gray-700">
+                              {new Date(r.extra.next_order_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
                             </span>
-                            <span>
-                              <span className="text-gray-500">Created By:</span>{' '}
-                              <span className="text-gray-700">{extra?.next_order_created_by || '-'}</span>
-                            </span>
-                          </div>
+                          </>
                         )}
-                      </div>
-                      <div className="text-right ml-2 flex-shrink-0">
-                        <p className="text-xs text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
-                        <p className="text-[10px] text-gray-400">Payable Now</p>
-                      </div>
-                    </button>
-                    );
-                  })}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right ml-2 flex-shrink-0">
+                    <p className="text-xs text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
+                    <p className="text-[10px] text-gray-400">Payable Now</p>
+                  </div>
+                </button>
+              );
+
+              // Shared section header: coloured strip with count.
+              const SectionHeader = ({ bg, color, label, count }) => (
+                <div className={`sticky top-0 z-10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide ${bg} ${color}`}>
+                  {label} ({count})
+                </div>
+              );
+
+              return (
+                <div className="overflow-y-auto flex-1">
+                  <SectionHeader
+                    bg="bg-emerald-50"
+                    color="text-emerald-700"
+                    label="With indent for tomorrow"
+                    count={withIndent.length}
+                  />
+                  {withIndent.length === 0 ? (
+                    <p className="text-center text-gray-400 py-3 text-xs italic">None yet.</p>
+                  ) : (
+                    <div className="divide-y">{withIndent.map(renderRow)}</div>
+                  )}
+
+                  <SectionHeader
+                    bg="bg-amber-50"
+                    color="text-amber-700"
+                    label="Without indent for tomorrow"
+                    count={withoutIndent.length}
+                  />
+                  {withoutIndent.length === 0 ? (
+                    <p className="text-center text-gray-400 py-3 text-xs italic">All caught up.</p>
+                  ) : (
+                    <div className="divide-y">{withoutIndent.map(renderRow)}</div>
+                  )}
                 </div>
               );
             })()}

@@ -130,6 +130,10 @@ async def get_field_team_portfolio_summary(
             "onboarded_not_live": 0,
             "old_leads": 0,
             "pending_to_go_live": 0,
+            "tomorrow_indents_by_bucket": {
+                "live": 0, "new": 0, "dormant": 0,
+                "onboarded_not_live": 0, "old_leads": 0, "churned": 0, "total": 0,
+            },
             "summary": {
                 "total_outstanding": 0,
                 "immediately_payable": 0,
@@ -311,6 +315,27 @@ async def get_field_team_portfolio_summary(
     for row in retailer_summaries:
         row["bucket"] = bucket_by_rid.get(row["retailer_id"], "onboarded_not_live")
 
+    # Tomorrow indent counts per bucket so the FT cards + bottom list + side
+    # menu can show "X/Y indents for tomorrow" (user ask, Nov 2026).
+    tomorrow_iso = (today_ist + timedelta(days=1)).isoformat()
+    tomorrow_rids = set(await db.retailer_indents.distinct(
+        "retailer_id",
+        {
+            "retailer_id": {"$in": retailer_ids},
+            "indent_date": tomorrow_iso,
+            "status": {"$ne": "cancelled"},
+        },
+    ))
+    tomorrow_counts = {k: 0 for k in RETAILER_LIFECYCLE_CATEGORIES}
+    for rid in tomorrow_rids:
+        b = bucket_by_rid.get(rid)
+        if b:
+            tomorrow_counts[b] += 1
+    # Flag each retailer summary with has_tomorrow_indent so the bottom list
+    # and side menu can show a "✓" per retailer when expanded.
+    for row in retailer_summaries:
+        row["has_tomorrow_indent"] = row["retailer_id"] in tomorrow_rids
+
     active_count = sum(1 for r in retailers if (r.get("status") or "active").lower() != "churned")
     churned_count = len(retailers) - active_count
     pending_to_go_live = lifecycle_counts["onboarded_not_live"]
@@ -326,6 +351,16 @@ async def get_field_team_portfolio_summary(
         "old_leads": lifecycle_counts["old_leads"],
         "churned_retailers": churned_count,
         "pending_to_go_live": pending_to_go_live,
+        # "X/Y indents for tomorrow" per bucket (user ask, Nov 2026).
+        "tomorrow_indents_by_bucket": {
+            "live": tomorrow_counts["live"],
+            "new": tomorrow_counts["new"],
+            "dormant": tomorrow_counts["dormant"],
+            "onboarded_not_live": tomorrow_counts["onboarded_not_live"],
+            "old_leads": tomorrow_counts["old_leads"],
+            "churned": tomorrow_counts["churned"],
+            "total": sum(tomorrow_counts.values()),
+        },
         "summary": {
             "total_outstanding": round(total_outstanding, 2),
             "immediately_payable": round(total_immediately_payable, 2),

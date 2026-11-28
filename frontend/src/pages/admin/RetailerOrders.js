@@ -39,7 +39,7 @@ import { resolveVariantWeight } from '../../utils/variantWeight';
 // Kept outside the page component so it is stable across parent re-renders
 // (otherwise Playwright and users clicking the sub-links can race against
 // React remounting these buttons every render).
-const RetailerStatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, value, sub, onClick, titleTooltip, testId, footer }) => (
+const RetailerStatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, value, sub, onClick, titleTooltip, testId, footer, tomorrowIndentCount }) => (
   <Card
     className={`${bg} ${border} ${onClick ? 'cursor-pointer hover:ring-2 hover:ring-offset-0 hover:ring-current transition' : ''}`}
     onClick={onClick}
@@ -65,6 +65,15 @@ const RetailerStatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, valu
         {value ?? 0}
       </p>
       {sub && <p className="text-[9px] text-gray-500 mt-0.5 truncate">{sub}</p>}
+      {Number.isFinite(tomorrowIndentCount) && (value ?? 0) > 0 && (
+        <p
+          className="text-[9px] text-gray-600 mt-0.5 truncate"
+          data-testid={`${testId}-tomorrow-indent`}
+        >
+          <span className={`font-semibold ${iconColor}`}>{tomorrowIndentCount}</span>
+          <span className="text-gray-500">/{value} indents for tomorrow</span>
+        </p>
+      )}
       {footer && <div className="mt-0.5">{footer}</div>}
     </CardContent>
   </Card>
@@ -12150,6 +12159,7 @@ export default function RetailerOrders() {
               Icon={Activity} value={retailerStats.live_retailers}
               titleTooltip="Active retailers who had at least one delivery in the last 15 days"
               onClick={() => openCategoryModal('live')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.live}
             />
             <RetailerStatCard
               testId="retailer-card-new"
@@ -12158,6 +12168,7 @@ export default function RetailerOrders() {
               Icon={Sparkles} value={retailerStats.new_retailers}
               titleTooltip="Active retailers onboarded in the last 15 days with at least one delivery"
               onClick={() => openCategoryModal('new')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.new}
             />
             <RetailerStatCard
               testId="retailer-card-onboarded-not-live"
@@ -12166,6 +12177,7 @@ export default function RetailerOrders() {
               Icon={UserPlus} value={retailerStats.onboarded_not_live}
               titleTooltip="Onboarded in the last 15 days but no orders yet"
               onClick={() => openCategoryModal('onboarded_not_live')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.onboarded_not_live}
             />
             <RetailerStatCard
               testId="retailer-card-dormant"
@@ -12174,6 +12186,7 @@ export default function RetailerOrders() {
               Icon={Moon} value={retailerStats.dormant_retailers}
               titleTooltip="Delivered before but nothing in the last 15 days"
               onClick={() => openCategoryModal('dormant')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.dormant}
               footer={<RetailerMovedLinks bucket="dormant" color="text-amber-700" onOpen={setRecentTransitionModal} />}
             />
             <RetailerStatCard
@@ -12183,6 +12196,7 @@ export default function RetailerOrders() {
               Icon={History} value={retailerStats.old_leads}
               titleTooltip="Onboarded more than 15 days ago and no orders yet"
               onClick={() => openCategoryModal('old_leads')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.old_leads}
               footer={<RetailerMovedLinks bucket="old_leads" color="text-orange-700" onOpen={setRecentTransitionModal} />}
             />
             <RetailerStatCard
@@ -12191,12 +12205,14 @@ export default function RetailerOrders() {
               labelText="Churned" iconBg="bg-gray-200" iconColor="text-gray-700"
               Icon={UserX} value={retailerStats.churned_retailers}
               onClick={() => openCategoryModal('churned')}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.churned}
             />
             <RetailerStatCard
               testId="retailer-card-total"
               bg="bg-blue-50" border="border-blue-200"
               labelText="Total" iconBg="bg-blue-100" iconColor="text-blue-700"
               Icon={Users} value={retailerStats.total_onboarded}
+              tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.total}
             />
           </div>
         )}
@@ -25770,6 +25786,10 @@ export default function RetailerOrders() {
                 )
               : categoryModalRetailers;
 
+            // Compute tomorrow in IST so the "with indent for tomorrow"
+            // count uses the same cut-off as the server.
+            const tomorrowIso = getISTDateWithOffset(1);
+
             // Group by zone
             const zoneOrder = ['Pune East', 'Pune East 1', 'Pune East 2', 'Pune South', 'Pune South 1', 'Pune West', 'Unassigned'];
             const byZone = new Map();
@@ -25792,6 +25812,7 @@ export default function RetailerOrders() {
                 {zones.map(z => {
                   const list = byZone.get(z);
                   const expanded = searchActive ? true : !!categoryZoneExpanded[z];
+                  const withTomorrow = list.filter(r => r.next_order_date === tomorrowIso).length;
                   return (
                     <div key={z} className="border rounded" data-testid={`category-zone-${z.replace(/\s+/g,'-')}`}>
                       <button
@@ -25804,6 +25825,12 @@ export default function RetailerOrders() {
                           {z}
                           <span className="text-[11px] bg-white text-gray-700 border px-1.5 py-0.5 rounded-full">{list.length}</span>
                         </span>
+                        <span
+                          className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          data-testid={`category-zone-${z.replace(/\s+/g,'-')}-tomorrow`}
+                        >
+                          <span className="font-bold">{withTomorrow}</span>/{list.length} indents for tomorrow
+                        </span>
                       </button>
                       {expanded && (
                         <table className="w-full text-xs">
@@ -25813,35 +25840,36 @@ export default function RetailerOrders() {
                               <th className="p-2 text-left">Name</th>
                               <th className="p-2 text-left">Area</th>
                               <th className="p-2 text-left">Assigned To</th>
-                              {categoryModalKey === 'new' && (
-                                <>
-                                  <th className="p-2 text-left">Next Order Date</th>
-                                  <th className="p-2 text-left">Order Created By</th>
-                                </>
-                              )}
+                              <th className="p-2 text-left">Tomorrow Indent</th>
+                              <th className="p-2 text-left">Created By</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {list.map((r, idx) => (
-                              <tr key={r.id} className="border-t hover:bg-blue-50">
-                                <td className="p-2 text-gray-500">{idx + 1}</td>
-                                <td className="p-2 font-medium text-gray-800">{r.name}</td>
-                                <td className="p-2 text-gray-600">{r.area || '-'}</td>
-                                <td className="p-2 text-gray-600">{r.assigned_to || '-'}</td>
-                                {categoryModalKey === 'new' && (
-                                  <>
-                                    <td className="p-2">
-                                      {r.next_order_date ? (
-                                        <span className="text-gray-700">{formatDate(r.next_order_date)}</span>
-                                      ) : (
-                                        <span className="font-semibold text-red-600">Order Not Placed</span>
-                                      )}
-                                    </td>
-                                    <td className="p-2 text-gray-600">{r.next_order_created_by || '-'}</td>
-                                  </>
-                                )}
-                              </tr>
-                            ))}
+                            {list.map((r, idx) => {
+                              const hasTomorrow = r.next_order_date === tomorrowIso;
+                              return (
+                                <tr key={r.id} className="border-t hover:bg-blue-50">
+                                  <td className="p-2 text-gray-500">{idx + 1}</td>
+                                  <td className="p-2 font-medium text-gray-800">{r.name}</td>
+                                  <td className="p-2 text-gray-600">{r.area || '-'}</td>
+                                  <td className="p-2 text-gray-600">{r.assigned_to || '-'}</td>
+                                  <td className="p-2">
+                                    {hasTomorrow ? (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[10px] font-semibold">
+                                        <Check size={10} /> Yes
+                                      </span>
+                                    ) : r.next_order_date ? (
+                                      <span className="text-gray-600 text-[11px]">
+                                        {formatDate(r.next_order_date)}
+                                      </span>
+                                    ) : (
+                                      <span className="font-semibold text-red-600">Not placed</span>
+                                    )}
+                                  </td>
+                                  <td className="p-2 text-gray-700">{r.next_order_created_by || '-'}</td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       )}

@@ -1587,6 +1587,7 @@ export default function FieldTeamDashboard() {
                 if (list.length === 0 && !sideMenuSearch) return null;
                 if (list.length === 0 && sideMenuSearch) return null;
                 const expanded = sideMenuSearch ? true : !!sideMenuCategoryOpen[cat.key];
+                const withTomorrow = list.filter(r => r.has_tomorrow_indent).length;
                 return (
                   <div key={cat.key} className="px-2">
                     <button
@@ -1595,11 +1596,19 @@ export default function FieldTeamDashboard() {
                       className={`w-full flex items-center justify-between px-3 py-2 rounded ${cat.bgSoft} mb-1`}
                       data-testid={`side-menu-cat-toggle-${cat.key}`}
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2 min-w-0">
                         {expanded ? <ChevronDown size={12} className={cat.textMuted} /> : <ChevronUp size={12} className={cat.textMuted} />}
-                        <span className={`text-xs font-semibold ${cat.text}`}>{cat.label}</span>
+                        <span className={`text-xs font-semibold ${cat.text} truncate`}>{cat.label}</span>
                       </span>
-                      <span className={`text-[10px] ${cat.text} bg-white/80 px-1.5 py-0.5 rounded-full`}>{list.length}</span>
+                      <span className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`text-[9px] ${cat.text} bg-white/80 px-1.5 py-0.5 rounded-full`}
+                          title="With indent for tomorrow / Total"
+                          data-testid={`side-menu-cat-tomorrow-${cat.key}`}
+                        >
+                          <span className="font-bold">{withTomorrow}</span>/{list.length}
+                        </span>
+                      </span>
                     </button>
                     {expanded && list.map(r => (
                       <button
@@ -1615,7 +1624,19 @@ export default function FieldTeamDashboard() {
                         }`}
                       >
                         <ShoppingCart size={16} />
-                        <span className="font-medium text-xs truncate">{r.retailer_name}</span>
+                        <span className="font-medium text-xs truncate flex-1">{r.retailer_name}</span>
+                        {r.has_tomorrow_indent && (
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded-full font-semibold ${
+                              viewMode === r.retailer_id
+                                ? 'bg-emerald-200 text-emerald-900'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                            title="Indent placed for tomorrow"
+                          >
+                            Tmrw
+                          </span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -1818,6 +1839,7 @@ export default function FieldTeamDashboard() {
             {LIFECYCLE_CATEGORIES.map(cat => {
               const Icon = LIFECYCLE_ICON_MAP[cat.icon] || UserPlus;
               const value = portfolioSummary?.[`${cat.key}_retailers`] ?? portfolioSummary?.[cat.key] ?? 0;
+              const tomorrowCount = portfolioSummary?.tomorrow_indents_by_bucket?.[cat.key];
               return (
                 <Card
                   key={cat.key}
@@ -1853,6 +1875,15 @@ export default function FieldTeamDashboard() {
                       <div className="min-w-0">
                         <p className={`text-[9px] ${cat.textMuted} font-medium uppercase truncate`}>{cat.shortLabel}</p>
                         <p className={`text-base font-bold ${cat.text} underline decoration-dotted`}>{value}</p>
+                        {Number.isFinite(tomorrowCount) && value > 0 && (
+                          <p
+                            className={`text-[9px] ${cat.textMuted} truncate`}
+                            data-testid={`ft-retailer-card-${cat.key}-tomorrow`}
+                          >
+                            <span className={`font-semibold ${cat.text}`}>{tomorrowCount}</span>
+                            <span>/{value} indents for tomorrow</span>
+                          </p>
+                        )}
                         <p className={`text-[9px] ${cat.textMuted} truncate`}>{cat.help}</p>
                       </div>
                     </div>
@@ -2183,6 +2214,7 @@ export default function FieldTeamDashboard() {
                 // When the user is searching, auto-expand every group that has
                 // at least one match. Otherwise honour the manual toggle state.
                 const expanded = searchTerm ? true : !!listCategoryOpen[cat.key];
+                const withTomorrow = list.filter(r => r.has_tomorrow_indent).length;
                 return (
                   <div key={cat.key} className={`rounded-lg border ${cat.border} overflow-hidden`} data-testid={`ft-list-group-${cat.key}`}>
                     <button
@@ -2191,13 +2223,21 @@ export default function FieldTeamDashboard() {
                       className={`w-full flex items-center justify-between px-3 py-2 ${cat.bgSoft} hover:brightness-95 transition`}
                       data-testid={`ft-list-group-toggle-${cat.key}`}
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2 min-w-0">
                         {expanded ? <ChevronDown size={14} className={cat.textMuted} /> : <ChevronUp size={14} className={cat.textMuted} />}
                         <span className={`w-2 h-2 rounded-full ${cat.dot}`} />
                         <span className={`text-sm font-semibold ${cat.text}`}>{cat.label}</span>
-                        <span className={`text-[10px] ${cat.textMuted}`}>{cat.help}</span>
+                        <span className={`text-[10px] ${cat.textMuted} truncate hidden sm:inline`}>{cat.help}</span>
                       </span>
-                      <span className={`text-xs ${cat.text} bg-white/70 px-2 py-0.5 rounded-full`}>{list.length}</span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-full bg-white/80 ${cat.text}`}
+                          title="With indent for tomorrow / Total"
+                          data-testid={`ft-list-group-tomorrow-${cat.key}`}
+                        >
+                          <span className="font-bold">{withTomorrow}</span>/{list.length} for tomorrow
+                        </span>
+                      </span>
                     </button>
                     {expanded && (
                       <div className="space-y-2 p-2 bg-white">
@@ -2219,8 +2259,17 @@ export default function FieldTeamDashboard() {
                         }`}
                       />
                       <div>
-                        <h3 className="font-semibold text-gray-800">
-                          {retailer.retailer_name}
+                        <h3 className="font-semibold text-gray-800 flex items-center gap-2">
+                          <span>{retailer.retailer_name}</span>
+                          {retailer.has_tomorrow_indent && (
+                            <span
+                              className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold"
+                              title="Indent placed for tomorrow"
+                              data-testid={`ft-retailer-tomorrow-${retailer.retailer_id}`}
+                            >
+                              Tmrw indent
+                            </span>
+                          )}
                         </h3>
                         <div className="flex items-center gap-4 text-xs text-gray-500 mt-1">
                           <span>{retailer.upfront_percentage}% Upfront</span>
@@ -3306,10 +3355,11 @@ export default function FieldTeamDashboard() {
 
         {/* Lifecycle-category modal (New / Dormant / Live / Onboarded-not-Live / Churned)
             Opened from any of the 6 retailer breakdown cards. Field team sees a
-            flat list filtered to their assigned retailers. */}
+            flat list filtered to their assigned retailers. Row design is kept
+            compact so more shops fit on screen (user ask, Nov 2026). */}
         <Dialog open={showCategoryModal} onOpenChange={setShowCategoryModal}>
-          <DialogContent className="max-w-lg max-h-[85vh] overflow-hidden flex flex-col">
-            <DialogHeader>
+          <DialogContent className="max-w-lg max-h-[85vh] overflow-hidden flex flex-col p-4">
+            <DialogHeader className="pb-2">
               {(() => {
                 const cat = LIFECYCLE_CATEGORIES.find(c => c.key === categoryModalKey);
                 const Icon = cat ? (LIFECYCLE_ICON_MAP[cat.icon] || UserPlus) : UserPlus;
@@ -3322,11 +3372,11 @@ export default function FieldTeamDashboard() {
                   : list;
                 return (
                   <>
-                    <DialogTitle className={`flex items-center gap-2 ${cat?.text || 'text-gray-700'}`}>
-                      <Icon size={20} />
+                    <DialogTitle className={`flex items-center gap-2 text-base ${cat?.text || 'text-gray-700'}`}>
+                      <Icon size={16} />
                       {cat ? cat.shortLabel : 'Retailers'} ({fullList.length})
                     </DialogTitle>
-                    {cat && <p className="text-xs text-gray-500 mt-1">{cat.help}</p>}
+                    {cat && <p className="text-[11px] text-gray-500 mt-0.5">{cat.help}</p>}
                   </>
                 );
               })()}
@@ -3370,18 +3420,19 @@ export default function FieldTeamDashboard() {
                     setShowCategoryModal(false);
                     handleViewRetailer(r.retailer_id);
                   }}
-                  className="w-full flex items-start justify-between p-3 hover:bg-gray-50 text-left"
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 hover:bg-gray-50 text-left"
                   data-testid={`ft-category-modal-row-${r.retailer_id}`}
                 >
-                  <div className="min-w-0 pr-2">
-                    <p className="font-medium text-sm text-gray-800 truncate">{r.retailer_name}</p>
+                  <div className="min-w-0 pr-2 flex-1">
+                    <p className="font-medium text-[13px] text-gray-800 truncate leading-tight">
+                      {r.retailer_name}
+                    </p>
                     {r.extra?.next_order_created_by && r.extra?.next_order_date && (
-                      <p className="text-[11px] text-gray-600 mt-0.5">
-                        <span className="text-gray-500">Created By:</span>{' '}
-                        <span className="text-gray-700 font-medium">{r.extra.next_order_created_by}</span>
+                      <p className="text-[10px] text-gray-500 leading-tight truncate">
+                        Created By: <span className="text-gray-700 font-medium">{r.extra.next_order_created_by}</span>
                         {r.extra.next_order_date !== tomorrowIso && (
                           <>
-                            <span className="mx-1 text-gray-400">·</span>
+                            {' · '}
                             <span className="text-gray-500">For</span>{' '}
                             <span className="text-gray-700">
                               {new Date(r.extra.next_order_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
@@ -3391,16 +3442,17 @@ export default function FieldTeamDashboard() {
                       </p>
                     )}
                   </div>
-                  <div className="text-right ml-2 flex-shrink-0">
-                    <p className="text-xs text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
-                    <p className="text-[10px] text-gray-400">Payable Now</p>
+                  <div className="text-right ml-2 flex-shrink-0 leading-tight">
+                    <p className="text-[11px] text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
                   </div>
                 </button>
               );
 
-              // Shared section header: coloured strip with count.
+              // Shared section header: coloured strip with count — compact.
               const SectionHeader = ({ bg, color, label, count }) => (
-                <div className={`sticky top-0 z-10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide ${bg} ${color}`}>
+                <div
+                  className={`sticky top-0 z-10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${bg} ${color}`}
+                >
                   {label} ({count})
                 </div>
               );
@@ -3414,7 +3466,7 @@ export default function FieldTeamDashboard() {
                     count={withIndent.length}
                   />
                   {withIndent.length === 0 ? (
-                    <p className="text-center text-gray-400 py-3 text-xs italic">None yet.</p>
+                    <p className="text-center text-gray-400 py-2 text-[11px] italic">None yet.</p>
                   ) : (
                     <div className="divide-y">{withIndent.map(renderRow)}</div>
                   )}
@@ -3426,7 +3478,7 @@ export default function FieldTeamDashboard() {
                     count={withoutIndent.length}
                   />
                   {withoutIndent.length === 0 ? (
-                    <p className="text-center text-gray-400 py-3 text-xs italic">All caught up.</p>
+                    <p className="text-center text-gray-400 py-2 text-[11px] italic">All caught up.</p>
                   ) : (
                     <div className="divide-y">{withoutIndent.map(renderRow)}</div>
                   )}

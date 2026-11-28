@@ -617,8 +617,9 @@ export default function UserManagement() {
             that moved into the bucket within that window. */}
         {filterRole === 'retailer' && retailerStats && (() => {
           // Shared card — tight padding, icon + label on top, big number,
-          // optional footer area for sub-links.
-          const StatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, value, footer, titleTooltip, testId }) => (
+          // optional footer area for sub-links, and a per-bucket "X/Y
+          // indents for tomorrow" chip (user ask, Nov 2026).
+          const StatCard = ({ bg, border, labelText, iconBg, iconColor, Icon, value, footer, titleTooltip, testId, tomorrowIndentCount }) => (
             <Card className={`${bg} ${border}`} data-testid={testId}>
               <CardContent className="p-2.5">
                 <div className="flex items-center justify-between gap-1">
@@ -637,6 +638,12 @@ export default function UserManagement() {
                   )}
                 </div>
                 <p className={`text-2xl font-bold mt-1 ${iconColor}`}>{value ?? 0}</p>
+                {Number.isFinite(tomorrowIndentCount) && (value ?? 0) > 0 && (
+                  <p className="text-[9px] text-gray-600 mt-0.5 truncate" data-testid={`${testId}-tomorrow-indent`}>
+                    <span className={`font-semibold ${iconColor}`}>{tomorrowIndentCount}</span>
+                    <span className="text-gray-500">/{value} indents for tomorrow</span>
+                  </p>
+                )}
                 <div className="h-4 mt-0.5">{footer}</div>
               </CardContent>
             </Card>
@@ -671,6 +678,7 @@ export default function UserManagement() {
                 labelText="Live" iconBg="bg-emerald-100" iconColor="text-emerald-700"
                 Icon={Activity} value={retailerStats.live_retailers}
                 titleTooltip="Active retailers who had at least one delivery in the last 15 days"
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.live}
               />
               <StatCard
                 testId="stat-new"
@@ -678,6 +686,7 @@ export default function UserManagement() {
                 labelText="New" iconBg="bg-sky-100" iconColor="text-sky-700"
                 Icon={Sparkles} value={retailerStats.new_retailers}
                 titleTooltip="Active retailers onboarded in the last 15 days with at least one delivery"
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.new}
               />
               <StatCard
                 testId="stat-onboarded-not-live"
@@ -685,6 +694,7 @@ export default function UserManagement() {
                 labelText="Onboarded Not Live" iconBg="bg-indigo-100" iconColor="text-indigo-700"
                 Icon={UserPlus} value={retailerStats.onboarded_not_live}
                 titleTooltip="Onboarded in the last 15 days but no orders yet"
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.onboarded_not_live}
               />
               <StatCard
                 testId="stat-dormant"
@@ -692,6 +702,7 @@ export default function UserManagement() {
                 labelText="Dormant" iconBg="bg-amber-100" iconColor="text-amber-700"
                 Icon={Moon} value={retailerStats.dormant_retailers}
                 titleTooltip="Delivered before but nothing in the last 15 days"
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.dormant}
                 footer={<RecentLinks bucket="dormant" color="text-amber-700" />}
               />
               <StatCard
@@ -700,6 +711,7 @@ export default function UserManagement() {
                 labelText="Old Leads" iconBg="bg-orange-100" iconColor="text-orange-700"
                 Icon={History} value={retailerStats.old_leads}
                 titleTooltip="Onboarded more than 15 days ago and no orders yet"
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.old_leads}
                 footer={<RecentLinks bucket="old_leads" color="text-orange-700" />}
               />
               <StatCard
@@ -707,12 +719,14 @@ export default function UserManagement() {
                 bg="bg-gray-100" border="border-gray-300"
                 labelText="Churned" iconBg="bg-gray-200" iconColor="text-gray-700"
                 Icon={UserX} value={retailerStats.churned_retailers}
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.churned}
               />
               <StatCard
                 testId="stat-total"
                 bg="bg-blue-50" border="border-blue-200"
                 labelText="Total" iconBg="bg-blue-100" iconColor="text-blue-700"
                 Icon={Users} value={retailerStats.total_onboarded}
+                tomorrowIndentCount={retailerStats.tomorrow_indents_by_bucket?.total}
               />
             </div>
           );

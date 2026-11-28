@@ -40,6 +40,10 @@ export default function ZonesPanel() {
   const [newLocalityZoneId, setNewLocalityZoneId] = useState('');
   const [addingLocality, setAddingLocality] = useState(false);
   const [localitySearch, setLocalitySearch] = useState('');
+  // Locality edit modal (change its zone).
+  const [editLocality, setEditLocality] = useState(null);  // locality doc or null
+  const [editLocalityZoneId, setEditLocalityZoneId] = useState('');
+  const [savingLocality, setSavingLocality] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -161,6 +165,37 @@ export default function ZonesPanel() {
     } catch (e) {
       console.error('Failed to delete locality', e);
       toast.error(e?.response?.data?.detail || 'Could not delete locality.');
+    }
+  };
+
+  // Open the "change zone" modal for a locality.
+  const openEditLocality = (loc) => {
+    setEditLocality(loc);
+    setEditLocalityZoneId(loc.zone_id || '');
+  };
+
+  const saveEditLocality = async () => {
+    if (!editLocality) return;
+    setSavingLocality(true);
+    try {
+      // PUT accepts zone_id=null → unassign, zone_id=<id> → move, empty
+      // string → unassign per the backend contract.
+      await api.put(`/api/master-localities/${editLocality.id}`, {
+        zone_id: editLocalityZoneId || '',
+      });
+      const targetZone = zones.find(z => z.id === editLocalityZoneId);
+      toast.success(
+        targetZone
+          ? `"${editLocality.name}" moved to ${targetZone.name}. Retailers synced.`
+          : `"${editLocality.name}" is now unassigned. Retailers cleared.`
+      );
+      setEditLocality(null);
+      await loadAll();
+    } catch (e) {
+      console.error('Failed to update locality', e);
+      toast.error(e?.response?.data?.detail || 'Could not update locality.');
+    } finally {
+      setSavingLocality(false);
     }
   };
 
@@ -395,6 +430,18 @@ export default function ZonesPanel() {
                           <Button
                             variant="ghost"
                             size="sm"
+                            onClick={() => openEditLocality(loc)}
+                            className="h-6 w-6 p-0"
+                            data-testid={`locality-edit-${loc.id}`}
+                            title={`Change zone for ${loc.name}`}
+                          >
+                            <Edit size={12} className="text-blue-600" />
+                          </Button>
+                        </td>
+                        <td className="p-1 w-8">
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => deleteLocality(loc)}
                             className="h-6 w-6 p-0"
                             data-testid={`locality-delete-${loc.id}`}
@@ -523,6 +570,72 @@ export default function ZonesPanel() {
             >
               <CheckIcon size={14} className="mr-1" />
               {saving ? 'Saving…' : (editingZone ? 'Save changes' : 'Create zone')}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Locality "change zone" modal — admin can re-assign a single
+          locality to a different zone (or detach it). Saving triggers a
+          server-side retailer resync so every shop whose area matches gets
+          its zone updated in one shot. */}
+      <Dialog
+        open={!!editLocality}
+        onOpenChange={(open) => { if (!open && !savingLocality) setEditLocality(null); }}
+      >
+        <DialogContent className="max-w-md" data-testid="locality-edit-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Edit size={18} /> Edit Locality
+            </DialogTitle>
+          </DialogHeader>
+          {editLocality && (
+            <div className="space-y-4 py-2">
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">Locality</label>
+                <div className="px-3 py-2 bg-gray-50 border rounded font-medium text-gray-900">
+                  {editLocality.name}
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600 mb-1">Zone</label>
+                <select
+                  value={editLocalityZoneId}
+                  onChange={(e) => setEditLocalityZoneId(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+                  data-testid="locality-edit-zone-select"
+                >
+                  <option value="">— No zone (unassigned) —</option>
+                  {zones
+                    .slice()
+                    .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+                    .map(z => (
+                      <option key={z.id} value={z.id}>{z.name}</option>
+                    ))}
+                </select>
+                <p className="text-[11px] text-gray-500 mt-1">
+                  Changing the zone updates every retailer whose area is "{editLocality.name}" to match.
+                </p>
+              </div>
+            </div>
+          )}
+          <div className="flex items-center justify-end gap-2 pt-3 border-t">
+            <Button
+              variant="outline"
+              onClick={() => setEditLocality(null)}
+              disabled={savingLocality}
+              data-testid="locality-edit-cancel"
+            >
+              <X size={14} className="mr-1" /> Cancel
+            </Button>
+            <Button
+              onClick={saveEditLocality}
+              disabled={savingLocality}
+              className="bg-emerald-600 hover:bg-emerald-700"
+              data-testid="locality-edit-save"
+            >
+              <CheckIcon size={14} className="mr-1" />
+              {savingLocality ? 'Saving…' : 'Save'}
             </Button>
           </div>
         </DialogContent>

@@ -50,6 +50,17 @@ class LocalityCreate(BaseModel):
     zone_id: Optional[str] = None
 
 
+class LocalityUpdate(BaseModel):
+    """PUT /api/master-localities/{id}.
+    name=None   → no rename.
+    zone_id=""  → unassign (free locality from any zone).
+    zone_id=<id> → move locality into that zone.
+    zone_id=None → leave current zone untouched.
+    """
+    name: Optional[str] = None
+    zone_id: Optional[str] = None
+
+
 class ZoneCreate(BaseModel):
     name: str
     locality_ids: List[str] = []
@@ -203,6 +214,92 @@ async def create_master_locality(payload: LocalityCreate, current_user: dict = D
         await db.master_localities.insert_one(doc)
     doc.pop("_id", None)
     return doc
+
+
+@router.put("/master-localities/{locality_id}")
+async def update_master_locality(
+    locality_id: str,
+    payload: LocalityUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Rename a locality and/or move it to a different zone.
+
+    Keeping retailer rows in sync:
+    - On zone change (incl. clearing to no zone): every retailer whose `area`
+      matches this locality name gets their `zone` field updated to the new
+      zone's name (or cleared if detached).
+    - On rename: retailers still using the old `area` keep their current
+      zone (same name, different label on the locality) — we do not rewrite
+      `retailer.area` here because it is also used for free-text address
+      search; admins can bulk-edit retailers separately if needed.
+    """
+    _require_admin_or_staff(current_user)
+    loc = await db.master_localities.find_one({"id": locality_id})
+    if not loc:
+        raise HTTPException(status_code=404, detail="Locality not found.")
+
+    updates: dict = {}
+
+    # Rename handling (optional, with case-insensitive uniqueness).
+    if payload.name is not None:
+        new_name = _norm(payload.name)
+        if not new_name:
+            raise HTTPException(status_code=400, detail="Locality name cannot be empty.")
+        if new_name.lower() != (loc.get("name") or "").lower():
+            clash = await db.master_localities.find_one({
+                "id": {"$ne": locality_id},
+                "name": {"$regex": f"^{_regex_escape(new_name)}$", "$options": "i"},
+            })
+            if clash:
+                raise HTTPException(status_code=409, detail=f"Locality '{clash['name']}' already exists.")
+            updates["name"] = new_name
+    else:
+        new_name = loc.get("name") or ""
+
+    # Zone handling: None → untouched; "" → unassign; otherwise move.
+    zone_changed = False
+    new_zone_name = ""
+    if payload.zone_id is not None:
+        raw_zid = payload.zone_id.strip()
+        if raw_zid == "":
+            # Unassign
+            updates["zone_id"] = None
+            zone_changed = (loc.get("zone_id") is not None)
+        else:
+            zone = await db.zones.find_one({"id": raw_zid}, {"_id": 0, "id": 1, "name": 1})
+            if not zone:
+                raise HTTPException(status_code=400, detail="Zone not found.")
+            updates["zone_id"] = raw_zid
+            new_zone_name = zone["name"]
+            zone_changed = (loc.get("zone_id") != raw_zid)
+
+    if not updates:
+        # Nothing to update
+        out = dict(loc)
+        out.pop("_id", None)
+        return out
+
+    await db.master_localities.update_one({"id": locality_id}, {"$set": updates})
+
+    # Sync retailer zones if the zone owner moved.
+    if zone_changed:
+        sync_name = updates.get("name") or new_name
+        await _resync_retailer_zones_for_locality_names([sync_name], new_zone_name)
+        # If the locality was renamed AND moved, also clear retailers whose
+        # `area` is still the OLD name (they won't match the new locality any
+        # more). Not applicable here because we only touch retailers by
+        # current locality name — rename-only is handled below.
+
+    # If only renamed (no zone change) we rely on the retailers still using
+    # the old `area` string to keep whatever zone they already had — admins
+    # can retitle retailer areas separately. (Keeps the endpoint simple and
+    # predictable.)
+
+    out = dict(loc)
+    out.update(updates)
+    out.pop("_id", None)
+    return out
+
 
 
 @router.delete("/master-localities/{locality_id}")

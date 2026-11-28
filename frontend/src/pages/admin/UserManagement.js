@@ -81,6 +81,12 @@ export default function UserManagement() {
   const [recentTransitionModal, setRecentTransitionModal] = useState(null); // { bucket, days } | null
   const [recentTransitionRetailers, setRecentTransitionRetailers] = useState([]);
   const [loadingRecentTransitions, setLoadingRecentTransitions] = useState(false);
+  // Master localities feed the "Area" combobox when creating/editing a
+  // retailer, so only pre-approved localities can be picked (user ask, Nov
+  // 2026) and the Zone field auto-populates from the chosen locality.
+  const [masterLocalities, setMasterLocalities] = useState([]);
+  const [areaSearch, setAreaSearch] = useState('');
+  const [showAreaDropdown, setShowAreaDropdown] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -157,11 +163,21 @@ export default function UserManagement() {
     }
   }, [recentTransitionModal, loadRecentTransitions]);
 
+  const loadMasterLocalities = useCallback(async () => {
+    try {
+      const response = await api.get('/api/master-localities');
+      setMasterLocalities(response.data || []);
+    } catch (error) {
+      console.error('Failed to load master localities:', error);
+    }
+  }, []);
+
   useEffect(() => {
     loadUsers();
     loadAssignableUsers();
     loadRetailerStats();
-  }, [loadUsers, loadAssignableUsers, loadRetailerStats]);
+    loadMasterLocalities();
+  }, [loadUsers, loadAssignableUsers, loadRetailerStats, loadMasterLocalities]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -1300,14 +1316,74 @@ export default function UserManagement() {
                 {formData.role === 'retailer' && (
                   <>
                     <div className="grid grid-cols-3 gap-2">
-                      <div>
+                      {/* Area is now a searchable dropdown of master
+                          localities. Picking one auto-fills the zone (read
+                          only below). Only pre-approved localities can be
+                          selected — admins add new ones in Zones tab. */}
+                      <div className="relative">
                         <label className="block text-sm font-medium text-gray-700 mb-1">Area *</label>
                         <Input
-                          value={formData.area}
-                          onChange={(e) => setFormData(prev => ({ ...prev, area: e.target.value }))}
-                          placeholder="Area/Locality"
+                          value={showAreaDropdown ? areaSearch : (formData.area || '')}
+                          onChange={(e) => {
+                            setAreaSearch(e.target.value);
+                            setShowAreaDropdown(true);
+                          }}
+                          onFocus={() => { setAreaSearch(''); setShowAreaDropdown(true); }}
+                          onBlur={() => { setTimeout(() => setShowAreaDropdown(false), 150); }}
+                          placeholder="Search locality…"
                           data-testid="retailer-area-input"
+                          autoComplete="off"
                         />
+                        {showAreaDropdown && (
+                          <div
+                            className="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-300 rounded shadow-lg z-50 max-h-56 overflow-y-auto text-sm"
+                            data-testid="retailer-area-dropdown"
+                          >
+                            {(() => {
+                              const q = (areaSearch || '').trim().toLowerCase();
+                              const filtered = masterLocalities
+                                .filter(l => !q || (l.name || '').toLowerCase().includes(q))
+                                .slice()
+                                .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+                              if (filtered.length === 0) {
+                                return (
+                                  <div className="py-3 px-3 text-xs text-gray-500 italic">
+                                    No matching locality. Add it in the Zones tab first.
+                                  </div>
+                                );
+                              }
+                              return filtered.map(loc => (
+                                <button
+                                  key={loc.id}
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setFormData(prev => ({
+                                      ...prev,
+                                      area: loc.name,
+                                      zone: loc.zone_name || '',
+                                    }));
+                                    setAreaSearch('');
+                                    setShowAreaDropdown(false);
+                                  }}
+                                  className="w-full flex items-center justify-between px-3 py-1.5 text-left hover:bg-blue-50"
+                                  data-testid={`retailer-area-option-${loc.id}`}
+                                >
+                                  <span className="font-medium text-gray-900">{loc.name}</span>
+                                  {loc.zone_name ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 ml-2 shrink-0">
+                                      {loc.zone_name}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 ml-2 shrink-0">
+                                      Unassigned
+                                    </span>
+                                  )}
+                                </button>
+                              ));
+                            })()}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">City *</label>
@@ -1333,9 +1409,11 @@ export default function UserManagement() {
                         <label className="block text-sm font-medium text-gray-700 mb-1">Zone</label>
                         <Input
                           value={formData.zone}
-                          onChange={(e) => setFormData(prev => ({ ...prev, zone: e.target.value }))}
-                          placeholder="Custom zone (optional)"
+                          readOnly
+                          placeholder="Auto-filled from locality"
+                          className="bg-gray-50 cursor-not-allowed"
                           data-testid="retailer-zone-input"
+                          title="Zone is set automatically from the locality. Change the locality's zone in the Zones tab."
                         />
                       </div>
                       <div>

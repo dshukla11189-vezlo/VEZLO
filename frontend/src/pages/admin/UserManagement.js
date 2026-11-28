@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
@@ -84,9 +85,25 @@ export default function UserManagement() {
   // Master localities feed the "Area" combobox when creating/editing a
   // retailer, so only pre-approved localities can be picked (user ask, Nov
   // 2026) and the Zone field auto-populates from the chosen locality.
+  // Deduped (case-insensitive) in `uniqueMasterLocalities` so edits in the
+  // Zones tab (incl. deletes) are reflected in the retailer form straight
+  // away.
   const [masterLocalities, setMasterLocalities] = useState([]);
   const [areaSearch, setAreaSearch] = useState('');
   const [showAreaDropdown, setShowAreaDropdown] = useState(false);
+  const areaInputRef = useRef(null);
+  const [areaDropdownRect, setAreaDropdownRect] = useState(null);
+  const uniqueMasterLocalities = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const l of masterLocalities) {
+      const k = (l.name || '').trim().toLowerCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(l);
+    }
+    return out;
+  }, [masterLocalities]);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -320,6 +337,9 @@ export default function UserManagement() {
   };
 
   const handleEdit = (user) => {
+    // Always pull the latest master localities — admins may have just
+    // deleted / renamed / re-zoned something in the Zones tab.
+    loadMasterLocalities();
     setEditingUser(user);
     setFormData({
       name: user.name || '',
@@ -413,6 +433,9 @@ export default function UserManagement() {
   };
 
   const openNewUserModal = () => {
+    // Always pull the latest master localities — admins may have just
+    // deleted / renamed / re-zoned something in the Zones tab.
+    loadMasterLocalities();
     resetForm();
     setShowModal(true);
   };
@@ -1323,25 +1346,41 @@ export default function UserManagement() {
                       <div className="relative">
                         <label className="block text-sm font-medium text-gray-700 mb-1">Area *</label>
                         <Input
+                          ref={areaInputRef}
                           value={showAreaDropdown ? areaSearch : (formData.area || '')}
                           onChange={(e) => {
                             setAreaSearch(e.target.value);
                             setShowAreaDropdown(true);
                           }}
-                          onFocus={() => { setAreaSearch(''); setShowAreaDropdown(true); }}
+                          onFocus={() => {
+                            setAreaSearch('');
+                            // Position the portal dropdown relative to the input.
+                            if (areaInputRef.current) {
+                              const r = areaInputRef.current.getBoundingClientRect();
+                              setAreaDropdownRect({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 280) });
+                            }
+                            setShowAreaDropdown(true);
+                          }}
                           onBlur={() => { setTimeout(() => setShowAreaDropdown(false), 150); }}
                           placeholder="Search locality…"
                           data-testid="retailer-area-input"
                           autoComplete="off"
                         />
-                        {showAreaDropdown && (
+                        {showAreaDropdown && areaDropdownRect && createPortal((
                           <div
-                            className="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-300 rounded shadow-lg z-50 max-h-56 overflow-y-auto text-sm"
+                            style={{
+                              position: 'fixed',
+                              top: `${areaDropdownRect.top}px`,
+                              left: `${areaDropdownRect.left}px`,
+                              width: `${areaDropdownRect.width}px`,
+                              zIndex: 9999,
+                            }}
+                            className="bg-white border border-gray-300 rounded shadow-xl max-h-56 overflow-y-auto text-sm"
                             data-testid="retailer-area-dropdown"
                           >
                             {(() => {
                               const q = (areaSearch || '').trim().toLowerCase();
-                              const filtered = masterLocalities
+                              const filtered = uniqueMasterLocalities
                                 .filter(l => !q || (l.name || '').toLowerCase().includes(q))
                                 .slice()
                                 .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
@@ -1366,16 +1405,16 @@ export default function UserManagement() {
                                     setAreaSearch('');
                                     setShowAreaDropdown(false);
                                   }}
-                                  className="w-full flex items-center justify-between px-3 py-1.5 text-left hover:bg-blue-50"
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-blue-50"
                                   data-testid={`retailer-area-option-${loc.id}`}
                                 >
-                                  <span className="font-medium text-gray-900">{loc.name}</span>
+                                  <span className="font-medium text-gray-900 truncate flex-1 min-w-0">{loc.name}</span>
                                   {loc.zone_name ? (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 ml-2 shrink-0">
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
                                       {loc.zone_name}
                                     </span>
                                   ) : (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 ml-2 shrink-0">
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
                                       Unassigned
                                     </span>
                                   )}
@@ -1383,7 +1422,7 @@ export default function UserManagement() {
                               ));
                             })()}
                           </div>
-                        )}
+                        ), document.body)}
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">City *</label>

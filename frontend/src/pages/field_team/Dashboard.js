@@ -12,7 +12,7 @@ import {
   ChevronDown, ChevronUp, RefreshCw, Eye, Plus, 
   ShoppingCart, Calendar, X, Search, Menu, LogOut, User,
   DollarSign, Home, Truck, FileText, CreditCard, ClipboardList,
-  ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap, Ticket
+  ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap, Ticket, History
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from 'recharts';
@@ -20,14 +20,19 @@ import RetailerDashboard from '../retailer/Dashboard';
 
 // Lifecycle category metadata (keeps card + modal + list grouping in sync).
 // Order drives card order AND the collapsible groups at the bottom of the page.
+// Keep in the same order as the admin panel (Nov 2026):
+//   Live → New → Onboarded Not Live → Dormant → Old Leads → Churned → Total.
+// Colors also match the admin cards so the two portals read the same.
 const LIFECYCLE_CATEGORIES = [
   { key: 'live', label: 'Live', shortLabel: 'Live Retailers', bgSoft: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-800', textMuted: 'text-emerald-600', dot: 'bg-emerald-500', icon: 'Activity', help: 'Delivered in last 15 days' },
-  { key: 'onboarded_not_live', label: 'Onboarded, Not Live', shortLabel: 'Onboarded, Not Live', bgSoft: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-800', textMuted: 'text-amber-600', dot: 'bg-amber-400', icon: 'UserCheck', help: '0 deliveries ever' },
-  { key: 'new', label: 'New', shortLabel: 'New Retailers', bgSoft: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', textMuted: 'text-indigo-600', dot: 'bg-indigo-500', icon: 'UserPlus', help: 'Onboarded ≤15d + delivered' },
-  { key: 'dormant', label: 'Dormant', shortLabel: 'Dormant Retailers', bgSoft: 'bg-rose-50', border: 'border-rose-200', text: 'text-rose-800', textMuted: 'text-rose-600', dot: 'bg-rose-500', icon: 'AlertTriangle', help: 'No delivery in last 15d' },
-  { key: 'churned', label: 'Churned', shortLabel: 'Churned Retailers', bgSoft: 'bg-gray-50', border: 'border-gray-300', text: 'text-gray-700', textMuted: 'text-gray-500', dot: 'bg-gray-400', icon: 'UserX', help: 'Not transacting' },
+  { key: 'new', label: 'New', shortLabel: 'New Retailers', bgSoft: 'bg-sky-50', border: 'border-sky-200', text: 'text-sky-800', textMuted: 'text-sky-600', dot: 'bg-sky-500', icon: 'UserPlus', help: 'Onboarded ≤15d + delivered' },
+  { key: 'onboarded_not_live', label: 'Onboarded, Not Live', shortLabel: 'Onboarded, Not Live', bgSoft: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', textMuted: 'text-indigo-600', dot: 'bg-indigo-500', icon: 'UserCheck', help: 'Onboarded ≤15d, 0 deliveries yet' },
+  { key: 'dormant', label: 'Dormant', shortLabel: 'Dormant Retailers', bgSoft: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-800', textMuted: 'text-amber-600', dot: 'bg-amber-500', icon: 'AlertTriangle', help: 'No delivery in last 15d' },
+  { key: 'old_leads', label: 'Old Leads', shortLabel: 'Old Leads', bgSoft: 'bg-orange-50', border: 'border-orange-200', text: 'text-orange-800', textMuted: 'text-orange-600', dot: 'bg-orange-500', icon: 'History', help: 'Onboarded >15d, 0 deliveries yet' },
+  { key: 'churned', label: 'Churned', shortLabel: 'Churned Retailers', bgSoft: 'bg-gray-100', border: 'border-gray-300', text: 'text-gray-700', textMuted: 'text-gray-500', dot: 'bg-gray-400', icon: 'UserX', help: 'Not transacting' },
+  { key: 'total', label: 'Total', shortLabel: 'Total Retailers', bgSoft: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-800', textMuted: 'text-blue-600', dot: 'bg-blue-500', icon: 'Users', help: 'All assigned retailers' },
 ];
-const LIFECYCLE_ICON_MAP = { Activity, UserPlus, UserCheck, UserX, AlertTriangle };
+const LIFECYCLE_ICON_MAP = { Activity, UserPlus, UserCheck, UserX, AlertTriangle, History, Users };
 
 export default function FieldTeamDashboard() {
   const { t } = useTranslation();
@@ -1582,7 +1587,7 @@ export default function FieldTeamDashboard() {
                   )}
                 </div>
               </div>
-              {LIFECYCLE_CATEGORIES.map(cat => {
+              {LIFECYCLE_CATEGORIES.filter(c => c.key !== 'total').map(cat => {
                 const list = sideMenuGroupedRetailers.get(cat.key) || [];
                 if (list.length === 0 && !sideMenuSearch) return null;
                 if (list.length === 0 && sideMenuSearch) return null;
@@ -1819,32 +1824,22 @@ export default function FieldTeamDashboard() {
           </div>
 
           {/* Summary Cards Row */}
-          {/* Retailer Breakdown Cards: Total + 5 lifecycle buckets.
-              Clicking any lifecycle card opens the drill-down modal. */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
-            <Card className="bg-blue-50 border-blue-200" data-testid="total-retailers-card">
-              <CardContent className="p-2">
-                <div className="flex items-start gap-2">
-                  <div className="p-1.5 bg-blue-100 rounded">
-                    <UserPlus className="w-3 h-3 text-blue-600" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[9px] text-blue-700 font-medium uppercase">Total Retailers</p>
-                    <p className="text-base font-bold text-blue-800">{portfolioSummary?.total_retailers || 0}</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
+          {/* Retailer Breakdown Cards (Nov 2026): kept in the same order as
+              the admin panel → Live, New, Onboarded Not Live, Dormant, Old
+              Leads, Churned, Total. Clicking any per-bucket card opens the
+              drill-down modal; Total mirrors the admin behaviour and is
+              display-only. */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-2 mb-3">
             {LIFECYCLE_CATEGORIES.map(cat => {
               const Icon = LIFECYCLE_ICON_MAP[cat.icon] || UserPlus;
               const value = portfolioSummary?.[`${cat.key}_retailers`] ?? portfolioSummary?.[cat.key] ?? 0;
               const tomorrowCount = portfolioSummary?.tomorrow_indents_by_bucket?.[cat.key];
+              const isClickable = cat.key !== 'total';
               return (
                 <Card
                   key={cat.key}
-                  className={`${cat.bgSoft} ${cat.border} cursor-pointer hover:ring-2 hover:ring-offset-1 transition`}
-                  onClick={async () => {
+                  className={`${cat.bgSoft} ${cat.border} ${isClickable ? 'cursor-pointer hover:ring-2 hover:ring-offset-1 transition' : ''}`}
+                  onClick={isClickable ? async () => {
                     setCategoryModalKey(cat.key);
                     setShowCategoryModal(true);
                     // Fetch enriched rows (incl. next_order_date and
@@ -1864,7 +1859,7 @@ export default function FieldTeamDashboard() {
                     } finally {
                       setCategoryModalLoading(false);
                     }
-                  }}
+                  } : undefined}
                   data-testid={`ft-retailer-card-${cat.key}`}
                 >
                   <CardContent className="p-2">
@@ -1874,7 +1869,7 @@ export default function FieldTeamDashboard() {
                       </div>
                       <div className="min-w-0">
                         <p className={`text-[9px] ${cat.textMuted} font-medium uppercase truncate`}>{cat.shortLabel}</p>
-                        <p className={`text-base font-bold ${cat.text} underline decoration-dotted`}>{value}</p>
+                        <p className={`text-base font-bold ${cat.text} ${isClickable ? 'underline decoration-dotted' : ''}`}>{value}</p>
                         {Number.isFinite(tomorrowCount) && value > 0 && (
                           <p
                             className={`text-[9px] ${cat.textMuted} truncate`}
@@ -2208,7 +2203,7 @@ export default function FieldTeamDashboard() {
                 {searchTerm ? 'No retailers match your search' : 'No retailers assigned to you'}
               </Card>
             ) : (
-              LIFECYCLE_CATEGORIES.map(cat => {
+              LIFECYCLE_CATEGORIES.filter(c => c.key !== 'total').map(cat => {
                 const list = groupedRetailersByCategory.get(cat.key) || [];
                 if (list.length === 0) return null;
                 // When the user is searching, auto-expand every group that has

@@ -1357,7 +1357,7 @@ export default function UserManagement() {
                             // Position the portal dropdown relative to the input.
                             if (areaInputRef.current) {
                               const r = areaInputRef.current.getBoundingClientRect();
-                              setAreaDropdownRect({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 280) });
+                              setAreaDropdownRect({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 360) });
                             }
                             setShowAreaDropdown(true);
                           }}
@@ -1405,16 +1405,18 @@ export default function UserManagement() {
                                     setAreaSearch('');
                                     setShowAreaDropdown(false);
                                   }}
-                                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-blue-50"
+                                  className="w-full flex flex-col items-start gap-0.5 px-3 py-1.5 text-left hover:bg-blue-50"
                                   data-testid={`retailer-area-option-${loc.id}`}
                                 >
-                                  <span className="font-medium text-gray-900 truncate flex-1 min-w-0">{loc.name}</span>
+                                  <span className="font-medium text-gray-900 text-sm whitespace-normal break-words">
+                                    {loc.name}
+                                  </span>
                                   {loc.zone_name ? (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-normal break-words">
                                       {loc.zone_name}
                                     </span>
                                   ) : (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0 whitespace-nowrap">
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
                                       Unassigned
                                     </span>
                                   )}

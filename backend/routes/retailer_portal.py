@@ -134,6 +134,162 @@ async def get_next_credit_note_number(db_instance, retailer_prefix: str) -> str:
 
 
 # ============================================================================
+# SHARED EXCESS-CREDIT-NOTE HELPER
+# ============================================================================
+# Both the payment and the regenerate code paths produce at most one
+# "excess" credit note per invoice (user ask, Nov 2026). A single invoice
+# cannot have two CNs that come from `excess_payment` or
+# `overpayment_on_regeneration`; if one already exists we UPDATE its amount
+# (preserving the adjustment history) instead of inserting a duplicate.
+EXCESS_CN_EPSILON = 0.50  # treat anything <= ₹0.50 as rounding noise
+
+async def ensure_excess_credit_note(
+    invoice: dict,
+    retailer: Optional[dict],
+    excess_amount: float,
+    *,
+    source: str,
+    created_by: Optional[str] = None,
+    remarks: str = "Excess Payment",
+    revision_number: Optional[int] = None,
+) -> Optional[dict]:
+    """Make the excess credit note for `invoice` reflect `excess_amount`.
+
+    Returns the resulting CN doc, or None when `excess_amount` is within
+    the EXCESS_CN_EPSILON rounding window.
+
+    Idempotent: one CN per invoice. If we find an existing CN with source
+    in (excess_payment, overpayment_on_regeneration), we update its
+    `amount`, recompute `pending_amount = amount - adjusted_amount`, and
+    bump status (`pending`/`partial`/`adjusted`). Adjustments already made
+    against the CN are preserved. If `excess_amount` is less than or
+    equal to EXCESS_CN_EPSILON we leave any existing CN alone (never
+    delete - the admin can hard-delete manually if needed).
+
+    Also writes `has_excess_credit_note` / `excess_credit_note_id` /
+    `excess_credit_note_amount` on the invoice so the admin UI can
+    deep-link to it (both for new and for updated CNs).
+    """
+    if excess_amount is None:
+        return None
+    rounded = round(float(excess_amount), 2)
+    if rounded <= EXCESS_CN_EPSILON:
+        return None
+
+    invoice_id = invoice.get("id")
+    retailer_id = invoice.get("retailer_id") or (retailer or {}).get("id")
+
+    existing = await db.retailer_credit_notes.find_one(
+        {
+            "original_invoice_id": invoice_id,
+            "source": {"$in": ["excess_payment", "overpayment_on_regeneration"]},
+        },
+        {"_id": 0},
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    if existing is not None:
+        adjusted_amount = float(existing.get("adjusted_amount", 0) or 0)
+        # If the new credit is smaller than what's already been drawn down,
+        # pin pending at 0 and mark the CN adjusted - the historic
+        # adjustments remain untouched.
+        new_pending = max(0.0, rounded - adjusted_amount)
+        if new_pending <= 0.01:
+            new_status = "adjusted"
+        elif adjusted_amount > 0:
+            new_status = "partial"
+        else:
+            new_status = "pending"
+
+        cn_update = {
+            "amount": rounded,
+            "pending_amount": round(new_pending, 2),
+            "status": new_status,
+            "updated_at": now_iso,
+        }
+        # Keep remarks as "Excess Payment" when the admin left it default;
+        # don't stomp a human-edited remark.
+        if (existing.get("remarks") or "") in ("", "Excess Payment"):
+            cn_update["remarks"] = remarks or "Excess Payment"
+
+        await db.retailer_credit_notes.update_one(
+            {"id": existing["id"]},
+            {"$set": cn_update},
+        )
+
+        await db.retailer_invoices.update_one(
+            {"id": invoice_id},
+            {"$set": {
+                "has_excess_credit_note": True,
+                "excess_credit_note_id": existing["id"],
+                "excess_credit_note_amount": rounded,
+                "updated_at": now_iso,
+            }},
+        )
+
+        merged = dict(existing)
+        merged.update(cn_update)
+        return merged
+
+    # No excess CN yet — create one.
+    retailer_doc = retailer
+    if retailer_doc is None and retailer_id:
+        retailer_doc = await db.users.find_one({"id": retailer_id}, {"_id": 0}) or {}
+    retailer_doc = retailer_doc or {}
+    retailer_name = (
+        retailer_doc.get("company_name")
+        or retailer_doc.get("name")
+        or "Unknown"
+    )
+    retailer_prefix = ''.join(c for c in retailer_name.upper() if c.isalpha())[:3] or "RET"
+    credit_note_number = await get_next_credit_note_number(db, retailer_prefix)
+    cn_id = str(uuid.uuid4())
+
+    doc = {
+        "id": cn_id,
+        "credit_note_number": credit_note_number,
+        "retailer_id": retailer_id,
+        "retailer_name": retailer_name,
+        "original_invoice_id": invoice_id,
+        "original_invoice_number": invoice.get("invoice_number"),
+        "source": source,
+        "rejection_id": None,
+        "rejection_date": None,
+        "rejection_value": 0,
+        "commission_percentage": 0,
+        "commission_deducted": 0,
+        "amount": rounded,
+        "rejection_details": [],
+        "status": "pending",
+        "adjusted_amount": 0,
+        "pending_amount": rounded,
+        "adjusted_against_invoices": [],
+        "remarks": remarks or "Excess Payment",
+        "created_by": created_by,
+        "created_at": now_iso,
+    }
+    if revision_number is not None:
+        doc["revision_number"] = revision_number
+
+    await db.retailer_credit_notes.insert_one(doc)
+    await db.retailer_invoices.update_one(
+        {"id": invoice_id},
+        {"$set": {
+            "has_excess_credit_note": True,
+            "excess_credit_note_id": cn_id,
+            "excess_credit_note_amount": rounded,
+            "updated_at": now_iso,
+        }},
+    )
+    logger.info(
+        f"[EXCESS_CN] source={source} invoice={invoice.get('invoice_number')} "
+        f"amount=₹{rounded} cn={credit_note_number}"
+    )
+    return doc
+
+
+# ============================================================================
 # ATOMIC INVOICE NUMBER GENERATOR
 # ============================================================================
 async def get_next_invoice_number(db_instance, prefix: str, date_token: str) -> str:
@@ -5251,6 +5407,151 @@ async def create_credit_note_from_excess(
         "credit_note": {k: v for k, v in credit_note.items() if k != "_id"}
     }
 
+
+@router.get("/retailer-credit-notes/excess-backfill")
+async def list_excess_backfill_candidates(
+    since: str = "2026-11-17",
+    current_user: dict = Depends(get_current_user),
+):
+    """List invoices that owe an excess-payment credit note but don't have one.
+
+    Returns every invoice dated >= `since` (default 17-Nov-2026) where
+    `paid_amount + total_credit_adjusted - final_payable > ₹0.50` and no
+    excess-type credit note (source IN {excess_payment,
+    overpayment_on_regeneration}) exists yet. Admin picks which ones to
+    actually fix via the POST counterpart (user ask, Nov 2026).
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can run excess-CN backfill")
+
+    invoices = await db.retailer_invoices.find(
+        {"invoice_date": {"$gte": since}},
+        {
+            "_id": 0,
+            "id": 1,
+            "invoice_number": 1,
+            "invoice_date": 1,
+            "retailer_id": 1,
+            "retailer_name": 1,
+            "net_payable": 1,
+            "final_payable": 1,
+            "total_credit_adjusted": 1,
+            "paid_amount": 1,
+            "has_excess_credit_note": 1,
+            "excess_credit_note_id": 1,
+        },
+    ).to_list(50000)
+
+    # Which invoices already have an excess CN? Query once for the whole set.
+    invoice_ids = [inv["id"] for inv in invoices if inv.get("id")]
+    cn_cursor = db.retailer_credit_notes.find(
+        {
+            "original_invoice_id": {"$in": invoice_ids},
+            "source": {"$in": ["excess_payment", "overpayment_on_regeneration"]},
+        },
+        {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1, "original_invoice_id": 1},
+    )
+    existing_cn_by_invoice = {}
+    async for cn in cn_cursor:
+        existing_cn_by_invoice.setdefault(cn["original_invoice_id"], cn)
+
+    candidates = []
+    for inv in invoices:
+        if inv["id"] in existing_cn_by_invoice:
+            continue
+        net_payable = float(inv.get("net_payable", 0) or 0)
+        total_credit_adjusted = float(inv.get("total_credit_adjusted", 0) or 0)
+        final_payable = float(
+            inv.get("final_payable")
+            if inv.get("final_payable") is not None
+            else (net_payable - total_credit_adjusted)
+        )
+        paid = float(inv.get("paid_amount", 0) or 0)
+        excess = round(paid + total_credit_adjusted - final_payable, 2)
+        if excess > EXCESS_CN_EPSILON:
+            candidates.append({
+                "invoice_id": inv["id"],
+                "invoice_number": inv.get("invoice_number"),
+                "invoice_date": inv.get("invoice_date"),
+                "retailer_id": inv.get("retailer_id"),
+                "retailer_name": inv.get("retailer_name"),
+                "paid_amount": round(paid, 2),
+                "total_credit_adjusted": round(total_credit_adjusted, 2),
+                "final_payable": round(final_payable, 2),
+                "excess_amount": excess,
+            })
+
+    candidates.sort(key=lambda c: c.get("invoice_date") or "")
+    return {
+        "dry_run": True,
+        "since": since,
+        "count": len(candidates),
+        "candidates": candidates,
+    }
+
+
+@router.post("/retailer-credit-notes/excess-backfill")
+async def run_excess_backfill(input: dict, current_user: dict = Depends(get_current_user)):
+    """Create excess-payment credit notes for the admin-selected invoices.
+
+    Body: {"invoice_ids": [...]}  — invoices to actually fix now.
+
+    Returns a per-invoice result. Idempotent: if an invoice already has
+    an excess CN, nothing new is created (the helper updates amount if
+    different).
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can run excess-CN backfill")
+
+    invoice_ids = input.get("invoice_ids") or []
+    if not isinstance(invoice_ids, list) or not invoice_ids:
+        raise HTTPException(status_code=400, detail="invoice_ids (non-empty list) is required")
+
+    results = []
+    for inv_id in invoice_ids:
+        invoice = await db.retailer_invoices.find_one({"id": inv_id}, {"_id": 0})
+        if not invoice:
+            results.append({"invoice_id": inv_id, "status": "not_found"})
+            continue
+
+        net_payable = float(invoice.get("net_payable", 0) or 0)
+        total_credit_adjusted = float(invoice.get("total_credit_adjusted", 0) or 0)
+        final_payable = float(
+            invoice.get("final_payable")
+            if invoice.get("final_payable") is not None
+            else (net_payable - total_credit_adjusted)
+        )
+        paid = float(invoice.get("paid_amount", 0) or 0)
+        excess = round(paid + total_credit_adjusted - final_payable, 2)
+        if excess <= EXCESS_CN_EPSILON:
+            results.append({
+                "invoice_id": inv_id,
+                "invoice_number": invoice.get("invoice_number"),
+                "status": "skipped_no_excess",
+                "excess_amount": excess,
+            })
+            continue
+
+        retailer = await db.users.find_one({"id": invoice.get("retailer_id")}, {"_id": 0})
+        cn = await ensure_excess_credit_note(
+            invoice,
+            retailer,
+            excess,
+            source="excess_payment",
+            created_by=current_user.get("user_id"),
+            remarks="Excess Payment (backfill)",
+        )
+        results.append({
+            "invoice_id": inv_id,
+            "invoice_number": invoice.get("invoice_number"),
+            "status": "created" if cn else "skipped",
+            "excess_amount": excess,
+            "credit_note_number": cn.get("credit_note_number") if cn else None,
+            "credit_note_id": cn.get("id") if cn else None,
+        })
+    return {"count": len(results), "results": results}
+
+
 @router.post("/retailer-credit-notes/adjust")
 async def adjust_credit_note(
     input: dict,
@@ -8936,54 +9237,10 @@ async def regenerate_retailer_invoice(
         total_relinked_payments = sum((p.get("amount", 0) or 0) for p in combined_payments)
         new_paid_amount = total_relinked_payments
 
-        # -- STEP 8: Compute the overpayment CN we SHOULD create (do not
-        # insert yet - we only materialise it after the final CAS succeeds,
-        # otherwise a lost race would orphan an un-revised CN).
-        # Cumulative per invoice: remainder = paid - final_payable - Σ prior overpay CNs.
-        overpayment_cn = None  # will be set after STEP 9 if we actually insert
-        pending_overpayment_cn_doc = None  # staged doc, inserted post-CAS
-        reused_overpayment_cn = None  # existing CN for this (invoice_id, rev) if any
-
-        if new_paid_amount > final_payable + 0.01:
-            prior_cns = await db.retailer_credit_notes.find(
-                {"source": "overpayment_on_regeneration", "original_invoice_id": invoice_id},
-                {"_id": 0, "id": 1, "credit_note_number": 1, "amount": 1, "revision_number": 1},
-            ).to_list(1000)
-            prior_overpay_sum = sum(float(c.get("amount", 0) or 0) for c in prior_cns)
-
-            true_excess = new_paid_amount - final_payable
-            remaining_excess = round(true_excess - prior_overpay_sum, 2)
-
-            existing_cn_this_rev = next(
-                (c for c in prior_cns if int(c.get("revision_number", -1) or -1) == new_revision_number),
-                None,
-            )
-
-            if existing_cn_this_rev is not None:
-                logger.info(
-                    f"Overpayment CN already exists for invoice {invoice_number} rev {new_revision_number}: "
-                    f"{existing_cn_this_rev.get('credit_note_number')} - reusing"
-                )
-                reused_overpayment_cn = existing_cn_this_rev
-            elif remaining_excess > 0.01:
-                shop_name = retailer.get("company_name") or retailer.get("name") or "RET"
-                retailer_prefix = ''.join(c for c in shop_name[:3] if c.isalnum()).upper()
-                if len(retailer_prefix) < 3:
-                    retailer_prefix = (retailer_prefix + "XXX")[:3]
-                # Stage - number is still reserved on insert (STEP 9b).
-                pending_overpayment_cn_doc = {
-                    "_cn_prefix": retailer_prefix,  # stripped before insert
-                    "amount": round(remaining_excess, 2),
-                    "retailer_id": retailer_id,
-                    "retailer_name": retailer.get("company_name") or retailer.get("name", ""),
-                    "true_excess": true_excess,
-                    "prior_overpay_sum": prior_overpay_sum,
-                }
-            else:
-                logger.info(
-                    f"Overpayment already fully credited for invoice {invoice_number} "
-                    f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum}) - no new CN"
-                )
+        # -- STEP 8 removed: we now defer excess-CN handling to the shared
+        # helper (ensure_excess_credit_note) after STEP 9 so that each
+        # invoice has AT MOST one excess CN total across payment +
+        # regeneration paths (user ask, Nov 2026).
 
         if new_paid_amount >= final_payable - 0.01:
             payment_status = "paid"
@@ -9052,73 +9309,36 @@ async def regenerate_retailer_invoice(
                 ),
             )
 
-        # -- STEP 9b: Insert the overpayment CN now that the invoice update
-        # has committed. Doing this AFTER the CAS ensures a losing request
-        # never orphans a CN for a revision that didn't actually happen.
-        if reused_overpayment_cn is not None:
-            overpayment_cn = reused_overpayment_cn
-        elif pending_overpayment_cn_doc is not None:
-            retailer_prefix = pending_overpayment_cn_doc.pop("_cn_prefix")
-            overpayment_cn_number = await get_next_credit_note_number(db, retailer_prefix)
-            overpayment_cn_id = str(uuid.uuid4())
-            true_excess = pending_overpayment_cn_doc["true_excess"]
-            prior_overpay_sum = pending_overpayment_cn_doc["prior_overpay_sum"]
-            amt = pending_overpayment_cn_doc["amount"]
-            overpayment_cn = {
-                "id": overpayment_cn_id,
-                "credit_note_number": overpayment_cn_number,
-                "retailer_id": pending_overpayment_cn_doc["retailer_id"],
-                "retailer_name": pending_overpayment_cn_doc["retailer_name"],
-                "amount": amt,
-                "adjusted_amount": 0,
-                "pending_amount": amt,
-                "status": "pending",
-                "source": "overpayment_on_regeneration",
-                "original_invoice_id": invoice_id,
-                "original_invoice_number": invoice_number,
-                "revision_number": new_revision_number,
-                # User ask: show "Excess Payment" wherever this CN surfaces
-                # (admin + retailer portals read `remarks` for the headline
-                # label and fall back to `source`). Keep the forensic notes
-                # separate in `notes`.
-                "remarks": "Excess Payment",
-                "notes": (
-                    f"Auto-generated due to overpayment after invoice regeneration. "
-                    f"Paid: ₹{new_paid_amount}, New payable: ₹{final_payable}, "
-                    f"Prior overpayment CNs: ₹{round(prior_overpay_sum, 2)}, "
-                    f"Remainder credited: ₹{amt}"
-                ),
-                "adjusted_in_invoices": [],
-                "adjusted_against_invoices": [],
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "created_by": current_user.get("user_id"),
-            }
-            await db.retailer_credit_notes.insert_one(overpayment_cn)
-            # Flag the invoice as having an excess credit note so the admin
-            # Invoices row hides the manual "CN" action (removed in this
-            # change) and both portals can deep-link to the auto-created CN.
+        # -- STEP 9b: Delegate excess-CN creation/update to the shared
+        # helper so the regeneration + payment paths always produce AT
+        # MOST one excess CN per invoice (user ask, Nov 2026). If one
+        # already exists, the helper UPDATES its amount instead of
+        # inserting another.
+        overpayment_cn = None
+        excess_amount = round(new_paid_amount - final_payable, 2)
+        if excess_amount > EXCESS_CN_EPSILON:
             try:
-                await db.retailer_invoices.update_one(
-                    {"id": invoice_id},
-                    {
-                        "$set": {
-                            "has_excess_credit_note": True,
-                            "excess_credit_note_id": overpayment_cn_id,
-                            "excess_credit_note_amount": amt,
-                        }
-                    }
+                fresh_invoice = await db.retailer_invoices.find_one({"id": invoice_id}, {"_id": 0}) or {}
+                overpayment_cn = await ensure_excess_credit_note(
+                    fresh_invoice,
+                    retailer,
+                    excess_amount,
+                    source="overpayment_on_regeneration",
+                    created_by=current_user.get("user_id"),
+                    remarks="Excess Payment",
+                    revision_number=new_revision_number,
                 )
-            except Exception as _mark_err:
-                # Non-fatal: the CN exists either way; the flag is a UX hint.
-                logger.warning(
-                    f"Could not mark invoice {invoice_number} as having excess CN "
-                    f"{overpayment_cn_number}: {_mark_err}"
+                if overpayment_cn:
+                    logger.info(
+                        f"[REGEN_EXCESS_CN] invoice={invoice_number} "
+                        f"rev={new_revision_number} amount=₹{overpayment_cn.get('amount')} "
+                        f"cn={overpayment_cn.get('credit_note_number')}"
+                    )
+            except Exception as _cn_err:  # pragma: no cover - non-fatal UX hint
+                logger.exception(
+                    f"[REGEN_EXCESS_CN] Could not ensure excess CN for invoice "
+                    f"{invoice_number}: {_cn_err}"
                 )
-            logger.info(
-                f"Created overpayment CN {overpayment_cn_number} for ₹{amt} "
-                f"on invoice {invoice_number} rev {new_revision_number} "
-                f"(true_excess=₹{true_excess}, prior_overpay=₹{prior_overpay_sum})"
-            )
 
         # Dispatches already point at invoice_id / invoice_number (unchanged),
         # so we only need to re-sync their item lines below. No re-link needed.
@@ -9444,8 +9664,34 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
         {"id": invoice_id},
         {"$set": invoice_update}
     )
-    
-    return {
+
+    # ------------------------------------------------------------------
+    # Excess payment → auto credit note (user ask, Nov 2026).
+    # If cash + credit applied has overshot the current final_payable by
+    # more than ₹0.50, create/update a single excess CN for this invoice
+    # using the shared helper (so the regenerate + payment paths can't
+    # both leave stray duplicates).
+    # ------------------------------------------------------------------
+    excess_now = round(new_paid + recomputed_total_credit_adjusted - recomputed_final_payable, 2)
+    excess_cn = None
+    try:
+        # Re-read the invoice so the helper sees the latest paid/credit numbers.
+        fresh_invoice = await db.retailer_invoices.find_one({"id": invoice_id}, {"_id": 0}) or invoice
+        excess_cn = await ensure_excess_credit_note(
+            fresh_invoice,
+            retailer,
+            excess_now,
+            source="excess_payment",
+            created_by=current_user.get("user_id"),
+            remarks="Excess Payment",
+        )
+    except Exception as cn_err:  # pragma: no cover - non-fatal UX hint
+        logger.exception(
+            f"[EXCESS_CN] Failed to ensure excess CN for invoice "
+            f"{invoice.get('invoice_number')}: {cn_err}"
+        )
+
+    response = {
         "id": payment_id,
         "invoice_id": invoice_id,
         "cash_amount": round(amount, 2),
@@ -9455,6 +9701,13 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
         "credit_adjustments": credit_adjustment_records,
         "message": "Payment recorded successfully"
     }
+    if excess_cn:
+        response["excess_credit_note"] = {
+            "id": excess_cn.get("id"),
+            "credit_note_number": excess_cn.get("credit_note_number"),
+            "amount": excess_cn.get("amount"),
+        }
+    return response
 
 # Fix invoice statuses - recalculate from payments
 @router.post("/retailer-invoices/fix-statuses")

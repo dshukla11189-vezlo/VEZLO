@@ -43,6 +43,7 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
     isDragging,
   } = useSortable({ id: retailer.retailer_id, disabled: isReadOnly });
 
+  const hasSeq = retailer.route_sequence_num !== null && retailer.route_sequence_num !== undefined && retailer.route_sequence_num !== '';
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
@@ -53,25 +54,41 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
     <tr
       ref={setNodeRef}
       style={style}
-      className={`border-b hover:bg-gray-50 ${isDragging ? 'bg-blue-50' : ''}`}
+      className={`border-b hover:bg-gray-50 ${isDragging ? 'bg-blue-50' : ''} ${!hasSeq ? 'bg-red-50/60' : ''}`}
       data-testid={`route-plan-row-${retailer.retailer_id}`}
     >
-      <td className="px-2 py-2 text-center">
+      <td className="px-1 py-1 text-center">
         {!isReadOnly && (
           <button
             {...attributes}
             {...listeners}
-            className="cursor-grab active:cursor-grabbing p-1 hover:bg-gray-200 rounded"
+            className="cursor-grab active:cursor-grabbing p-0.5 hover:bg-gray-200 rounded"
           >
-            <GripVertical className="w-4 h-4 text-gray-400" />
+            <GripVertical className="w-3.5 h-3.5 text-gray-400" />
           </button>
         )}
       </td>
-      <td className="px-3 py-2 text-sm text-center">{index + 1}</td>
-      <td className="px-3 py-2 text-sm font-medium">{retailer.retailer_name}</td>
-      <td className="px-3 py-2 text-sm text-gray-600">{retailer.area || '-'}</td>
-      <td className="px-3 py-2 text-sm text-center font-semibold">{retailer.qty}</td>
-      <td className="px-2 py-1 text-center">
+      <td className="px-2 py-1 text-xs text-center">{index + 1}</td>
+      <td className="px-2 py-1 text-xs font-medium">
+        <div className="flex flex-col leading-tight">
+          <span>{retailer.retailer_name}</span>
+          {!hasSeq && (
+            <span className="text-[10px] text-red-600 font-semibold">Sequence # missing</span>
+          )}
+        </div>
+      </td>
+      <td className="px-2 py-1 text-xs text-gray-600">{retailer.area || '-'}</td>
+      <td className="px-2 py-1 text-xs text-center font-semibold">
+        {hasSeq ? (
+          <span className="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+            {retailer.route_sequence_num}
+          </span>
+        ) : (
+          <span className="text-red-500">—</span>
+        )}
+      </td>
+      <td className="px-2 py-1 text-xs text-center font-semibold">{retailer.qty}</td>
+      <td className="px-1 py-1 text-center">
         <input
           type="number"
           min="0"
@@ -86,13 +103,26 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
             onCrateChange(retailer.retailer_id, parsed);
           }}
           placeholder=""
-          className={`w-16 h-8 text-center text-sm font-bold text-orange-600 border rounded focus:outline-none focus:ring-2 focus:ring-orange-400 ${
+          className={`w-12 h-7 text-center text-xs font-bold text-orange-600 border rounded focus:outline-none focus:ring-2 focus:ring-orange-400 ${
             isReadOnly ? 'bg-gray-100 cursor-not-allowed' : 'bg-white border-orange-200'
           }`}
           data-testid={`crate-input-${retailer.retailer_id}`}
         />
       </td>
-      <td className="px-3 py-2 text-sm text-center">{retailer.assigned_to_name || 'Unassigned'}</td>
+      <td className="px-2 py-1 text-xs text-center">{retailer.assigned_to_name || 'Unassigned'}</td>
+      <td className="px-2 py-1 text-xs text-center text-gray-700">
+        {retailer.contact ? (
+          <a
+            href={`tel:${retailer.contact}`}
+            className="hover:underline text-blue-700"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {retailer.contact}
+          </a>
+        ) : (
+          <span className="text-gray-400">—</span>
+        )}
+      </td>
     </tr>
   );
 };
@@ -203,14 +233,16 @@ const ZoneCard = ({
         <div className="p-3">
           <table className="w-full">
             <thead>
-              <tr className="bg-white/50 text-xs text-gray-600 uppercase">
-                <th className="px-2 py-2 w-10"></th>
-                <th className="px-3 py-2 text-center w-16">S.No</th>
-                <th className="px-3 py-2 text-left">Retailer Name</th>
-                <th className="px-3 py-2 text-left">Area</th>
-                <th className="px-3 py-2 text-center w-20">Qty</th>
-                <th className="px-3 py-2 text-center w-24">Crates</th>
-                <th className="px-3 py-2 text-center">Assigned To</th>
+              <tr className="bg-white/50 text-[10px] text-gray-600 uppercase">
+                <th className="px-1 py-1 w-7"></th>
+                <th className="px-2 py-1 text-center w-10">S.No</th>
+                <th className="px-2 py-1 text-left">Retailer Name</th>
+                <th className="px-2 py-1 text-left w-28">Area</th>
+                <th className="px-2 py-1 text-center w-14">Seq #</th>
+                <th className="px-2 py-1 text-center w-14">Qty</th>
+                <th className="px-1 py-1 text-center w-16">Crates</th>
+                <th className="px-2 py-1 text-center w-28">Assigned To</th>
+                <th className="px-2 py-1 text-center w-24">Phone</th>
               </tr>
             </thead>
             <SortableContext
@@ -586,29 +618,34 @@ const RoutePlan = ({ userRole = 'admin' }) => {
             <table>
               <thead>
                 <tr>
-                  <th class="center" style="width: 50px">S.No</th>
+                  <th class="center" style="width: 40px">S.No</th>
                   <th>Retailer Name</th>
                   <th>Area</th>
-                  <th class="center" style="width: 60px">Qty</th>
-                  <th class="center" style="width: 70px">Crates</th>
+                  <th class="center" style="width: 50px">Seq #</th>
+                  <th class="center" style="width: 50px">Qty</th>
+                  <th class="center" style="width: 60px">Crates</th>
                   <th>Assigned To</th>
+                  <th style="width: 90px">Phone</th>
                 </tr>
               </thead>
               <tbody>
                 ${zone.retailers.map((r, i) => `
-                  <tr>
+                  <tr${(r.route_sequence_num === null || r.route_sequence_num === undefined || r.route_sequence_num === '') ? ' style="background:#FEF2F2"' : ''}>
                     <td class="center">${i + 1}</td>
-                    <td>${r.retailer_name}</td>
+                    <td>${r.retailer_name}${(r.route_sequence_num === null || r.route_sequence_num === undefined || r.route_sequence_num === '') ? '<br/><span style="color:#DC2626;font-size:10px;font-weight:600">Sequence # missing</span>' : ''}</td>
                     <td>${r.area || '-'}</td>
+                    <td class="center">${(r.route_sequence_num !== null && r.route_sequence_num !== undefined && r.route_sequence_num !== '') ? r.route_sequence_num : '—'}</td>
                     <td class="center">${r.qty}</td>
                     <td class="center">${r.crate_count !== null && r.crate_count !== undefined ? r.crate_count : ''}</td>
                     <td>${r.assigned_to_name || 'Unassigned'}</td>
+                    <td>${r.contact || '—'}</td>
                   </tr>
                 `).join('')}
                 <tr class="total-row">
-                  <td colspan="3">Zone Total</td>
+                  <td colspan="4">Zone Total</td>
                   <td class="center">${zone.total_qty}</td>
                   <td class="center">${zone.total_crates || 0}</td>
+                  <td></td>
                   <td></td>
                 </tr>
               </tbody>

@@ -99,11 +99,38 @@ async def get_route_plan(
         )
         
         if saved_plan:
+            # Enrich every saved row with the latest route fields so
+            # Sequence #, phone, and the red "missing sequence" chip stay
+            # up to date even if the plan was saved before those fields
+            # existed (user ask, Nov 2026).
+            saved_rids = []
+            for zone in saved_plan.get("zones", []):
+                for r in zone.get("retailers", []):
+                    if r.get("retailer_id"):
+                        saved_rids.append(r["retailer_id"])
+            retailer_detail_map: dict = {}
+            if saved_rids:
+                live_retailers = await db.users.find(
+                    {"id": {"$in": list(set(saved_rids))}, "role": "retailer"},
+                    {
+                        "_id": 0,
+                        "id": 1,
+                        "route_sequence_num": 1,
+                        "delivery_after_retailer_id": 1,
+                        "contact": 1,
+                    }
+                ).to_list(len(saved_rids))
+                retailer_detail_map = {r["id"]: r for r in live_retailers}
+
             # Return saved plan with field team names populated
             for zone in saved_plan.get("zones", []):
                 for retailer in zone.get("retailers", []):
                     if retailer.get("assigned_to") and not retailer.get("assigned_to_name"):
                         retailer["assigned_to_name"] = await get_field_team_name(retailer["assigned_to"])
+                    live = retailer_detail_map.get(retailer.get("retailer_id")) or {}
+                    retailer["route_sequence_num"] = live.get("route_sequence_num")
+                    retailer["delivery_after_retailer_id"] = live.get("delivery_after_retailer_id")
+                    retailer["contact"] = live.get("contact") or retailer.get("contact") or ""
             return saved_plan
     else:
         # Delete old saved plan if regenerating
@@ -112,6 +139,70 @@ async def get_route_plan(
     
     # Generate plan from indent data
     return await generate_route_plan_from_indents(date)
+
+
+def _order_zone_retailers(retailers: list) -> list:
+    """Order retailers within a zone for the Route Plan tab.
+
+    Rules (user ask, Nov 2026):
+    1. Retailers with a `route_sequence_num` go first, sorted ascending.
+       Sequence number wins over any conflicting "delivery after" link.
+    2. Retailers with no seq_num but a `delivery_after_retailer_id` get
+       slotted into the ordered list right after the referenced anchor.
+       If several share the same anchor, they keep their insertion order.
+       If the anchor is itself seq-less and after-less, both end up in
+       the trailing block preserving insertion order.
+    3. Everything else (no seq_num, no anchor) is appended, preserving
+       insertion order so the admin's historical order isn't scrambled.
+    """
+    if not retailers:
+        return retailers
+
+    def _seq_of(r):
+        v = r.get("route_sequence_num")
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+
+    with_seq = [r for r in retailers if _seq_of(r) is not None]
+    with_seq.sort(key=_seq_of)
+
+    seqless = [r for r in retailers if _seq_of(r) is None]
+    # Partition seqless by whether they have an anchor.
+    pending = [r for r in seqless if (r.get("delivery_after_retailer_id") or "").strip()]
+    trailing = [r for r in seqless if not (r.get("delivery_after_retailer_id") or "").strip()]
+
+    ordered = list(with_seq) + list(trailing)
+
+    # Insert each pending row after its anchor; defer rows whose anchor is
+    # still pending until the next pass. Give up after N passes to avoid
+    # chains that never resolve (e.g. circular references).
+    for _ in range(len(pending) + 1):
+        if not pending:
+            break
+        placed = []
+        unplaced = []
+        id_pos = {r["retailer_id"]: i for i, r in enumerate(ordered)}
+        for row in pending:
+            anchor = row.get("delivery_after_retailer_id")
+            pos = id_pos.get(anchor)
+            if pos is None:
+                unplaced.append(row)
+                continue
+            ordered.insert(pos + 1, row)
+            # Rebuild id_pos because insertion shifted indices.
+            id_pos = {r["retailer_id"]: i for i, r in enumerate(ordered)}
+            placed.append(row)
+        if not placed:
+            # No progress — anchors point outside the zone or cycle.
+            break
+        pending = unplaced
+
+    # Any still-pending rows (anchor not in this zone / cycle): append at
+    # the end so they still get a slot.
+    ordered.extend(pending)
+    return ordered
 
 
 async def generate_route_plan_from_indents(date: str) -> dict:
@@ -184,10 +275,21 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             "message": "No indents or dispatches found for this date"
         }
     
-    # Get retailer details (zone, area, assigned_to)
+    # Get retailer details (zone, area, assigned_to, route sequence, phone,
+    # and the "deliver after" anchor so we can order the zone's rows).
     retailers = await db.users.find(
         {"id": {"$in": list(all_retailer_ids)}, "role": "retailer"},
-        {"_id": 0, "id": 1, "company_name": 1, "zone": 1, "area": 1, "assigned_to": 1}
+        {
+            "_id": 0,
+            "id": 1,
+            "company_name": 1,
+            "zone": 1,
+            "area": 1,
+            "assigned_to": 1,
+            "route_sequence_num": 1,
+            "delivery_after_retailer_id": 1,
+            "contact": 1,
+        }
     ).to_list(1000)
     
     retailer_map = {r["id"]: r for r in retailers}
@@ -238,7 +340,14 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             "crate_count": None,
             "assigned_to": assigned_to,
             "assigned_to_name": assigned_to_name,
-            "order": len(zones_data[zone_name]["retailers"]) + 1
+            "order": len(zones_data[zone_name]["retailers"]) + 1,
+            # Route-planning fields (user ask, Nov 2026): rows are sorted
+            # by route_sequence_num asc; rows without seq_num anchor to
+            # `delivery_after_retailer_id` if present; everything else goes
+            # last. UI shows phone + red "seq missing" chip on nulls.
+            "route_sequence_num": retailer_info.get("route_sequence_num"),
+            "delivery_after_retailer_id": retailer_info.get("delivery_after_retailer_id"),
+            "contact": retailer_info.get("contact") or "",
         })
 
         zones_data[zone_name]["total_qty"] += total_qty
@@ -248,6 +357,12 @@ async def generate_route_plan_from_indents(date: str) -> dict:
     zones_list = []
     for zone_name in sorted(zones_data.keys()):
         zone = zones_data[zone_name]
+        # Default delivery order per zone: ascending route_sequence_num,
+        # then "after X" anchors, then everything else in insertion order.
+        zone["retailers"] = _order_zone_retailers(zone["retailers"])
+        # Re-stamp the display order so saved plans + UI stay in sync.
+        for i, r in enumerate(zone["retailers"], start=1):
+            r["order"] = i
         zone["vehicle_type"] = suggest_vehicle(zone["total_crates"])
         zones_list.append(zone)
     

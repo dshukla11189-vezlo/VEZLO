@@ -131,6 +131,14 @@ async def get_route_plan(
                     retailer["delivery_sequence_num"] = live.get("delivery_sequence_num")
                     retailer["delivery_after_retailer_id"] = live.get("delivery_after_retailer_id")
                     retailer["contact"] = live.get("contact") or retailer.get("contact") or ""
+                # Apply the same ordering rules to saved plans so they stay
+                # in sync with the latest delivery_sequence_num / anchors the
+                # admin set in User Management after the plan was first
+                # saved (user ask, Nov 2026). Admin can still drag to
+                # override and re-save.
+                zone["retailers"] = _order_zone_retailers(zone.get("retailers", []))
+                for i, r in enumerate(zone["retailers"], start=1):
+                    r["order"] = i
             return saved_plan
     else:
         # Delete old saved plan if regenerating

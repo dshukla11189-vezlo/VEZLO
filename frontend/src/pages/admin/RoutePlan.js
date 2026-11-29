@@ -43,7 +43,7 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
     isDragging,
   } = useSortable({ id: retailer.retailer_id, disabled: isReadOnly });
 
-  const hasSeq = retailer.route_sequence_num !== null && retailer.route_sequence_num !== undefined && retailer.route_sequence_num !== '';
+  const hasSeq = retailer.delivery_sequence_num !== null && retailer.delivery_sequence_num !== undefined && retailer.delivery_sequence_num !== '';
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
@@ -81,7 +81,7 @@ const SortableRetailerRow = ({ retailer, index, zoneColor, isReadOnly, onCrateCh
       <td className="px-2 py-1 text-xs text-center font-semibold">
         {hasSeq ? (
           <span className="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-            {retailer.route_sequence_num}
+            {retailer.delivery_sequence_num}
           </span>
         ) : (
           <span className="text-red-500">—</span>
@@ -630,11 +630,11 @@ const RoutePlan = ({ userRole = 'admin' }) => {
               </thead>
               <tbody>
                 ${zone.retailers.map((r, i) => `
-                  <tr${(r.route_sequence_num === null || r.route_sequence_num === undefined || r.route_sequence_num === '') ? ' style="background:#FEF2F2"' : ''}>
+                  <tr${(r.delivery_sequence_num === null || r.delivery_sequence_num === undefined || r.delivery_sequence_num === '') ? ' style="background:#FEF2F2"' : ''}>
                     <td class="center">${i + 1}</td>
-                    <td>${r.retailer_name}${(r.route_sequence_num === null || r.route_sequence_num === undefined || r.route_sequence_num === '') ? '<br/><span style="color:#DC2626;font-size:10px;font-weight:600">Sequence # missing</span>' : ''}</td>
+                    <td>${r.retailer_name}${(r.delivery_sequence_num === null || r.delivery_sequence_num === undefined || r.delivery_sequence_num === '') ? '<br/><span style="color:#DC2626;font-size:10px;font-weight:600">Sequence # missing</span>' : ''}</td>
                     <td>${r.area || '-'}</td>
-                    <td class="center">${(r.route_sequence_num !== null && r.route_sequence_num !== undefined && r.route_sequence_num !== '') ? r.route_sequence_num : '—'}</td>
+                    <td class="center">${(r.delivery_sequence_num !== null && r.delivery_sequence_num !== undefined && r.delivery_sequence_num !== '') ? r.delivery_sequence_num : '—'}</td>
                     <td class="center">${r.qty}</td>
                     <td class="center">${r.crate_count !== null && r.crate_count !== undefined ? r.crate_count : ''}</td>
                     <td>${r.assigned_to_name || 'Unassigned'}</td>

@@ -115,7 +115,7 @@ async def get_route_plan(
                     {
                         "_id": 0,
                         "id": 1,
-                        "route_sequence_num": 1,
+                        "delivery_sequence_num": 1,
                         "delivery_after_retailer_id": 1,
                         "contact": 1,
                     }
@@ -128,7 +128,7 @@ async def get_route_plan(
                     if retailer.get("assigned_to") and not retailer.get("assigned_to_name"):
                         retailer["assigned_to_name"] = await get_field_team_name(retailer["assigned_to"])
                     live = retailer_detail_map.get(retailer.get("retailer_id")) or {}
-                    retailer["route_sequence_num"] = live.get("route_sequence_num")
+                    retailer["delivery_sequence_num"] = live.get("delivery_sequence_num")
                     retailer["delivery_after_retailer_id"] = live.get("delivery_after_retailer_id")
                     retailer["contact"] = live.get("contact") or retailer.get("contact") or ""
             return saved_plan
@@ -145,7 +145,7 @@ def _order_zone_retailers(retailers: list) -> list:
     """Order retailers within a zone for the Route Plan tab.
 
     Rules (user ask, Nov 2026):
-    1. Retailers with a `route_sequence_num` go first, sorted ascending.
+    1. Retailers with a `delivery_sequence_num` go first, sorted ascending.
        Sequence number wins over any conflicting "delivery after" link.
     2. Retailers with no seq_num but a `delivery_after_retailer_id` get
        slotted into the ordered list right after the referenced anchor.
@@ -159,7 +159,7 @@ def _order_zone_retailers(retailers: list) -> list:
         return retailers
 
     def _seq_of(r):
-        v = r.get("route_sequence_num")
+        v = r.get("delivery_sequence_num")
         try:
             return int(v)
         except (TypeError, ValueError):
@@ -275,7 +275,7 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             "message": "No indents or dispatches found for this date"
         }
     
-    # Get retailer details (zone, area, assigned_to, route sequence, phone,
+    # Get retailer details (zone, area, assigned_to, sequence, phone,
     # and the "deliver after" anchor so we can order the zone's rows).
     retailers = await db.users.find(
         {"id": {"$in": list(all_retailer_ids)}, "role": "retailer"},
@@ -286,7 +286,7 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             "zone": 1,
             "area": 1,
             "assigned_to": 1,
-            "route_sequence_num": 1,
+            "delivery_sequence_num": 1,
             "delivery_after_retailer_id": 1,
             "contact": 1,
         }
@@ -342,10 +342,10 @@ async def generate_route_plan_from_indents(date: str) -> dict:
             "assigned_to_name": assigned_to_name,
             "order": len(zones_data[zone_name]["retailers"]) + 1,
             # Route-planning fields (user ask, Nov 2026): rows are sorted
-            # by route_sequence_num asc; rows without seq_num anchor to
+            # by delivery_sequence_num asc; rows without seq_num anchor to
             # `delivery_after_retailer_id` if present; everything else goes
             # last. UI shows phone + red "seq missing" chip on nulls.
-            "route_sequence_num": retailer_info.get("route_sequence_num"),
+            "delivery_sequence_num": retailer_info.get("delivery_sequence_num"),
             "delivery_after_retailer_id": retailer_info.get("delivery_after_retailer_id"),
             "contact": retailer_info.get("contact") or "",
         })

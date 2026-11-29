@@ -143,6 +143,59 @@ async def get_next_credit_note_number(db_instance, retailer_prefix: str) -> str:
 # (preserving the adjustment history) instead of inserting a duplicate.
 EXCESS_CN_EPSILON = 0.50  # treat anything <= ₹0.50 as rounding noise
 
+
+def _rejection_matches_invoice_item(rejection: dict, item: dict) -> bool:
+    """Case-insensitive match of (product, variant) between a rejection row
+    and an invoice line. Falls back to product-only match when the rejection
+    has no variant info."""
+    def _norm(s):
+        return (s or "").strip().lower() if isinstance(s, str) else s
+
+    rpid = rejection.get("product_id")
+    ipid = item.get("product_id")
+    rvid = rejection.get("variant_id")
+    ivid = item.get("variant_id")
+    rpn = _norm(rejection.get("product_name"))
+    ipn = _norm(item.get("product_name"))
+    rvn = _norm(rejection.get("variant_name"))
+    ivn = _norm(item.get("variant_name"))
+
+    product_match = (
+        (rpid and ipid and rpid == ipid)
+        or (rpn and ipn and rpn == ipn)
+    )
+    if not product_match:
+        return False
+    # If the rejection carries no variant info, product-only match is enough
+    # (keeps backfill forgiving for legacy single-variant products).
+    if not rvid and not rvn:
+        return True
+    variant_match = (
+        (rvid and ivid and rvid == ivid)
+        or (rvn and ivn and rvn == ivn)
+        # rejection carries variant_name under variant_id in old data
+        or (rvid and ivn and _norm(rvid) == ivn)
+    )
+    return bool(variant_match)
+
+
+def _is_rejection_already_deducted_on_invoice(invoice: Optional[dict], rejection: dict) -> bool:
+    """Return True if the admin already deducted this rejection on the bill
+    (rejected_qty > 0 on a matching invoice line). Used to block auto-CN
+    creation that would double-compensate the retailer (user ask, Nov 2026).
+    """
+    if not invoice or not rejection:
+        return False
+    if (invoice.get("rejection_amount", 0) or 0) <= 0:
+        return False
+    for item in (invoice.get("items") or []):
+        rejected_qty = item.get("rejected_qty", 0) or item.get("rejection_qty", 0) or 0
+        if rejected_qty <= 0:
+            continue
+        if _rejection_matches_invoice_item(rejection, item):
+            return True
+    return False
+
 async def ensure_excess_credit_note(
     invoice: dict,
     retailer: Optional[dict],
@@ -3639,7 +3692,26 @@ async def create_retailer_rejection(input: RetailerRejectionCreate, current_user
             logger.info(f"Creating credit note for 100% upfront retailer without invoice match - will be linked later")
         
         if should_create_credit_note:
-            # Generate credit note number with retailer prefix (e.g., CN-TAM-0001)
+            # Nov 2026: skip auto-CN when the admin already ticked this
+            # rejection on the invoice itself. For retailers with upfront
+            # > 0 (chiefly the Tamanna Mart cohort that this ask is scoped
+            # to), that means the rejection has already been netted off
+            # the bill and a CN would double-credit them.
+            upfront_pct = retailer.get("upfront_collection_percentage", 0) or 0
+            dummy_rejection = {
+                "product_id": input.product_id,
+                "variant_id": input.variant_id,
+                "product_name": input.product_name,
+                "variant_name": input.variant_name,
+            }
+            if upfront_pct > 0 and _is_rejection_already_deducted_on_invoice(invoice, dummy_rejection):
+                should_create_credit_note = False
+                logger.info(
+                    f"Skipping CN for {retailer.get('company_name')} rejection "
+                    f"(already deducted on invoice {invoice.get('invoice_number')})"
+                )
+
+        if should_create_credit_note:
             retailer_name = retailer.get("company_name", retailer.get("name", ""))
             retailer_prefix = ''.join(c for c in retailer_name.upper() if c.isalpha())[:3] or "RET"
             credit_note_number = await get_next_credit_note_number(db, retailer_prefix)
@@ -5906,16 +5978,20 @@ async def get_retailer_credit_summary(retailer_id: str, current_user: dict = Dep
 @router.post("/retailer-credit-notes/backfill-missing")
 async def backfill_missing_credit_notes(
     retailer_id: str = None,
+    dry_run: bool = True,
     current_user: dict = Depends(get_current_user)
 ):
     """
     Find rejections that don't have credit notes and create them.
-    This is useful for fixing historical data where credit notes should have been generated.
-    
-    Logic:
-    - Find all rejections (optionally filtered by retailer_id)
-    - For each rejection, check if a credit note exists (via rejection_id link)
-    - If no credit note exists, find the correct invoice and create the credit note
+
+    Nov 2026 refinements:
+    - `dry_run` defaults to **True**: returns the list of candidates (and
+      what would be skipped) WITHOUT writing anything. Admin must pass
+      `dry_run=false` to actually insert.
+    - Rejections already deducted on the matched invoice (i.e. the admin
+      ticked rejected_qty on an invoice line that matches product/variant
+      and the invoice carries a rejection_amount) are SKIPPED to avoid
+      double-compensating upfront retailers.
     """
     if current_user["role"] not in ["admin", "staff"]:
         raise HTTPException(status_code=403, detail="Only admin/staff can backfill credit notes")
@@ -5947,8 +6023,11 @@ async def backfill_missing_credit_notes(
     skipped_already_exists = 0
     skipped_no_invoice = 0
     skipped_not_fully_paid = 0
+    skipped_already_deducted = 0
+    skipped_already_deducted_details = []
     errors = []
     created_details = []
+    would_create_details = []  # dry-run preview
     
     for rejection in rejections:
         rejection_id = rejection.get("id")
@@ -6050,15 +6129,45 @@ async def backfill_missing_credit_notes(
         if not is_upfront_retailer and total_paid < net_payable and net_payable > 0:
             skipped_not_fully_paid += 1
             continue
-        
+
+        # Nov 2026: skip rejections already ticked on the invoice (admin
+        # already deducted them, so a backfill CN would double-credit).
+        # Strict for upfront > 0, which is the Tamanna Mart cohort that
+        # kicked off this change.
+        if upfront_pct > 0 and _is_rejection_already_deducted_on_invoice(invoice, rejection):
+            skipped_already_deducted += 1
+            skipped_already_deducted_details.append({
+                "rejection_id": rejection_id,
+                "retailer": retailer.get("company_name") or retailer.get("name"),
+                "invoice_number": invoice.get("invoice_number"),
+                "product": rejection.get("product_name"),
+                "variant": rejection.get("variant_name"),
+                "rejection_value": round(rejection_value, 2),
+            })
+            continue
+
         # Generate credit note number
         retailer_name = retailer.get("company_name", retailer.get("name", ""))
         retailer_prefix = ''.join(c for c in retailer_name.upper() if c.isalpha())[:3] or "RET"
-        credit_note_number = await get_next_credit_note_number(db, retailer_prefix)
-        
+
         # Calculate credit amount after deducting commission
         commission_pct = retailer.get("commission_percentage", 0) or 0
         credit_amount = rejection_value * (1 - commission_pct / 100)
+
+        # Dry-run: collect the candidate without inserting.
+        if dry_run:
+            would_create_details.append({
+                "rejection_id": rejection_id,
+                "retailer": retailer_name,
+                "invoice": invoice.get("invoice_number"),
+                "rejection_value": round(rejection_value, 2),
+                "credit_amount": round(credit_amount, 2),
+                "product": rejection.get("product_name"),
+                "variant": rejection.get("variant_name"),
+            })
+            continue
+
+        credit_note_number = await get_next_credit_note_number(db, retailer_prefix)
         
         # Create credit note
         credit_note = {
@@ -6108,21 +6217,154 @@ async def backfill_missing_credit_notes(
         
         logger.info(f"Backfill: Created credit note {credit_note_number} for rejection {rejection_id} - Amount: ₹{credit_amount}")
     
+    total_would_amount = round(sum(c["credit_amount"] for c in would_create_details), 2)
     return {
-        "message": f"Backfill complete. Created {created_count} credit notes.",
+        "dry_run": dry_run,
+        "message": (
+            f"Dry-run: {len(would_create_details)} credit notes would be created "
+            f"(total ₹{total_would_amount}). Pass dry_run=false to create."
+            if dry_run else
+            f"Backfill complete. Created {created_count} credit notes."
+        ),
         "summary": {
             "total_rejections_checked": len(rejections),
             "credit_notes_created": created_count,
+            "would_create_count": len(would_create_details),
+            "would_create_total": total_would_amount,
             "skipped_already_has_cn": skipped_already_exists,
             "skipped_no_invoice_found": skipped_no_invoice,
-            "skipped_invoice_not_fully_paid": skipped_not_fully_paid
+            "skipped_invoice_not_fully_paid": skipped_not_fully_paid,
+            "skipped_already_deducted_on_invoice": skipped_already_deducted,
         },
+        "would_create": would_create_details,
+        "skipped_already_deducted": skipped_already_deducted_details,
         "created": created_details,
         "errors": errors[:10]  # Limit errors shown
     }
 
 
-@router.post("/retailer-credit-notes/reconcile-100-upfront")
+@router.post("/retailer-credit-notes/void-backfilled")
+async def void_backfilled_credit_notes(
+    body: dict,
+    current_user: dict = Depends(get_current_user),
+):
+    """One-shot admin action: VOID the Nov 29, 2026 Tamanna Mart backfill
+    credit notes that were created in error (rejections had already been
+    deducted on the invoice itself, so the CNs would double-credit).
+
+    Body:
+      { "confirm": false }  → dry-run. Returns count, total, full records
+                              (for backup) and the mismatch list (CNs whose
+                              product/pack-size don't match any rejected
+                              line on their invoice).
+      { "confirm": true  }  → voids the CNs. Never deletes.
+
+    Scope (fixed, per user ask Nov 2026):
+      - backfilled = true
+      - retailer_name = "Tamanna Mart"
+      - status = "pending"
+      - adjusted_amount = 0
+      - created_at on 2026-11-29 between 18:40 and 18:50 UTC
+    """
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can void backfilled credit notes")
+
+    confirm = bool(body.get("confirm"))
+
+    match: dict = {
+        "backfilled": True,
+        "status": "pending",
+        "adjusted_amount": 0,
+        "retailer_name": {"$regex": r"^tamanna\s*mart$", "$options": "i"},
+        # Window: 2026-11-29 18:40 - 18:50 UTC. created_at is an ISO
+        # string so a string range filter works.
+        "created_at": {
+            "$gte": "2026-11-29T18:40:00",
+            "$lt":  "2026-11-29T18:50:00",
+        },
+    }
+
+    cns = await db.retailer_credit_notes.find(match, {"_id": 0}).to_list(10000)
+    total_amount = round(sum(float(c.get("amount") or 0) for c in cns), 2)
+
+    # Mismatch audit: flag CNs whose product/pack-size doesn't match any
+    # rejected line (rejected_qty > 0) on the invoice they claim to be
+    # against. These are the clearest "wrong CN" cases.
+    mismatches = []
+    invoice_cache: dict = {}
+    for cn in cns:
+        inv_id = cn.get("original_invoice_id")
+        if not inv_id:
+            continue
+        if inv_id not in invoice_cache:
+            invoice_cache[inv_id] = await db.retailer_invoices.find_one({"id": inv_id}, {"_id": 0})
+        invoice = invoice_cache[inv_id]
+        if not invoice:
+            continue
+        # Each backfill CN has rejection_details (list of items).
+        for det in (cn.get("rejection_details") or []):
+            dummy_rej = {
+                "product_id": det.get("product_id"),
+                "variant_id": det.get("variant_id") or det.get("variant_name"),
+                "product_name": det.get("product_name"),
+                "variant_name": det.get("variant_name"),
+            }
+            matched = False
+            for item in (invoice.get("items") or []):
+                if (item.get("rejected_qty", 0) or item.get("rejection_qty", 0) or 0) <= 0:
+                    continue
+                if _rejection_matches_invoice_item(dummy_rej, item):
+                    matched = True
+                    break
+            if not matched:
+                mismatches.append({
+                    "credit_note_number": cn.get("credit_note_number"),
+                    "invoice_number": cn.get("original_invoice_number"),
+                    "product": det.get("product_name"),
+                    "pack_size": det.get("variant_name"),
+                    "amount": round(float(cn.get("amount") or 0), 2),
+                })
+
+    if not confirm:
+        return {
+            "dry_run": True,
+            "count": len(cns),
+            "total_amount": total_amount,
+            "mismatch_count": len(mismatches),
+            "mismatches": mismatches,
+            # Full backup payload. Admin UI can offer "Download JSON".
+            "credit_notes_backup": cns,
+        }
+
+    # Confirm path: void every matched CN.
+    now_iso = datetime.now(timezone.utc).isoformat()
+    voided_reason = "Backfill error – rejection already deducted in invoice (upfront retailer)"
+    ids_to_void = [c.get("id") for c in cns if c.get("id")]
+    result = await db.retailer_credit_notes.update_many(
+        {"id": {"$in": ids_to_void}},
+        {"$set": {
+            "status": "void",
+            "voided_at": now_iso,
+            "voided_reason": voided_reason,
+            # Belt-and-braces: zero the pending so any sum-based reports
+            # that don't filter by status still exclude these.
+            "pending_amount": 0,
+            "updated_at": now_iso,
+        }},
+    )
+    logger.info(
+        f"[VOID_BACKFILL_CN] admin={current_user.get('user_id')} "
+        f"voided={result.modified_count} total=₹{total_amount}"
+    )
+    return {
+        "dry_run": False,
+        "voided_count": result.modified_count,
+        "total_amount_voided": total_amount,
+        "voided_reason": voided_reason,
+    }
+
+
+
 async def reconcile_100_upfront_credit_notes(
     retailer_id: Optional[str] = None,
     dry_run: bool = True,
@@ -7818,7 +8060,7 @@ async def get_invoice_final_summary(
     # Get credit notes adjusted against each invoice
     credit_notes = await db.retailer_credit_notes.find({
         "retailer_id": {"$in": retailer_ids} if retailer_ids else {"$exists": True},
-        "status": {"$ne": "voided"}
+        "status": {"$nin": ["voided", "void"]}
     }, {"_id": 0}).to_list(10000)
     
     # Build credit note map by adjusted invoice
@@ -10242,7 +10484,7 @@ async def get_retailer_statement(
     credit_notes = await db.retailer_credit_notes.find({
         "retailer_id": retailer_id,
         "created_at": {"$gte": start_date, "$lte": end_date + "T23:59:59"},
-        "status": {"$ne": "voided"}
+        "status": {"$nin": ["voided", "void"]}
     }, {"_id": 0}).to_list(1000)
     
     for cn in credit_notes:

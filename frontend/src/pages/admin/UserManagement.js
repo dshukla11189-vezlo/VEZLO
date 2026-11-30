@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import Layout from '../../components/Layout';
 import api from '../../utils/api';
+import { getUser } from '../../utils/auth';
 import { toast } from 'sonner';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
@@ -14,7 +15,7 @@ import {
   Search, Eye, EyeOff, Mail, Phone, X, MapPin, ChevronDown, ChevronUp,
   ChevronRight,
   UserPlus, UserCheck2, Activity, UserX, Clock,
-  Sparkles, Moon, History, HelpCircle
+  Sparkles, Moon, History, HelpCircle, Download
 } from 'lucide-react';
 import ZonesPanel from './ZonesPanel';
 import { zoneBgClass } from '../../utils/zoneColors';
@@ -28,6 +29,8 @@ const ROLE_CONFIG = {
 
 export default function UserManagement() {
   const { t } = useTranslation();
+  const currentUser = getUser();
+  const isAdmin = currentUser?.role === 'admin';
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -35,6 +38,7 @@ export default function UserManagement() {
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [isExportingRetailers, setIsExportingRetailers] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -440,6 +444,38 @@ export default function UserManagement() {
     setShowModal(true);
   };
 
+  // Admin-only: download an Excel of every retailer with the columns
+  // requested by the user (S no, shop, owner, locality, zone, status,
+  // onboarding date, address, phone, num of orders, first payment status).
+  const handleDownloadRetailersExcel = async () => {
+    if (!isAdmin) return;
+    setIsExportingRetailers(true);
+    try {
+      const res = await api.get('/api/users/retailers/export', {
+        responseType: 'blob',
+        timeout: 120000,
+      });
+      const blob = new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const today = new Date().toISOString().slice(0, 10);
+      a.download = `Retailers_${today}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success('Retailer list downloaded');
+    } catch (error) {
+      console.error('Retailer export failed:', error);
+      toast.error('Failed to download: ' + (error.response?.data?.detail || error.message));
+    } finally {
+      setIsExportingRetailers(false);
+    }
+  };
+
   // Filter users. For Retailer tab the search also looks into contact
   // (mobile) and area (locality) so the admin can find a shop by any of
   // the four identifiers shown on the row.
@@ -603,13 +639,28 @@ export default function UserManagement() {
               Manage admin, staff, and retailer accounts
             </p>
           </div>
-          <Button 
-            onClick={openNewUserModal}
-            className="bg-[#14532D] hover:bg-[#166534]"
-            data-testid="add-user-btn"
-          >
-            <Plus size={16} className="mr-1" /> Add User
-          </Button>
+          <div className="flex gap-2 flex-wrap">
+            {isAdmin && (
+              <Button
+                onClick={handleDownloadRetailersExcel}
+                disabled={isExportingRetailers}
+                variant="outline"
+                className="border-emerald-700 text-emerald-700 hover:bg-emerald-50"
+                data-testid="download-retailers-excel-btn"
+                title="Download Excel of all retailers"
+              >
+                <Download size={16} className="mr-1" />
+                {isExportingRetailers ? 'Preparing…' : 'Download Retailers (Excel)'}
+              </Button>
+            )}
+            <Button 
+              onClick={openNewUserModal}
+              className="bg-[#14532D] hover:bg-[#166534]"
+              data-testid="add-user-btn"
+            >
+              <Plus size={16} className="mr-1" /> Add User
+            </Button>
+          </div>
         </div>
 
         {/* Role Filter Tabs */}

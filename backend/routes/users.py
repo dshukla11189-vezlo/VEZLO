@@ -58,6 +58,138 @@ async def get_users(current_user: dict = Depends(get_current_user)):
     return users
 
 
+@router.get("/users/retailers/export")
+async def export_retailers_excel(current_user: dict = Depends(get_current_user)):
+    """Admin-only: download an .xlsx of ALL retailers with the columns
+    requested by the user:
+      S no, Retailer name (Shop Name), Owner name, Locality, Zone, Status,
+      Onboarding date, Address, Phone, Num of orders, First Payment Status.
+
+    'Num of orders'  = count of retailer_invoices for the retailer.
+    'First Payment Status' = 'Yes' if at least one `retailer_payments` row
+       exists for that retailer, else 'No'. This matches the user's
+       phrasing ("if even 1 payment has been made by the retailer against
+       any invoice").
+    """
+    from fastapi.responses import StreamingResponse
+    from io import BytesIO
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can export retailers")
+
+    # 1. Pull all retailers.
+    retailers = await db.users.find(
+        {"role": "retailer"},
+        {
+            "_id": 0,
+            "id": 1,
+            "company_name": 1,
+            "name": 1,
+            "area": 1,
+            "zone": 1,
+            "status": 1,
+            "created_at": 1,
+            "address": 1,
+            "contact": 1,
+        },
+    ).to_list(100000)
+
+    if not retailers:
+        retailer_ids = []
+    else:
+        retailer_ids = [r["id"] for r in retailers if r.get("id")]
+
+    # 2. Per-retailer invoice counts, in one aggregation pass.
+    invoice_count_by_retailer = {}
+    if retailer_ids:
+        async for row in db.retailer_invoices.aggregate([
+            {"$match": {"retailer_id": {"$in": retailer_ids}}},
+            {"$group": {"_id": "$retailer_id", "n": {"$sum": 1}}},
+        ]):
+            invoice_count_by_retailer[row["_id"]] = int(row.get("n") or 0)
+
+    # 3. Which retailers have made at least one payment?
+    paid_retailer_ids = set()
+    if retailer_ids:
+        async for row in db.retailer_payments.aggregate([
+            {"$match": {"retailer_id": {"$in": retailer_ids}}},
+            {"$group": {"_id": "$retailer_id"}},
+        ]):
+            paid_retailer_ids.add(row["_id"])
+
+    # 4. Build workbook.
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Retailers"
+
+    headers = [
+        "S. No", "Retailer Name (Shop)", "Owner Name", "Locality", "Zone",
+        "Status", "Onboarding Date", "Address", "Phone", "Num of Orders",
+        "First Payment Status",
+    ]
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="4F46E5")  # indigo-600
+    header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for col_idx, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col_idx, value=h)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = header_align
+    ws.row_dimensions[1].height = 30
+
+    # Sort by onboarding date (newest first), fall back to name.
+    def _sort_key(r):
+        c = r.get("created_at") or ""
+        return (c or "", (r.get("company_name") or "").lower())
+    retailers.sort(key=_sort_key, reverse=True)
+
+    for i, r in enumerate(retailers, start=1):
+        rid = r.get("id")
+        onboarding = (r.get("created_at") or "")
+        # Keep ISO stripped to a date-only field. The format matches how
+        # the UI displays retailer creation dates (YYYY-MM-DD).
+        if isinstance(onboarding, str) and len(onboarding) >= 10:
+            onboarding = onboarding[:10]
+        orders_n = invoice_count_by_retailer.get(rid, 0)
+        first_payment = "Yes" if rid in paid_retailer_ids else "No"
+        row = [
+            i,
+            r.get("company_name") or "",
+            r.get("name") or "",
+            r.get("area") or "",
+            r.get("zone") or "",
+            r.get("status") or "",
+            onboarding,
+            r.get("address") or "",
+            r.get("contact") or "",
+            orders_n,
+            first_payment,
+        ]
+        for col_idx, v in enumerate(row, 1):
+            ws.cell(row=i + 1, column=col_idx, value=v)
+
+    # Column widths
+    widths = [6, 28, 22, 20, 20, 12, 14, 32, 14, 12, 18]
+    for idx, w in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(idx)].width = w
+    ws.freeze_panes = "A2"
+
+    # Stream the xlsx.
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    filename = f"Retailers_{today}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.post("/users")
 async def create_user(input: RegisterRequest, current_user: dict = Depends(get_current_user)):
     if current_user["role"] != "admin":

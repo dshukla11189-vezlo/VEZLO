@@ -1,5 +1,11 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 30, 2026) — Admin: Download Retailers (Excel) in User Management
+- **New admin-only button** "Download Retailers (Excel)" in `/admin/users` top-right (`data-testid="download-retailers-excel-btn"`, hidden for non-admins). Hits `GET /api/users/retailers/export` with a 120-second timeout.
+- **Backend endpoint** (`backend/routes/users.py`): admin-only export that streams a `Retailers_YYYY-MM-DD.xlsx` (openpyxl) with 11 columns exactly as the user asked — S. No, Retailer Name (Shop), Owner Name, Locality, Zone, Status, Onboarding Date, Address, Phone, Num of Orders, First Payment Status. Non-admin gets 403.
+- **Column semantics**: `Num of Orders` = `retailer_invoices.count_documents({retailer_id})` via a single `$group` pass; `First Payment Status` = "Yes"/"No" based on whether any `retailer_payments` row exists for that retailer (user's definition — "if even 1 payment has been made by the retailer against any invoice"). `Locality` maps to `area` (the field actually used in retailer docs). Rows are sorted newest-onboarding-first.
+- **Verified on preview**: 149 retailer rows exported (20 KB xlsx), e.g. Poornima SM shows 5 orders / First Payment=Yes; brand-new retailers show 0 / No. Admin gets 200, retailer login gets 403.
+
 ## Recent (Nov 30, 2026) — Excess-payment credit notes completed + verified (iter 95-96)
 - **Shared helper is now the single source of truth**: `_compute_invoice_excess(invoice, retailer)` in `backend/routes/retailer_portal.py` computes `excess = paid − (effective_net_payable − credit_adjusted)`. Payment (`record_invoice_payment`), bulk payment (`create_bulk_retailer_payment`), invoice regenerate (STEP 9b), backfill GET (`list_excess_backfill_candidates`) and backfill POST (`run_excess_backfill`) all go through this same helper so each invoice has AT MOST one excess CN and 100%-upfront retailers follow the invoice-screen payable.
 - **Two correctness bugs fixed** (flagged by testing iter 95):

@@ -1304,6 +1304,11 @@ async def _generate_auto_indent_v2(
         # Full transparency: filtered products with reasons
         "filtered_products": filtered_products,
         "filtered_products_summary": filtered_products_summary,
+        # Audit trail: admin-side auto-indent cron is effectively an
+        # Admin action - makes the "Modification History" popup render
+        # "Created by Admin (Auto-generated)" instead of "by Unknown".
+        "created_by_role": "admin",
+        "created_by_name": "Auto-generated",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }

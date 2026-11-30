@@ -1,5 +1,18 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Nov 30, 2026) — Indent "Modification History" now captures every intermediate edit
+- **Bug** (user-reported with screenshot of Tamanna Mart 2026-12-01 indent): the Modification History popup only showed the first step (Created) and the latest step (Modified), dropping intermediate edits. For the reported indent (admin auto-created → retailer edited → admin edited) only 2 of 3 entries rendered.
+- **Root cause**: `PUT /api/retailer-indents/{id}` in `backend/routes/retailer_portal.py` (used by both admin and retailer frontends) stamped `last_modified_at/by_*` and wrote an audit snapshot to `indent_revisions`, but **did not** append to the indent's own `revision_history` array. The frontend popup walks exactly this array (lines 26521-26557 in `RetailerOrders.js`), so only the latest edit was visible via the `last_modified_*` fallback and intermediate edits silently vanished.
+- **Fix** (3 changes):
+  1. `retailer_portal.py` PUT endpoint now appends a `{revised_at, revised_by, revised_by_role, revised_by_name, previous_item_count, new_item_count, previous_total_qty, new_total_qty, reason: "put_endpoint_edit"}` entry on every call, mirroring the retailer-resubmit path already in place.
+  2. Auto-indent generators (`forecasting/service.py` v2 and `forecasting/legacy_v1.py` v1) now stamp `created_by_role: "admin"` and `created_by_name: "Auto-generated"` so the Created event reads "Created by Admin (Auto-generated)" instead of "Created by Unknown (Auto-generated)".
+  3. Frontend popup falls back to `role=admin` + `name=Auto-generated` when `is_auto_generated=true` and the stored doc has no explicit creator, so legacy pre-fix indents also render cleanly.
+- **Test coverage**: `backend/tests/test_indent_modification_history.py` locks in the 3-step scenario:
+  - admin auto-creates indent → retailer PUT → admin PUT ⇒ `revision_history` has exactly 2 entries in the right roles and order, with correct previous/new item counts and total qty.
+  - single admin PUT ⇒ exactly 1 revision entry, role=admin.
+- **Regression**: 37 of our indent-related tests pass; 3 pre-existing `test_indent_upsert_dedup.py` failures are unrelated (data collisions with real preview indents on TEST_DATE_A, present on `main` before this change).
+- Pre-fix indents whose revisions were lost are unrecoverable — the write path never stored them. Going forward every edit is captured.
+
 ## Recent (Nov 30, 2026) — Admin: Download Retailers (Excel) in User Management
 - **New admin-only button** "Download Retailers (Excel)" in `/admin/users` top-right (`data-testid="download-retailers-excel-btn"`, hidden for non-admins). Hits `GET /api/users/retailers/export` with a 120-second timeout.
 - **Backend endpoint** (`backend/routes/users.py`): admin-only export that streams a `Retailers_YYYY-MM-DD.xlsx` (openpyxl) with 11 columns exactly as the user asked — S. No, Retailer Name (Shop), Owner Name, Locality, Zone, Status, Onboarding Date, Address, Phone, Num of Orders, First Payment Status. Non-admin gets 403.

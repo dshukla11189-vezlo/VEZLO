@@ -1380,12 +1380,36 @@ async def update_retailer_indent(indent_id: str, input: RetailerIndentCreate, cu
     from dependencies import build_modified_marker
     update_data.update(await build_modified_marker(current_user))
 
+    # Append to revision_history so the admin "Modification History" popup
+    # renders EVERY intermediate edit, not only the first-created +
+    # last-modified pair (Nov 2026 bug: retailer edit followed by admin
+    # edit was collapsing to just the admin edit because this endpoint
+    # only stamped last_modified_* and never grew revision_history).
+    prev_items = list(existing.get("items") or [])
+    rev_history = list(existing.get("revision_history") or [])
+    rev_history.append({
+        "revised_at": datetime.now(timezone.utc).isoformat(),
+        "revised_by": current_user.get("user_id"),
+        "revised_by_role": current_user.get("role"),
+        "revised_by_name": (
+            current_user.get("name")
+            or current_user.get("email")
+            or current_user.get("user_id")
+        ),
+        "previous_item_count": len(prev_items),
+        "new_item_count": len(new_items),
+        "previous_total_qty": sum(float(i.get("quantity") or 0) for i in prev_items),
+        "new_total_qty": sum(float(i.get("quantity") or 0) for i in new_items),
+        "reason": "put_endpoint_edit",
+    })
+    update_data["revision_history"] = rev_history
+
     # Task B.4 (Feb 2026): before overwriting items, snapshot the previous
     # items into indent_revisions so a wrong edit can be audited / rolled
     # back. Non-fatal.
     await _save_indent_revision(
         indent_id=indent_id,
-        previous_items=list(existing.get("items") or []),
+        previous_items=prev_items,
         new_items=new_items,
         current_user=current_user,
         reason="update_endpoint",

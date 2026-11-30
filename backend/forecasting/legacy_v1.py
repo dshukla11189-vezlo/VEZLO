@@ -141,6 +141,9 @@ async def generate_auto_indent_v1(db, retailer: dict, target_date) -> dict:
         "remarks": f"Auto-generated (v1 weekday-avg) based on {' + '.join(remarks_parts)}",
         "is_auto_generated": True,
         "auto_indent_engine": "v1_weekday_avg",
+        # Audit: admin-side auto-indent cron is effectively an Admin action.
+        "created_by_role": "admin",
+        "created_by_name": "Auto-generated",
         "created_at": datetime.now(timezone.utc).isoformat(),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }

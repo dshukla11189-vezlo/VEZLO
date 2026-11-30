@@ -26519,12 +26519,19 @@ export default function RetailerOrders() {
 
             // Build the timeline: Created event first, then each revision entry.
             const timeline = [];
+            // Auto-generated indents are an Admin cron action - so when the
+            // stored doc doesn't carry an explicit creator role (legacy rows
+            // before Nov 2026), default to Admin so the popup doesn't say
+            // "by Unknown".
+            const createdRole = historyIndent.created_by_role
+              || (historyIndent.is_auto_generated ? 'admin' : null);
+            const createdName = historyIndent.created_by_name
+              || (historyIndent.is_auto_generated ? 'Auto-generated' : null);
             timeline.push({
               type: 'created',
               at: historyIndent.created_at,
-              by_role: historyIndent.created_by_role,
-              by_name: historyIndent.created_by_name
-                || (historyIndent.is_auto_generated ? 'Auto-generated' : null),
+              by_role: createdRole,
+              by_name: createdName,
               item_count: (historyIndent.items || []).length,
               total_qty: totalQty(historyIndent.items || []),
             });

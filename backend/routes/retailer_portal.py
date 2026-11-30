@@ -5332,7 +5332,7 @@ async def get_pending_credit_notes(retailer_id: str, current_user: dict = Depend
     retailer views agree.
     """
     cns = await db.retailer_credit_notes.find(
-        {"retailer_id": retailer_id},
+        {"retailer_id": retailer_id, "status": {"$nin": ["voided", "void", "cancelled"]}},
         {"_id": 0}
     ).sort("created_at", 1).to_list(10000)
 
@@ -5367,7 +5367,7 @@ async def get_my_credit_notes_summary(current_user: dict = Depends(get_current_u
     
     # Fetch all credit notes for this retailer
     credit_notes = await db.retailer_credit_notes.find(
-        {"retailer_id": retailer_id},
+        {"retailer_id": retailer_id, "status": {"$nin": ["voided", "void", "cancelled"]}},
         {"_id": 0}
     ).sort("created_at", -1).to_list(500)
     
@@ -6080,7 +6080,7 @@ async def get_retailer_credit_summary(retailer_id: str, current_user: dict = Dep
     
     # Fetch all credit notes for this retailer
     credit_notes = await db.retailer_credit_notes.find(
-        {"retailer_id": retailer_id},
+        {"retailer_id": retailer_id, "status": {"$nin": ["voided", "void", "cancelled"]}},
         {"_id": 0}
     ).sort("created_at", -1).to_list(500)
     
@@ -7361,7 +7361,7 @@ async def fix_cn_invoice_sync_issues(
         # "refunded" are not derivable from residual - they're explicit
         # admin states that must survive the realignment.
         current_status = cn.get("status")
-        if current_status in ("voided", "cancelled", "refunded"):
+        if current_status in ("void", "voided", "cancelled", "refunded"):
             continue
         amt = cn.get("amount", 0) or 0
         adj = cn.get("adjusted_amount", 0) or 0

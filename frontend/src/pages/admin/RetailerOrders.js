@@ -13017,6 +13017,8 @@ export default function RetailerOrders() {
           // list on the Credit Notes tab. Matches the retailer-portal
           // /retailer-credit-notes/summary endpoint (amount - adjusted_amount).
           const retailerCreditNotes = creditNotesForTotal.filter(cn => {
+            // Voided / cancelled CNs are never available credit.
+            if (['void', 'voided', 'cancelled'].includes((cn.status || '').toLowerCase())) return false;
             const residual = (cn.amount || 0) - (cn.adjusted_amount || 0);
             if (residual <= 0) return false;
             // If a specific retailer is selected, filter by that retailer

@@ -484,7 +484,7 @@ async def get_retailer_dashboard_for_field_team(
     
     # Credit Notes
     credit_notes = await db.retailer_credit_notes.find(
-        {"retailer_id": retailer_id},
+        {"retailer_id": retailer_id, "status": {"$nin": ["voided", "void", "cancelled"]}},
         {"_id": 0}
     ).sort("created_at", -1).to_list(200)
     

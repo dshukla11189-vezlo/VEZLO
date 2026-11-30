@@ -3698,6 +3698,7 @@ export default function RetailerDashboard({
               return (
                 <button
                   key={item.id}
+                  data-testid={`retailer-menu-${item.id}`}
                   onClick={() => {
                     setActiveTab(item.id);
                     setSideMenuOpen(false);

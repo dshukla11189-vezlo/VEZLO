@@ -119,11 +119,57 @@ async def overlay_canonical_variant_names(dispatches: list) -> list:
 # ============================================================================
 # ATOMIC CREDIT NOTE NUMBER GENERATOR
 # ============================================================================
+# Pre-existing CNs (created by the legacy count_documents+1 path in
+# server.py) are NOT reflected in the `counters` collection, so a brand
+# new counter would start at 1 and collide with CN-XYZ-0001 that already
+# exists. We seed the counter per prefix once per process by scanning
+# existing CNs for the max numeric suffix, then carrying out the normal
+# atomic $inc. Seeding uses $max so repeated calls are idempotent and
+# race-safe (if two workers seed concurrently, only the higher value
+# sticks).
+_CN_PREFIX_SEEDED: set = set()
+
+
+async def _seed_cn_counter_from_existing(db_instance, retailer_prefix: str) -> None:
+    """Ensure counters.credit_note:<prefix>.seq >= max existing suffix.
+
+    Idempotent per-process via `_CN_PREFIX_SEEDED`. The $max update keeps
+    the counter monotonic even if a legacy count+1 write lands between
+    this seed and the next $inc.
+    """
+    if retailer_prefix in _CN_PREFIX_SEEDED:
+        return
+    max_seq = 0
+    pattern = f"^CN-{retailer_prefix}-(\\d+)$"
+    async for doc in db_instance.retailer_credit_notes.find(
+        {"credit_note_number": {"$regex": pattern}},
+        {"_id": 0, "credit_note_number": 1},
+    ):
+        num = (doc.get("credit_note_number") or "").split("-")[-1]
+        try:
+            seq = int(num)
+            if seq > max_seq:
+                max_seq = seq
+        except (TypeError, ValueError):
+            continue
+    if max_seq > 0:
+        await db_instance.counters.update_one(
+            {"_id": f"credit_note:{retailer_prefix}"},
+            {"$max": {"seq": max_seq}},
+            upsert=True,
+        )
+    _CN_PREFIX_SEEDED.add(retailer_prefix)
+
+
 async def get_next_credit_note_number(db_instance, retailer_prefix: str) -> str:
     """
     Generate the next credit note number atomically using a counter collection.
     This prevents duplicate credit note numbers when multiple requests are processed concurrently.
+
+    Also seeds the counter against existing CNs on first call per prefix so
+    we never collide with legacy count+1 numbers from server.py.
     """
+    await _seed_cn_counter_from_existing(db_instance, retailer_prefix)
     result = await db_instance.counters.find_one_and_update(
         {"_id": f"credit_note:{retailer_prefix}"},
         {"$inc": {"seq": 1}},

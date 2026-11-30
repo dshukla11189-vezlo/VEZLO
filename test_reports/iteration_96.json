@@ -1,0 +1,46 @@
+{
+  "summary": "Re-tested the Excess-payment credit notes feature after the iteration-95 fixes. BACKEND: the requested 23-test regression suite passes (23/23). I added test_excess_cn_iter96_fixes.py with 6 tests covering backfill GET amounts (excess 30 on a 0% invoice paid 130 of 100; the upfront invoice paid 80 on net 70, gross 100, comm 20 is NOT listed), backfill POST 'created' then 'updated' with the same CN id and remarks 'Excess Payment', retailer /summary/{own_id}=200 and /summary/{other_id}=403, and admin/staff/field_team=200. All 29 pass. All five iteration-95 bugs are fixed (double-count, upfront payable in payment/bulk/backfill, remarks, updated status, retailer 403). FRONTEND ADMIN: the Excess CN modal description reads 'paid − final payable > ₹0.50' and has no Puneri rows. Of the seeded invoices, the 0% one shows ticked, the 100%-upfront paid-80 one is absent, and Jameel's 100%-upfront paid-125 invoice shows unticked. Submit created 2 CNs, the results panel showed them, and remarks='Excess Payment' in the DB. RETAILER PORTAL (jameel): /summary/{id} returns 200 with no 403 in console, and the excess CN shows the 'Excess Payment' label. INVOICE-DATE FILTER: correct once requests settle, combines with the recorded-date filter, and Clear resets all 4 dates plus the retailer. However, every filter change reloads the whole page (15 API calls), and fast changes show stale or wrong counts. NEW HIGH finding: excess CNs get duplicate CN numbers.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "ensure_excess_credit_note -> get_next_credit_note_number (retailer_portal.py:122/300)", "issue": "Excess CNs get DUPLICATE credit_note_numbers. The counters collection (credit_note:BAG seq=6) is out of sync with server.py:1518, the main rejection-CN path, which numbers by count_documents+1 (Bagwan already has CN-BAG-0001..1258). The excess CN created in this test was numbered CN-BAG-0007, which collides with an existing July CN-BAG-0007. 837 CN numbers are duplicated DB-wide. Unify the numbering (one atomic counter seeded to max existing seq per prefix) or add a unique index.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/retailer-credit-notes (invoice_date_from/to)", "issue": "If original_invoice_id is passed with the invoice-date filter, original_invoice_id is silently ignored. The intersect branch checks query['original_invoice_id'] before that key is ever set (it is set later at line 5255). The UI never sends both, but the API contract is wrong. It also loads up to 50k invoice ids into an $in on every call."},
+      {"endpoint": "ensure_excess_credit_note", "issue": "Excess CNs carry no invoice date (no rejection_date/original_invoice_date). The 'By Invoice Date' grouping in admin and the retailer portal falls back to parsing the date from the invoice number, so any invoice number without an embedded date shows as 'Unknown Date'. I saw this only with synthetic TEST-INV numbers; real numbers like BAG-INV-03JUL2026-001 parse fine."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Admin Credit Notes filters (recorded + invoice date + retailer)", "issue": "loadCreditNotes is a useCallback that depends on every filter. It is also a dependency of the page-level loadAll useEffect (RetailerOrders.js ~3919-3935), so EACH date keystroke/change re-runs loadAll: 15 API calls covering indents, dispatches, invoices, payments, rejections, stats and more, plus setLoading(true). Responses from intermediate states arrive out of order. With fast changes followed by Apply I got wrong counts: 0 instead of 2 for invoice-today + recorded-today, 2 instead of 1 with the Bagwan retailer, and 1 instead of 1000 right after Clear. Once settled (~12s) the results were correct. Fix: drop loadCreditNotes from the loadAll deps (call it once on mount or via a ref) and guard loadCreditNotes with a request-sequence ref or AbortController so only the latest response is applied. This was already true for the recorded-date filter; the new invoice-date filter makes it worse.", "affected_selectors": ["[data-testid='cn-invoice-date-from']", "[data-testid='cn-invoice-date-to']", "[data-testid='cn-recorded-date-from']", "[data-testid='cn-recorded-date-to']", "[data-testid='cn-filters-clear-btn']"]}
+    ],
+    "design_issues": [
+      {"screen": "Admin Credit Notes filters", "issues": ["The Apply button looks redundant because filters already auto-apply on change. Either remove auto-apply or the button.", "The retailer search input and the Apply button have no data-testid."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_excess_cn_iter96_fixes.py", "/app/backend/tests/test_excess_cn_upfront_bulk_edge.py", "/app/backend/tests/test_excess_payment_credit_note.py", "/app/backend/tests/test_backfill_cn_skip_and_void.py", "/app/backend/tests/iter96_ui_seed.py", "/app/test_reports/pytest/iter96_excess.xml"],
+  "action_items": [
+    "HIGH: Fix duplicate credit_note_number for excess CNs. get_next_credit_note_number (counters collection) and server.py:1518 (count+1) disagree. Use one atomic generator everywhere, seed counters to the current max per prefix, and add a unique index on credit_note_number after cleaning up existing duplicates (837 groups).",
+    "MEDIUM: Stop the Credit Notes filter state from re-triggering the page-wide loadAll useEffect, and add a latest-request guard to loadCreditNotes so out-of-order responses can't show stale counts.",
+    "LOW: Fix the original_invoice_id + invoice_date_from/to intersect logic in GET /api/retailer-credit-notes.",
+    "LOW: Store original_invoice_date on excess CNs so 'By Invoice Date' grouping doesn't depend on parsing the invoice number."
+  ],
+  "critical_code_review_comments": [
+    "_compute_invoice_excess is now the single source of truth and is used by the payment path, the bulk defensive path, backfill GET and backfill POST. Correct.",
+    "The backfill GET projection includes everything _get_effective_net_payable needs (gross_value, commission_percentage, invoice_date, retailer model_changed_at). Good.",
+    "ensure_excess_credit_note is still not atomic. Concurrent payments could create two excess CNs. A unique partial index on (original_invoice_id) where source in {excess_payment, overpayment_on_regeneration} is still recommended.",
+    "RetailerOrders.js is 27k lines and Dashboard.js 7.7k+ lines, far beyond maintainable size."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_excess_cn_iter96_fixes.py (new)",
+    "/app/backend/tests/iter96_ui_seed.py (new, seed/cleanup helper for UI checks)",
+    "/app/frontend/src/pages/admin/RetailerOrders.js (added data-testid='cn-filters-clear-btn' to Clear button)",
+    "/app/frontend/src/pages/retailer/Dashboard.js (added data-testid='retailer-menu-{id}' to side-menu buttons)"
+  ],
+  "success_rate": {"backend": "100% (29/29 tests)", "frontend": "~85% (modal, retailer portal and Clear pass; the filter race gives stale results on fast changes)"},
+  "seed_data_creation": "Seeded 2 TEST-RET-* retailers, 3 TEST-INV-* invoices (one under jameel's id) and 2 excess CNs (via the admin modal). All were deleted by id; verified 0 TEST-RET and 0 TEST-INV remain. The run bumped counters 'credit_note:BAG' from 6 to 7; I restored it to 6. The pytest suites create and increment 'credit_note:TES' counters (test prefix only). No production CNs were touched, including the Tamanna Mart ones.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login payload is {identifier, password}. sunil@gmail.com is deactivated, so use DB lookups for an 'other retailer' id. jameel id = 20c9aa99-4a20-4986-a716-d2474c057ea8 (100% upfront). Use iter96_ui_seed.py seed|cleanup for UI checks (state in /tmp/iter96_seed.json). The admin CN tab is reached by clicking the button named 'Credit Notes' at /admin/retailer-orders. Filters auto-apply but race; wait ~12s after changes before reading 'Showing N credit notes'. In the retailer portal, use hamburger-menu-btn and then retailer-menu-creditnotes.",
+  "rca of the issue": "Duplicate CN number: two numbering strategies coexist. server.py:1518 uses count_documents+1 and never touches the counters collection. retailer_portal.get_next_credit_note_number uses counters.{prefix}.seq, which started from 0 and only moves when excess/other helper-based CNs are created. Reproduced: an excess CN for Bagwan got CN-BAG-0007 while CN-BAG-0007 (July) already existed and the latest is CN-BAG-1258. Filter race: useEffect(loadAll, [..., loadCreditNotes]) re-runs on every filter state change, and concurrent loadCreditNotes calls resolve out of order and overwrite state with intermediate-filter results."
+}

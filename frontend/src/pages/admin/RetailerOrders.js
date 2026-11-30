@@ -18240,6 +18240,7 @@ export default function RetailerOrders() {
                     variant="default"
                     onClick={loadCreditNotes}
                     className="h-8 px-3 bg-purple-600 hover:bg-purple-700 text-white"
+                    data-testid="cn-filters-apply-btn"
                   >
                     Apply
                   </Button>
@@ -18256,6 +18257,7 @@ export default function RetailerOrders() {
                         setCreditNoteInvoiceDateTo('');
                       }} 
                       className="h-8 px-2"
+                      data-testid="cn-filters-clear-btn"
                     >
                       <X size={12} /> Clear
                     </Button>

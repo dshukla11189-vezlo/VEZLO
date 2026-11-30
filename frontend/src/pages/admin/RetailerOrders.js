@@ -734,6 +734,15 @@ export default function RetailerOrders() {
   const [excessCNSelected, setExcessCNSelected] = useState({}); // {invoice_id: true}
   const [excessCNResults, setExcessCNResults] = useState(null);
 
+  // Void Backfilled CNs (Nov-29-2026 Tamanna Mart backfill error).
+  // UI for the existing POST /api/retailer-credit-notes/void-backfilled.
+  const [showVoidBackfillModal, setShowVoidBackfillModal] = useState(false);
+  const [voidBackfillLoading, setVoidBackfillLoading] = useState(false);
+  const [voidBackfillSubmitting, setVoidBackfillSubmitting] = useState(false);
+  const [voidBackfillPreview, setVoidBackfillPreview] = useState(null);
+  const [voidBackfillBackupDone, setVoidBackfillBackupDone] = useState(false);
+  const [voidBackfillResult, setVoidBackfillResult] = useState(null);
+
   // Invoice-date filter for the Admin Credit Notes list (user ask).
   const [creditNoteInvoiceDateFrom, setCreditNoteInvoiceDateFrom] = useState('');
   const [creditNoteInvoiceDateTo, setCreditNoteInvoiceDateTo] = useState('');
@@ -2436,6 +2445,73 @@ export default function RetailerOrders() {
       toast.error('Failed: ' + (error.response?.data?.detail || error.message));
     } finally {
       setExcessCNSubmitting(false);
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // Void Backfilled CNs: dry run -> download backup -> confirm void.
+  // Scope is fixed server-side (Tamanna Mart, backfilled, pending,
+  // unadjusted, created 29-Nov-2026 18:40-18:50 UTC). Never deletes.
+  // ---------------------------------------------------------------
+  const loadVoidBackfillPreview = async () => {
+    setVoidBackfillLoading(true);
+    try {
+      const res = await api.post(
+        '/api/retailer-credit-notes/void-backfilled',
+        { confirm: false },
+        { timeout: 120000 },
+      );
+      setVoidBackfillPreview(res.data);
+    } catch (error) {
+      console.error('Failed to load void preview:', error);
+      toast.error('Failed to load: ' + (error.response?.data?.detail || error.message));
+      setVoidBackfillPreview(null);
+    } finally {
+      setVoidBackfillLoading(false);
+    }
+  };
+
+  const openVoidBackfillModal = async () => {
+    setShowVoidBackfillModal(true);
+    setVoidBackfillResult(null);
+    setVoidBackfillBackupDone(false);
+    await loadVoidBackfillPreview();
+  };
+
+  const downloadVoidBackfillBackup = () => {
+    const rows = voidBackfillPreview?.credit_notes_backup || [];
+    const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `backfilled_cn_backup_tamanna_mart_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setVoidBackfillBackupDone(true);
+  };
+
+  const confirmVoidBackfill = async () => {
+    const count = voidBackfillPreview?.count || 0;
+    if (!count) return;
+    if (!window.confirm(`Void ${count} credit note(s) totalling Rs ${voidBackfillPreview.total_amount}? They will be marked void (not deleted).`)) return;
+    setVoidBackfillSubmitting(true);
+    try {
+      const res = await api.post(
+        '/api/retailer-credit-notes/void-backfilled',
+        { confirm: true },
+        { timeout: 120000 },
+      );
+      setVoidBackfillResult(res.data);
+      toast.success(`Voided ${res.data?.voided_count || 0} credit note(s)`);
+      await loadVoidBackfillPreview();
+      loadCreditNotes();
+    } catch (error) {
+      console.error('Failed to void backfilled CNs:', error);
+      toast.error('Failed: ' + (error.response?.data?.detail || error.message));
+    } finally {
+      setVoidBackfillSubmitting(false);
     }
   };
 
@@ -18051,6 +18127,16 @@ export default function RetailerOrders() {
                       >
                         <CreditCard className="h-3 w-3 mr-1" /> Excess Payment CNs
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={openVoidBackfillModal}
+                        className="border-red-400 bg-red-50 text-red-700 hover:bg-red-100 flex-shrink-0"
+                        title="Void the credit notes wrongly created by Backfill CN on 29-Nov-2026 (Tamanna Mart)"
+                        data-testid="open-void-backfill-modal-btn"
+                      >
+                        <Trash2 className="h-3 w-3 mr-1" /> Void Backfilled CNs
+                      </Button>
                       <Button 
                         size="sm" 
                         variant="outline" 
@@ -25705,6 +25791,71 @@ export default function RetailerOrders() {
         </AlertDialogContent>
       </AlertDialog>
       
+      {/* Void Backfilled CNs Modal (29-Nov-2026 Tamanna Mart backfill error) */}
+      <Dialog open={showVoidBackfillModal} onOpenChange={(o) => { setShowVoidBackfillModal(o); if (!o) { setVoidBackfillResult(null); setVoidBackfillPreview(null); } }}>
+        <DialogContent className="sm:max-w-[900px] max-h-[90vh] overflow-y-auto" data-testid="void-backfill-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Trash2 className="h-5 w-5 text-red-600" /> Void Backfilled Credit Notes
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 text-sm">
+            <p className="text-gray-600">
+              Tamanna Mart credit notes created by Backfill CN on 29-Nov-2026 (18:40-18:50 UTC) that are still pending and not adjusted.
+              Voided notes are kept for records but excluded from pending totals, auto-adjustment and both portals. Nothing is deleted.
+            </p>
+            {voidBackfillLoading ? (
+              <div className="flex items-center gap-2 text-gray-500"><RefreshCw className="h-4 w-4 animate-spin" /> Loading...</div>
+            ) : voidBackfillPreview ? (
+              <>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded border p-3"><div className="text-gray-500">Credit notes to void</div><div className="text-xl font-semibold" data-testid="void-backfill-count">{voidBackfillPreview.count}</div></div>
+                  <div className="rounded border p-3"><div className="text-gray-500">Total amount</div><div className="text-xl font-semibold" data-testid="void-backfill-total">{formatCurrencyWhole(voidBackfillPreview.total_amount || 0)}</div></div>
+                  <div className="rounded border p-3"><div className="text-gray-500">Pack-size mismatches</div><div className="text-xl font-semibold">{voidBackfillPreview.mismatch_count || 0}</div></div>
+                </div>
+                {(voidBackfillPreview.mismatches || []).length > 0 && (
+                  <div>
+                    <div className="font-medium mb-1">Notes whose product / pack size don&apos;t match a rejected line on their invoice</div>
+                    <div className="max-h-64 overflow-y-auto border rounded">
+                      <table className="w-full text-xs">
+                        <thead className="bg-gray-50 sticky top-0"><tr><th className="text-left p-2">CN #</th><th className="text-left p-2">Invoice #</th><th className="text-left p-2">Product</th><th className="text-left p-2">Pack size</th><th className="text-right p-2">Amount</th></tr></thead>
+                        <tbody>
+                          {voidBackfillPreview.mismatches.map((m, i) => (
+                            <tr key={i} className="border-t"><td className="p-2">{m.credit_note_number}</td><td className="p-2">{m.invoice_number}</td><td className="p-2">{m.product}</td><td className="p-2">{m.pack_size}</td><td className="p-2 text-right">{formatCurrencyWhole(m.amount || 0)}</td></tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+                {voidBackfillPreview.count === 0 && (
+                  <div className="rounded bg-green-50 border border-green-200 p-3 text-green-800">No pending backfilled credit notes left to void.</div>
+                )}
+              </>
+            ) : null}
+            {voidBackfillResult && (
+              <div className="rounded bg-green-50 border border-green-200 p-3 text-green-800" data-testid="void-backfill-result">
+                Voided {voidBackfillResult.voided_count} credit note(s), total {formatCurrencyWhole(voidBackfillResult.total_amount_voided || 0)}.
+              </div>
+            )}
+          </div>
+          <DialogFooter className="flex gap-2">
+            <Button variant="outline" onClick={downloadVoidBackfillBackup} disabled={!voidBackfillPreview?.count} data-testid="void-backfill-download-btn">
+              <Download className="h-4 w-4 mr-1" /> Download backup (JSON)
+            </Button>
+            <Button
+              className="bg-red-600 hover:bg-red-700 text-white"
+              onClick={confirmVoidBackfill}
+              disabled={!voidBackfillPreview?.count || !voidBackfillBackupDone || voidBackfillSubmitting}
+              title={voidBackfillBackupDone ? '' : 'Download the backup first'}
+              data-testid="void-backfill-confirm-btn"
+            >
+              {voidBackfillSubmitting ? <><RefreshCw className="h-4 w-4 mr-1 animate-spin" /> Voiding...</> : <>Confirm void</>}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Excess Payment CNs Admin Modal (user ask, Nov 2026) */}
       <Dialog open={showExcessCNModal} onOpenChange={(o) => { setShowExcessCNModal(o); if (!o) setExcessCNResults(null); }}>
         <DialogContent className="sm:max-w-[1100px] max-h-[90vh] overflow-y-auto" data-testid="excess-cn-modal">

@@ -25714,7 +25714,7 @@ export default function RetailerOrders() {
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-xs text-gray-600">
-              Lists invoices where <span className="font-medium">paid + credit adjusted − final payable &gt; ₹0.50</span> and no
+              Lists invoices where <span className="font-medium">paid − final payable &gt; ₹0.50</span> and no
               excess credit note exists. Rows for 100% upfront retailers are left <span className="font-medium">unticked</span> by default.
               Backfill CN is a separate, unchanged action.
             </p>

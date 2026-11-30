@@ -4584,6 +4584,41 @@ def _get_effective_net_payable(invoice: dict, retailer: dict) -> float:
     return float(invoice.get("net_payable") or 0)
 
 
+def _invoice_credit_adjusted(invoice: dict) -> float:
+    """Return the canonical credit-adjusted amount for an invoice.
+    Prefers the sum of `credit_note_adjustments` entries (authoritative),
+    falls back to `total_credit_adjusted` for legacy rows.
+    """
+    entries = invoice.get("credit_note_adjustments") or []
+    if isinstance(entries, list) and entries:
+        total = 0.0
+        for e in entries:
+            if isinstance(e, dict):
+                total += float(e.get("adjusted_amount") or e.get("amount") or 0)
+        return total
+    return float(invoice.get("total_credit_adjusted") or 0)
+
+
+def _compute_invoice_excess(invoice: dict, retailer: dict = None) -> float:
+    """Single source of truth for 'how much did the retailer overpay on this
+    invoice' (user ask, Nov 2026).
+
+    Formula (matches the regenerate STEP 9b and the frontend invoice screen):
+        payable = effective_net_payable(invoice, retailer) - credit_adjusted
+        excess  = paid - payable
+
+    Credit is NOT added back on top, because the stored `final_payable`
+    already nets credit out. For 100%-upfront retailers we use
+    `_get_effective_net_payable` so an upfront payment that matches the
+    invoice-screen receivable is NOT treated as excess.
+    """
+    payable_raw = _get_effective_net_payable(invoice, retailer or {})
+    credit_adjusted = _invoice_credit_adjusted(invoice)
+    payable = max(0.0, payable_raw - credit_adjusted)
+    paid = float(invoice.get("paid_amount") or 0)
+    return round(paid - payable, 2)
+
+
 async def _compute_bulk_allocation(retailer_id: str, amount: float) -> dict:
     """Pure computation: what would a bulk payment of `amount` look like for
     this retailer right now? Returns the oldest-first allocation plan plus
@@ -4770,16 +4805,16 @@ async def create_bulk_retailer_payment(
         # However, stored `final_payable` can drift on legacy rows, and
         # the user asked for symmetry with the single-payment flow:
         # every path that writes to `paid_amount` must call the shared
-        # helper so each invoice has AT MOST one excess CN.
+        # helper so each invoice has AT MOST one excess CN. Uses the
+        # same `_compute_invoice_excess` so 100%-upfront retailers see
+        # the invoice-screen payable (not the stored net_payable).
         # ------------------------------------------------------------
         try:
             fresh_inv = await db.retailer_invoices.find_one(
                 {"id": alloc["invoice_id"]}, {"_id": 0}
             )
             if fresh_inv:
-                fp = float(fresh_inv.get("final_payable") or 0)
-                tca = float(fresh_inv.get("total_credit_adjusted") or 0)
-                excess_now = round(float(alloc["new_paid"]) + tca - fp, 2)
+                excess_now = _compute_invoice_excess(fresh_inv, retailer)
                 if excess_now > EXCESS_CN_EPSILON:
                     await ensure_excess_credit_note(
                         fresh_inv,
@@ -5569,9 +5604,13 @@ async def list_excess_backfill_candidates(
             "invoice_date": 1,
             "retailer_id": 1,
             "retailer_name": 1,
+            "gross_value": 1,
+            "total_mrp_value": 1,
+            "commission_percentage": 1,
             "net_payable": 1,
             "final_payable": 1,
             "total_credit_adjusted": 1,
+            "credit_note_adjustments": 1,
             "paid_amount": 1,
             "has_excess_credit_note": 1,
             "excess_credit_note_id": 1,
@@ -5592,44 +5631,44 @@ async def list_excess_backfill_candidates(
         existing_cn_by_invoice.setdefault(cn["original_invoice_id"], cn)
 
     candidates = []
-    # Pull retailer upfront% once so the admin screen can decide whether
-    # to pre-tick a row (user ask: upfront retailers unticked by default).
+    # Pull retailer upfront% + model_changed_at once so (a) the admin
+    # screen can decide whether to pre-tick a row and (b) the excess
+    # calculation uses the invoice-screen payable for upfront retailers
+    # (user ask: upfront retailers unticked by default; no CN when
+    # upfront collection exactly matches the invoice-screen payable).
     retailer_ids_needed = list({inv.get("retailer_id") for inv in invoices if inv.get("retailer_id")})
-    upfront_by_retailer = {}
+    retailer_by_id = {}
     if retailer_ids_needed:
         async for rdoc in db.users.find(
             {"id": {"$in": retailer_ids_needed}},
-            {"_id": 0, "id": 1, "upfront_collection_percentage": 1},
+            {"_id": 0, "id": 1, "upfront_collection_percentage": 1, "model_changed_at": 1},
         ):
-            upfront_by_retailer[rdoc["id"]] = float(
-                rdoc.get("upfront_collection_percentage") or 0
-            )
+            retailer_by_id[rdoc["id"]] = rdoc
 
     for inv in invoices:
         if inv["id"] in existing_cn_by_invoice:
             continue
-        net_payable = float(inv.get("net_payable", 0) or 0)
-        total_credit_adjusted = float(inv.get("total_credit_adjusted", 0) or 0)
-        final_payable = float(
-            inv.get("final_payable")
-            if inv.get("final_payable") is not None
-            else (net_payable - total_credit_adjusted)
-        )
-        paid = float(inv.get("paid_amount", 0) or 0)
-        excess = round(paid + total_credit_adjusted - final_payable, 2)
+        retailer_doc = retailer_by_id.get(inv.get("retailer_id"), {})
+        # Single source of truth: shared helper. Honours upfront screen
+        # payable and avoids the credit-twice bug (final_payable already
+        # has credit netted out).
+        excess = _compute_invoice_excess(inv, retailer_doc)
         if excess > EXCESS_CN_EPSILON:
+            payable_raw = _get_effective_net_payable(inv, retailer_doc)
+            credit_adjusted = _invoice_credit_adjusted(inv)
+            final_payable = round(max(0.0, payable_raw - credit_adjusted), 2)
             candidates.append({
                 "invoice_id": inv["id"],
                 "invoice_number": inv.get("invoice_number"),
                 "invoice_date": inv.get("invoice_date"),
                 "retailer_id": inv.get("retailer_id"),
                 "retailer_name": inv.get("retailer_name"),
-                "upfront_collection_percentage": upfront_by_retailer.get(
-                    inv.get("retailer_id"), 0
+                "upfront_collection_percentage": float(
+                    retailer_doc.get("upfront_collection_percentage") or 0
                 ),
-                "paid_amount": round(paid, 2),
-                "total_credit_adjusted": round(total_credit_adjusted, 2),
-                "final_payable": round(final_payable, 2),
+                "paid_amount": round(float(inv.get("paid_amount", 0) or 0), 2),
+                "total_credit_adjusted": round(credit_adjusted, 2),
+                "final_payable": final_payable,
                 "excess_amount": excess,
             })
 
@@ -5666,15 +5705,20 @@ async def run_excess_backfill(input: dict, current_user: dict = Depends(get_curr
             results.append({"invoice_id": inv_id, "status": "not_found"})
             continue
 
-        net_payable = float(invoice.get("net_payable", 0) or 0)
-        total_credit_adjusted = float(invoice.get("total_credit_adjusted", 0) or 0)
-        final_payable = float(
-            invoice.get("final_payable")
-            if invoice.get("final_payable") is not None
-            else (net_payable - total_credit_adjusted)
+        retailer = await db.users.find_one({"id": invoice.get("retailer_id")}, {"_id": 0})
+        # Did an excess CN already exist before this call? If so, the
+        # helper will UPDATE it and we report `status="updated"`.
+        existing_cn = await db.retailer_credit_notes.find_one(
+            {
+                "original_invoice_id": inv_id,
+                "source": {"$in": ["excess_payment", "overpayment_on_regeneration"]},
+            },
+            {"_id": 0, "id": 1},
         )
-        paid = float(invoice.get("paid_amount", 0) or 0)
-        excess = round(paid + total_credit_adjusted - final_payable, 2)
+
+        # Shared helper: honours upfront screen payable + credit-netted
+        # final_payable so there's no double-count.
+        excess = _compute_invoice_excess(invoice, retailer)
         if excess <= EXCESS_CN_EPSILON:
             results.append({
                 "invoice_id": inv_id,
@@ -5684,19 +5728,24 @@ async def run_excess_backfill(input: dict, current_user: dict = Depends(get_curr
             })
             continue
 
-        retailer = await db.users.find_one({"id": invoice.get("retailer_id")}, {"_id": 0})
         cn = await ensure_excess_credit_note(
             invoice,
             retailer,
             excess,
             source="excess_payment",
             created_by=current_user.get("user_id"),
-            remarks="Excess Payment (backfill)",
+            remarks="Excess Payment",
         )
+        if cn is None:
+            status_out = "skipped"
+        elif existing_cn is not None:
+            status_out = "updated"
+        else:
+            status_out = "created"
         results.append({
             "invoice_id": inv_id,
             "invoice_number": invoice.get("invoice_number"),
-            "status": "created" if cn else "skipped",
+            "status": status_out,
             "excess_amount": excess,
             "credit_note_number": cn.get("credit_note_number") if cn else None,
             "credit_note_id": cn.get("id") if cn else None,
@@ -5973,8 +6022,14 @@ async def get_retailer_credit_summary(retailer_id: str, current_user: dict = Dep
     """Get credit note summary for a retailer grouped by INVOICE (supply date)
     Returns the same structure as /retailer-credit-notes/my-summary for parity.
     """
-    # Allow admin, staff, and field_team roles
-    if current_user.get("role") not in ["admin", "staff", "field_team"]:
+    role = current_user.get("role")
+    # Retailers can call this endpoint for their own id; admin/staff/
+    # field_team can call it for any retailer (used by field-team mode
+    # and the admin credit note tab).
+    if role == "retailer":
+        if current_user.get("user_id") != retailer_id:
+            raise HTTPException(status_code=403, detail="Not authorized")
+    elif role not in ["admin", "staff", "field_team"]:
         raise HTTPException(status_code=403, detail="Not authorized")
     
     # Fetch all credit notes for this retailer
@@ -9989,16 +10044,16 @@ async def record_invoice_payment(invoice_id: str, input: dict, current_user: dic
 
     # ------------------------------------------------------------------
     # Excess payment → auto credit note (user ask, Nov 2026).
-    # If cash + credit applied has overshot the current final_payable by
-    # more than ₹0.50, create/update a single excess CN for this invoice
-    # using the shared helper (so the regenerate + payment paths can't
-    # both leave stray duplicates).
+    # Uses the shared `_compute_invoice_excess` helper so payment,
+    # regenerate, bulk payment and backfill all agree on the formula
+    # (paid - payable) and on using the invoice-screen payable for
+    # 100%-upfront retailers.
     # ------------------------------------------------------------------
-    excess_now = round(new_paid + recomputed_total_credit_adjusted - recomputed_final_payable, 2)
     excess_cn = None
     try:
         # Re-read the invoice so the helper sees the latest paid/credit numbers.
         fresh_invoice = await db.retailer_invoices.find_one({"id": invoice_id}, {"_id": 0}) or invoice
+        excess_now = _compute_invoice_excess(fresh_invoice, retailer)
         excess_cn = await ensure_excess_credit_note(
             fresh_invoice,
             retailer,

@@ -1,0 +1,64 @@
+{
+  "summary": "Tested the Excess-payment credit notes feature end to end (backend and frontend). The 14 existing regression tests pass (9 in test_excess_payment_credit_note.py, 5 in test_backfill_cn_skip_and_void.py). I wrote 9 new edge-case tests in test_excess_cn_upfront_bulk_edge.py: 5 FAIL and 4 pass. The failures are real spec violations: (1) a CN plus cash settlement counts the credit twice and creates a spurious excess CN; (2) payment, bulk payment and the backfill list do not use the invoice-screen payable for 100%-upfront retailers; (3) the backfill writes remarks 'Excess Payment (backfill)'. In the frontend, the admin 'Excess Payment CNs' button, modal, default tick rule, submit count and disabled state, create flow, both date filters and Clear all work. The Retailer portal Credit Notes tab is broken for retailer logins: GET /api/retailer-credit-notes/summary/{id} returns 403 for role=retailer, so no CN (excess or otherwise) shows there. The 'Excess Payment' label renders correctly when data reaches it (checked with an intercepted response).",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "POST /api/retailer-invoices/{id}/payment (and bulk, and excess-backfill GET/POST)", "issue": "Credit is counted twice. The code computes excess = new_paid + total_credit_adjusted - final_payable, but final_payable is already net_payable - total_credit_adjusted, so the code is really doing paid + 2*credit - net. Repro: ₹100 invoice settled with a ₹40 CN plus ₹60 cash. Status becomes paid, but a ₹40 'Excess Payment' CN is created (CN-TES-0148 in the test). The live backfill list shows the same thing: 6 Puneri Fresh Mart invoices with paid=0 and final_payable=0 are listed with excess ₹170, ₹42.5 and so on, and these are false positives. Fix: excess = paid - final_payable (equivalently paid + credit - net_payable). The regenerate path (STEP 9b) already uses paid - final_payable, so the paths currently disagree.", "priority": "CRITICAL"},
+      {"endpoint": "POST /api/retailer-invoices/{id}/payment", "issue": "100%-upfront retailers are not using the invoice-screen payable. The screen and the bulk allocator use _get_effective_net_payable = gross - gross*comm%, but the payment path uses the stored net_payable. Repro: gross 100, comm 20%, stored net_payable 70 (rejection deducted). Paying the screen payable of ₹80 creates a spurious ₹10 excess CN. The existing test test_upfront_retailer_exact_payment_creates_no_cn passes only because it seeds net_payable = gross*(1-comm) = 80, so the two payables are equal.", "priority": "HIGH"},
+      {"endpoint": "POST /api/retailer-payments/bulk", "issue": "The allocator caps each invoice at effective_net - credit (80 in the case above), but the new defensive helper call compares against the stored final_payable (70). So a normal bulk payment for a 100%-upfront retailer creates a ₹10 excess CN. The helper call must use the same effective cap (alloc['final_payable']) or _get_effective_net_payable.", "priority": "HIGH"},
+      {"endpoint": "GET /api/retailer-credit-notes/excess-backfill", "issue": "The candidate list uses the stored final_payable instead of the invoice-screen payable for upfront retailers, so an upfront invoice paid exactly the screen payable is listed as excess. It also counts credit twice (see the first issue).", "priority": "HIGH"},
+      {"endpoint": "GET /api/retailer-credit-notes/summary/{retailer_id}", "issue": "Returns 403 for role=retailer (only admin, staff and field_team are allowed). The Retailer portal Dashboard.js loadCreditNotesData (line ~1027) calls this endpoint for retailer logins, so the Credit Notes tab for jameel@gmail.com shows 'Failed to load credit notes' and no excess CN is ever visible to the retailer. Spec (3) visibility fails. Backend logs confirm: GET /api/retailer-credit-notes/summary/20c9aa99-... 403. /api/retailer-credit-notes/my-summary works for retailers (200). The code dates from Aug 2026 (commit b3fadd1), but it blocks the spec now. The existing test passes only because it calls the endpoint with an admin token.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "POST /api/retailer-credit-notes/excess-backfill", "issue": "Creates CNs with remarks 'Excess Payment (backfill)'. The spec says remarks must be 'Excess Payment'."},
+      {"endpoint": "POST /api/retailer-credit-notes/excess-backfill", "issue": "status is always 'created' even when the helper only UPDATED an existing CN. Return 'updated' when one already existed."},
+      {"endpoint": "ensure_excess_credit_note", "issue": "There is no unique index or atomic upsert on (original_invoice_id, excess source). Two payments recorded at the same moment can both insert, giving duplicate excess CNs. Use find_one_and_update with upsert, or a partial unique index."},
+      {"endpoint": "GET /api/retailer-credit-notes", "issue": "When both original_invoice_id and an invoice_date filter are passed, the original_invoice_id filter is silently dropped. The invoice-date block runs first and the later 'not in query' guard skips it. CNs with original_invoice_id=null (100%-upfront unlinked) never match the invoice-date filter. This may be intended, but document it."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Retailer Dashboard Credit Notes tab", "issue": "Calls /api/retailer-credit-notes/summary/{id}, which returns 403 for retailers. Use /api/retailer-credit-notes/my-summary when role=retailer (keep /summary/{id} for field-team mode), or allow the retailer role for its own id in the backend.", "selector": "credit-invoice-*", "priority": "HIGH"}
+    ],
+    "integration_issues": [
+      {"flow": "Admin Credit Notes filters", "issue": "Changing a date input auto-refetches (useEffect), and Apply then fires the same request again (2 identical requests per Apply). Harmless but redundant. The Apply and Clear buttons have no data-testid.", "affected_selectors": ["cn-invoice-date-from", "cn-invoice-date-to"]}
+    ],
+    "design_issues": [
+      {"screen": "Excess Payment Credit Notes modal", "issues": ["Uses the native window.confirm() for the create confirmation instead of the app's AlertDialog.", "The description text says 'paid + credit adjusted − final payable', which reflects the double-count formula."]},
+      {"screen": "Credit Notes toolbar", "issues": ["Uses native <input type=date> date pickers, the same as the rest of the toolbar, instead of the shadcn calendar."]}
+    ]
+  },
+  "passed_frontend_checks": [
+    "The purple 'Excess Payment CNs' button (open-excess-cn-modal-btn) appears beside the 'Backfill Missing CNs' button, which is still present.",
+    "The modal excess-cn-modal is titled 'Excess Payment Credit Notes', and the Since input defaults to 2026-11-17.",
+    "The table headers are Invoice #, Date, Retailer, Upfront %, Final Payable, Paid, Excess.",
+    "The 0% upfront row is ticked and the 100% upfront row is unticked with the amber bg-amber-50/40 highlight.",
+    "The submit button shows 'Create Credit Notes for Selected (1)'; it shows (0) and is disabled after unticking.",
+    "Submit asks for confirmation and then shows the results block 'Created 1 of 1 | TEST-INV-7A036D | CN-TES-0149 · ₹25'. The created row drops off the list and the 100% row stays.",
+    "The Recorded and Invoice date ranges are all visible. The invoice_date_from/invoice_date_to params are sent and the list updates. Clear resets all four dates.",
+    "Retailer portal: with an intercepted response, an excess CN row renders the label 'Excess Payment' in place of the product name."
+  ],
+  "test_report_links": ["/app/backend/tests/test_excess_payment_credit_note.py", "/app/backend/tests/test_backfill_cn_skip_and_void.py", "/app/backend/tests/test_excess_cn_upfront_bulk_edge.py", "/app/backend/tests/ui_seed_excess.py", "/app/test_reports/pytest/pytest_excess_cn.xml", "/app/test_reports/pytest/pytest_excess_cn_edge.xml"],
+  "action_items": [
+    "CRITICAL: Fix the excess formula in record_invoice_payment, the bulk helper call, list_excess_backfill_candidates and run_excess_backfill to excess = paid - final_payable (credit is already inside final_payable), matching the regenerate STEP 9b.",
+    "Use _get_effective_net_payable(invoice, retailer) - credit_adjusted as the payable in all four excess calculations so 100%-upfront retailers match the invoice screen. In bulk, simply use alloc['final_payable'].",
+    "Fix retailer-portal visibility: Dashboard.js loadCreditNotesData should call /api/retailer-credit-notes/my-summary for retailer logins, or the backend should allow role=retailer when retailer_id == current user id.",
+    "Set backfill CN remarks to 'Excess Payment'.",
+    "Return status 'updated' from the backfill POST when an existing CN was updated.",
+    "Optional: make ensure_excess_credit_note atomic (upsert or unique partial index).",
+    "Optional: replace window.confirm with AlertDialog, add data-testids to the Apply and Clear buttons, and fix the modal description text.",
+    "Add the new edge tests to the regression suite after fixing (test_excess_cn_upfront_bulk_edge.py)."
+  ],
+  "critical_code_review_comments": [
+    "Payment, bulk and backfill compute excess as paid + total_credit_adjusted - final_payable, while regenerate computes paid - final_payable. The paths disagree, which defeats the single-helper idea.",
+    "The payable logic is duplicated across 4 places. Extract compute_invoice_excess(invoice, retailer) and use it everywhere.",
+    "retailer_portal.py is 14.8k lines and RetailerOrders.js is 27k lines, far past the 700-line guideline.",
+    "The bulk helper only runs when excess > epsilon. That is fine, but it never shrinks an existing CN, which is acceptable per the docstring."
+  ],
+  "updated_files": ["/app/backend/tests/test_excess_cn_upfront_bulk_edge.py (new)", "/app/backend/tests/ui_seed_excess.py (new, seed/cleanup helper for UI tests)"],
+  "success_rate": {"backend": "74% (17/23: 14 existing pass plus 4 new pass; 5 new fail; the summary 403 for the retailer role was found by curl)", "frontend": "85% (admin flows all pass; retailer-portal CN tab fails with 403)"},
+  "seed_data_creation": "Only synthetic TEST-RET-* retailers and TEST-INV-* invoices were created, plus the CNs, payments and advances on them. All were deleted by id. A final check shows 0 TEST rows left in users, retailer_invoices, retailer_credit_notes, retailer_payments and retailer_advances. No real data was modified: the 6 Puneri Fresh Mart candidates were left unticked and not submitted, and no Tamanna Mart CNs were touched. Note: this preview DB has no Tamanna Mart CNs dated 29-Nov-2026 at all. The CN counter consumed numbers CN-TES-0148 and CN-TES-0149.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Run: cd /app/backend && set -a && . ./.env && set +a && REACT_APP_BACKEND_URL=<url> pytest tests/test_excess_payment_credit_note.py tests/test_backfill_cn_skip_and_void.py tests/test_excess_cn_upfront_bulk_edge.py -p no:xdist. Login payload uses 'identifier', not 'email'. In admin Retailer Orders, the Credit Notes tab button name starts with 'Credit Notes' followed by a count. The retailer dashboard sidebar is collapsed; click the 'Credit Notes' button via JS. For UI excess-modal tests, seed with `python tests/ui_seed_excess.py seed` and clean up with `cleanup`.",
+  "rca of the issue": "Double count: record_invoice_payment sets recomputed_final_payable = net_payable - credit and then excess_now = new_paid + credit - recomputed_final_payable, so credit enters twice. Upfront: only _compute_bulk_allocation calls _get_effective_net_payable; the excess calculations read the stored net_payable/final_payable. Retailer 403: get_retailer_credit_summary allows only admin, staff and field_team, but the retailer Dashboard uses it for its own login instead of /my-summary."
+}

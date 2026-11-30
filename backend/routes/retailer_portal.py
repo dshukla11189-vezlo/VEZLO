@@ -4763,6 +4763,37 @@ async def create_bulk_retailer_payment(
                 "payment_status": alloc["new_status"],
             }},
         )
+        # ------------------------------------------------------------
+        # Defensive excess-CN check (user ask, Nov 2026).
+        # `_compute_bulk_allocation` caps per-invoice allocation at
+        # `pending_due` so it NORMALLY cannot overshoot `final_payable`.
+        # However, stored `final_payable` can drift on legacy rows, and
+        # the user asked for symmetry with the single-payment flow:
+        # every path that writes to `paid_amount` must call the shared
+        # helper so each invoice has AT MOST one excess CN.
+        # ------------------------------------------------------------
+        try:
+            fresh_inv = await db.retailer_invoices.find_one(
+                {"id": alloc["invoice_id"]}, {"_id": 0}
+            )
+            if fresh_inv:
+                fp = float(fresh_inv.get("final_payable") or 0)
+                tca = float(fresh_inv.get("total_credit_adjusted") or 0)
+                excess_now = round(float(alloc["new_paid"]) + tca - fp, 2)
+                if excess_now > EXCESS_CN_EPSILON:
+                    await ensure_excess_credit_note(
+                        fresh_inv,
+                        retailer,
+                        excess_now,
+                        source="excess_payment",
+                        created_by=current_user.get("user_id"),
+                        remarks="Excess Payment",
+                    )
+        except Exception as _bulk_cn_err:  # pragma: no cover - non-fatal
+            logger.exception(
+                f"[EXCESS_CN] bulk payment helper failed for "
+                f"invoice {alloc.get('invoice_number')}: {_bulk_cn_err}"
+            )
         created_payments.append({"id": pay_id, **alloc})
 
     advance_id = None
@@ -5128,12 +5159,20 @@ async def get_retailer_credit_notes(
     adjusted_against_invoice: str = None,
     start_date: str = None,
     end_date: str = None,
+    invoice_date_from: str = None,
+    invoice_date_to: str = None,
     limit: int = 200,
     page: int = 1,
     page_size: Optional[int] = None,
     current_user: dict = Depends(get_current_user)
 ):
-    """Get all credit notes, optionally filtered by retailer, status, date range, or invoice"""
+    """Get all credit notes, optionally filtered by retailer, status, date range, or invoice.
+
+    Date filters:
+      * `start_date` / `end_date` → recorded date (CN `created_at`).
+      * `invoice_date_from` / `invoice_date_to` → the invoice the CN was raised from
+        (`original_invoice_id` -> `retailer_invoices.invoice_date`).
+    """
     query = {}
     if current_user["role"] == "retailer":
         query["retailer_id"] = current_user["user_id"]
@@ -5143,7 +5182,7 @@ async def get_retailer_credit_notes(
     if status:
         query["status"] = status
     
-    # Date filtering on created_at
+    # Date filtering on created_at (recorded date)
     if start_date or end_date:
         date_query = {}
         if start_date:
@@ -5151,9 +5190,34 @@ async def get_retailer_credit_notes(
         if end_date:
             date_query["$lte"] = end_date + "T23:59:59"
         query["created_at"] = date_query
+
+    # Invoice-date filter: resolves the CN's original_invoice_id to the
+    # invoice's invoice_date. Done via a lookup query since CNs do not
+    # carry invoice_date themselves.
+    if invoice_date_from or invoice_date_to:
+        inv_date_q = {}
+        if invoice_date_from:
+            inv_date_q["$gte"] = invoice_date_from
+        if invoice_date_to:
+            inv_date_q["$lte"] = invoice_date_to + "T23:59:59"
+        matching_invs = await db.retailer_invoices.find(
+            {"invoice_date": inv_date_q}, {"_id": 0, "id": 1}
+        ).to_list(50000)
+        matching_ids = [i["id"] for i in matching_invs if i.get("id")]
+        if matching_ids:
+            if "original_invoice_id" in query and isinstance(query["original_invoice_id"], str):
+                # already filtered - intersect
+                if query["original_invoice_id"] not in matching_ids:
+                    matching_ids = []
+                query["original_invoice_id"] = {"$in": [query["original_invoice_id"]]} if matching_ids else {"$in": []}
+            else:
+                query["original_invoice_id"] = {"$in": matching_ids}
+        else:
+            # no invoices in that range -> force empty result set
+            query["original_invoice_id"] = {"$in": []}
     
     # Filter by original invoice (credit notes CREATED FROM this invoice)
-    if original_invoice_id:
+    if original_invoice_id and "original_invoice_id" not in query:
         query["original_invoice_id"] = original_invoice_id
     
     # Filter by adjusted against invoice (credit notes APPLIED TO this invoice)
@@ -5528,6 +5592,19 @@ async def list_excess_backfill_candidates(
         existing_cn_by_invoice.setdefault(cn["original_invoice_id"], cn)
 
     candidates = []
+    # Pull retailer upfront% once so the admin screen can decide whether
+    # to pre-tick a row (user ask: upfront retailers unticked by default).
+    retailer_ids_needed = list({inv.get("retailer_id") for inv in invoices if inv.get("retailer_id")})
+    upfront_by_retailer = {}
+    if retailer_ids_needed:
+        async for rdoc in db.users.find(
+            {"id": {"$in": retailer_ids_needed}},
+            {"_id": 0, "id": 1, "upfront_collection_percentage": 1},
+        ):
+            upfront_by_retailer[rdoc["id"]] = float(
+                rdoc.get("upfront_collection_percentage") or 0
+            )
+
     for inv in invoices:
         if inv["id"] in existing_cn_by_invoice:
             continue
@@ -5547,6 +5624,9 @@ async def list_excess_backfill_candidates(
                 "invoice_date": inv.get("invoice_date"),
                 "retailer_id": inv.get("retailer_id"),
                 "retailer_name": inv.get("retailer_name"),
+                "upfront_collection_percentage": upfront_by_retailer.get(
+                    inv.get("retailer_id"), 0
+                ),
                 "paid_amount": round(paid, 2),
                 "total_credit_adjusted": round(total_credit_adjusted, 2),
                 "final_payable": round(final_payable, 2),

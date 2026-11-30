@@ -18,7 +18,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '../../components/ui/alert-dialog';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '../../components/ui/command';
 import { 
@@ -721,6 +721,22 @@ export default function RetailerOrders() {
   const [cnSyncDiagnostics, setCnSyncDiagnostics] = useState(null);
   const [isReconciling100UpfrontCNs, setIsReconciling100UpfrontCNs] = useState(false);
   const [isSettingModelDates, setIsSettingModelDates] = useState(false);
+
+  // Excess-payment CN screen state (user ask, Nov 2026).
+  // Separate from the Backfill CN button; user explicitly asked for a
+  // distinct admin screen that lists invoices since 17-Nov-2026 where
+  // paid - final_payable > ₹0.50 and no excess CN exists.
+  const [showExcessCNModal, setShowExcessCNModal] = useState(false);
+  const [excessCNLoading, setExcessCNLoading] = useState(false);
+  const [excessCNSubmitting, setExcessCNSubmitting] = useState(false);
+  const [excessCNSince, setExcessCNSince] = useState('2026-11-17');
+  const [excessCNCandidates, setExcessCNCandidates] = useState([]);
+  const [excessCNSelected, setExcessCNSelected] = useState({}); // {invoice_id: true}
+  const [excessCNResults, setExcessCNResults] = useState(null);
+
+  // Invoice-date filter for the Admin Credit Notes list (user ask).
+  const [creditNoteInvoiceDateFrom, setCreditNoteInvoiceDateFrom] = useState('');
+  const [creditNoteInvoiceDateTo, setCreditNoteInvoiceDateTo] = useState('');
   
   // Rejection Analytics state (for the Rejection Loss block)
   const [rejectionAnalyticsState, setRejectionAnalyticsState] = useState({
@@ -2011,6 +2027,8 @@ export default function RetailerOrders() {
       if (creditNoteFilter.status) params.append('status', creditNoteFilter.status);
       if (creditNoteDateFrom) params.append('start_date', creditNoteDateFrom);
       if (creditNoteDateTo) params.append('end_date', creditNoteDateTo);
+      if (creditNoteInvoiceDateFrom) params.append('invoice_date_from', creditNoteInvoiceDateFrom);
+      if (creditNoteInvoiceDateTo) params.append('invoice_date_to', creditNoteInvoiceDateTo);
       params.append('page_size', '1000');
       const [listRes] = await Promise.all([
         api.get(`/api/retailer-credit-notes?${params.toString()}`),
@@ -2035,7 +2053,7 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Failed to load credit notes:', error);
     }
-  }, [selectedRetailer, creditNoteRetailerFilter, creditNoteFilter.status, creditNoteDateFrom, creditNoteDateTo]);
+  }, [selectedRetailer, creditNoteRetailerFilter, creditNoteFilter.status, creditNoteDateFrom, creditNoteDateTo, creditNoteInvoiceDateFrom, creditNoteInvoiceDateTo]);
 
   // Load the NON-date-windowed credit-note list used ONLY for the
   // "pending credit available" headline on the Payment Details card.
@@ -2349,6 +2367,75 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Failed to delete credit note:', error);
       toast.error('Failed to delete credit note');
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // Excess Payment Credit Notes — admin-only screen (user ask, Nov 2026).
+  // Lists invoices since the given date where paid + CN adjusted - final
+  // payable > ₹0.50 and no excess CN exists. Separate from Backfill CN.
+  // ---------------------------------------------------------------
+  const openExcessCNModal = async () => {
+    setShowExcessCNModal(true);
+    setExcessCNResults(null);
+    await loadExcessCNCandidates(excessCNSince);
+  };
+
+  const loadExcessCNCandidates = async (sinceDate) => {
+    setExcessCNLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (sinceDate) params.append('since', sinceDate);
+      const res = await api.get(
+        `/api/retailer-credit-notes/excess-backfill?${params.toString()}`,
+        { timeout: 120000 }, // user ask: 120-second timeout
+      );
+      const list = res.data?.candidates || [];
+      setExcessCNCandidates(list);
+      // Default tick rule: upfront retailers unticked, others ticked.
+      const initial = {};
+      for (const c of list) {
+        const upfront = Number(c.upfront_collection_percentage || 0);
+        initial[c.invoice_id] = upfront === 0;
+      }
+      setExcessCNSelected(initial);
+    } catch (error) {
+      console.error('Failed to load excess CN candidates:', error);
+      toast.error('Failed to load candidates: ' + (error.response?.data?.detail || error.message));
+      setExcessCNCandidates([]);
+      setExcessCNSelected({});
+    } finally {
+      setExcessCNLoading(false);
+    }
+  };
+
+  const submitExcessCNCreate = async () => {
+    const invoice_ids = Object.entries(excessCNSelected)
+      .filter(([, v]) => v)
+      .map(([k]) => k);
+    if (invoice_ids.length === 0) {
+      toast.error('Select at least one invoice');
+      return;
+    }
+    if (!window.confirm(`Create ${invoice_ids.length} excess-payment credit note(s)?`)) return;
+    setExcessCNSubmitting(true);
+    try {
+      const res = await api.post(
+        '/api/retailer-credit-notes/excess-backfill',
+        { invoice_ids },
+        { timeout: 120000 }, // user ask: 120-second timeout
+      );
+      setExcessCNResults(res.data);
+      const createdCount = (res.data?.results || []).filter(r => r.status === 'created').length;
+      toast.success(`Created ${createdCount} excess credit note(s)`);
+      // Refresh candidates (created ones should drop off) and the CN list.
+      await loadExcessCNCandidates(excessCNSince);
+      loadCreditNotes();
+    } catch (error) {
+      console.error('Failed to create excess CNs:', error);
+      toast.error('Failed: ' + (error.response?.data?.detail || error.message));
+    } finally {
+      setExcessCNSubmitting(false);
     }
   };
 
@@ -17954,6 +18041,16 @@ export default function RetailerOrders() {
                           </>
                         )}
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={openExcessCNModal}
+                        className="border-purple-400 bg-purple-50 text-purple-700 hover:bg-purple-100 flex-shrink-0"
+                        title="List invoices with excess payment and create credit notes for selected ones"
+                        data-testid="open-excess-cn-modal-btn"
+                      >
+                        <CreditCard className="h-3 w-3 mr-1" /> Excess Payment CNs
+                      </Button>
                       <Button 
                         size="sm" 
                         variant="outline" 
@@ -18055,21 +18152,41 @@ export default function RetailerOrders() {
                 
                 {/* Date and Retailer Filters */}
                 <div className="flex flex-wrap gap-2 items-center border-t pt-3 mt-3">
-                  <span className="text-xs text-gray-500">From:</span>
+                  <span className="text-xs text-gray-500">Recorded:</span>
                   <Input
                     type="date"
                     value={creditNoteDateFrom}
                     onChange={(e) => setCreditNoteDateFrom(e.target.value)}
                     className="h-8 w-36 text-xs"
                     placeholder="From date"
+                    data-testid="cn-recorded-date-from"
                   />
-                  <span className="text-xs text-gray-500">To:</span>
+                  <span className="text-xs text-gray-500">to</span>
                   <Input
                     type="date"
                     value={creditNoteDateTo}
                     onChange={(e) => setCreditNoteDateTo(e.target.value)}
                     className="h-8 w-36 text-xs"
                     placeholder="To date"
+                    data-testid="cn-recorded-date-to"
+                  />
+                  <span className="text-xs text-gray-500 ml-2">Invoice:</span>
+                  <Input
+                    type="date"
+                    value={creditNoteInvoiceDateFrom}
+                    onChange={(e) => setCreditNoteInvoiceDateFrom(e.target.value)}
+                    className="h-8 w-36 text-xs"
+                    placeholder="Inv from"
+                    data-testid="cn-invoice-date-from"
+                  />
+                  <span className="text-xs text-gray-500">to</span>
+                  <Input
+                    type="date"
+                    value={creditNoteInvoiceDateTo}
+                    onChange={(e) => setCreditNoteInvoiceDateTo(e.target.value)}
+                    className="h-8 w-36 text-xs"
+                    placeholder="Inv to"
+                    data-testid="cn-invoice-date-to"
                   />
                   {/* Searchable Retailer Dropdown */}
                   <div className="relative">
@@ -18126,7 +18243,7 @@ export default function RetailerOrders() {
                   >
                     Apply
                   </Button>
-                  {(creditNoteDateFrom || creditNoteDateTo || creditNoteRetailerFilter) && (
+                  {(creditNoteDateFrom || creditNoteDateTo || creditNoteRetailerFilter || creditNoteInvoiceDateFrom || creditNoteInvoiceDateTo) && (
                     <Button 
                       size="sm" 
                       variant="ghost" 
@@ -18135,6 +18252,8 @@ export default function RetailerOrders() {
                         setCreditNoteDateTo(''); 
                         setCreditNoteRetailerFilter('');
                         setCreditNoteRetailerSearch('');
+                        setCreditNoteInvoiceDateFrom('');
+                        setCreditNoteInvoiceDateTo('');
                       }} 
                       className="h-8 px-2"
                     >
@@ -25584,6 +25703,164 @@ export default function RetailerOrders() {
         </AlertDialogContent>
       </AlertDialog>
       
+      {/* Excess Payment CNs Admin Modal (user ask, Nov 2026) */}
+      <Dialog open={showExcessCNModal} onOpenChange={(o) => { setShowExcessCNModal(o); if (!o) setExcessCNResults(null); }}>
+        <DialogContent className="sm:max-w-[1100px] max-h-[90vh] overflow-y-auto" data-testid="excess-cn-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CreditCard size={20} className="text-purple-600" />
+              Excess Payment Credit Notes
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-gray-600">
+              Lists invoices where <span className="font-medium">paid + credit adjusted − final payable &gt; ₹0.50</span> and no
+              excess credit note exists. Rows for 100% upfront retailers are left <span className="font-medium">unticked</span> by default.
+              Backfill CN is a separate, unchanged action.
+            </p>
+            <div className="flex items-end gap-2 border-b pb-3">
+              <div>
+                <label className="text-xs text-gray-500 block mb-1">Since (invoice date)</label>
+                <Input
+                  type="date"
+                  value={excessCNSince}
+                  onChange={(e) => setExcessCNSince(e.target.value)}
+                  className="h-8 w-40 text-xs"
+                  data-testid="excess-cn-since-input"
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => loadExcessCNCandidates(excessCNSince)}
+                disabled={excessCNLoading}
+                className="h-8"
+                data-testid="excess-cn-reload-btn"
+              >
+                {excessCNLoading ? (
+                  <><RefreshCw className="h-3 w-3 mr-1 animate-spin" /> Loading…</>
+                ) : (
+                  <><RefreshCw className="h-3 w-3 mr-1" /> Reload</>
+                )}
+              </Button>
+              <div className="ml-auto text-xs text-gray-600">
+                {excessCNCandidates.length} invoice{excessCNCandidates.length === 1 ? '' : 's'} •
+                {' '}{Object.values(excessCNSelected).filter(Boolean).length} selected
+              </div>
+            </div>
+
+            {/* Candidate table */}
+            {excessCNLoading ? (
+              <div className="text-center py-6 text-sm text-gray-500">Loading candidates…</div>
+            ) : excessCNCandidates.length === 0 ? (
+              <div className="text-center py-6 text-sm text-gray-500" data-testid="excess-cn-no-candidates">
+                No invoices with pending excess payment found since this date.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border rounded">
+                <table className="w-full text-xs" data-testid="excess-cn-candidates-table">
+                  <thead className="bg-gray-50 text-gray-700">
+                    <tr>
+                      <th className="px-2 py-2 text-left w-8">
+                        <input
+                          type="checkbox"
+                          checked={excessCNCandidates.length > 0 && excessCNCandidates.every(c => excessCNSelected[c.invoice_id])}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            const next = { ...excessCNSelected };
+                            for (const c of excessCNCandidates) next[c.invoice_id] = checked;
+                            setExcessCNSelected(next);
+                          }}
+                          data-testid="excess-cn-select-all"
+                        />
+                      </th>
+                      <th className="px-2 py-2 text-left">Invoice #</th>
+                      <th className="px-2 py-2 text-left">Date</th>
+                      <th className="px-2 py-2 text-left">Retailer</th>
+                      <th className="px-2 py-2 text-right">Upfront %</th>
+                      <th className="px-2 py-2 text-right">Final Payable</th>
+                      <th className="px-2 py-2 text-right">Paid</th>
+                      <th className="px-2 py-2 text-right">Excess</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {excessCNCandidates.map((c) => {
+                      const upfront = Number(c.upfront_collection_percentage || 0);
+                      return (
+                        <tr
+                          key={c.invoice_id}
+                          className={`border-t ${upfront > 0 ? 'bg-amber-50/40' : ''}`}
+                          data-testid={`excess-cn-row-${c.invoice_id}`}
+                        >
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="checkbox"
+                              checked={!!excessCNSelected[c.invoice_id]}
+                              onChange={(e) => setExcessCNSelected(prev => ({ ...prev, [c.invoice_id]: e.target.checked }))}
+                              data-testid={`excess-cn-cb-${c.invoice_id}`}
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 font-medium text-blue-700">{c.invoice_number}</td>
+                          <td className="px-2 py-1.5 text-gray-600">{(c.invoice_date || '').slice(0, 10)}</td>
+                          <td className="px-2 py-1.5">{c.retailer_name}</td>
+                          <td className={`px-2 py-1.5 text-right ${upfront > 0 ? 'text-amber-700 font-medium' : 'text-gray-600'}`}>
+                            {upfront}%
+                          </td>
+                          <td className="px-2 py-1.5 text-right">₹{(c.final_payable || 0).toFixed(2)}</td>
+                          <td className="px-2 py-1.5 text-right">₹{(c.paid_amount || 0).toFixed(2)}</td>
+                          <td className="px-2 py-1.5 text-right font-semibold text-red-600">
+                            ₹{(c.excess_amount || 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* Results panel after submit */}
+            {excessCNResults && (
+              <div className="border rounded p-2 bg-emerald-50 text-xs" data-testid="excess-cn-results">
+                <div className="font-medium text-emerald-800 mb-1">
+                  Created {(excessCNResults.results || []).filter(r => r.status === 'created').length}
+                  {' '}of {excessCNResults.count} credit note(s)
+                </div>
+                <div className="max-h-40 overflow-y-auto">
+                  {(excessCNResults.results || []).map(r => (
+                    <div key={r.invoice_id} className="flex justify-between py-0.5 border-b border-emerald-100 last:border-0">
+                      <span className="font-medium text-blue-700">{r.invoice_number}</span>
+                      <span className={r.status === 'created' ? 'text-emerald-700' : 'text-gray-500'}>
+                        {r.status === 'created' ? `${r.credit_note_number} · ₹${r.excess_amount}` : r.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowExcessCNModal(false)}>Close</Button>
+            <Button
+              onClick={submitExcessCNCreate}
+              disabled={
+                excessCNSubmitting ||
+                Object.values(excessCNSelected).filter(Boolean).length === 0 ||
+                excessCNCandidates.length === 0
+              }
+              className="bg-purple-600 hover:bg-purple-700 text-white"
+              data-testid="excess-cn-submit-btn"
+            >
+              {excessCNSubmitting ? (
+                <><RefreshCw className="h-3 w-3 mr-1 animate-spin" /> Creating…</>
+              ) : (
+                <>Create Credit Notes for Selected ({Object.values(excessCNSelected).filter(Boolean).length})</>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Invoice Print Language Selection Dialog */}
       <Dialog open={showPrintLanguageDialog} onOpenChange={setShowPrintLanguageDialog}>
         <DialogContent className="sm:max-w-[400px]">

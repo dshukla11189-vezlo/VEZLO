@@ -58,7 +58,16 @@ def db():
 
 
 # ---------- Helpers --------------------------------------------------------
-async def _seed_invoice(db, *, net_payable=100.0, paid_amount=0.0, retailer_name="TEST Excess Retailer"):
+async def _seed_invoice(
+    db,
+    *,
+    net_payable=100.0,
+    paid_amount=0.0,
+    retailer_name="TEST Excess Retailer",
+    upfront_pct=0,
+    gross_value=None,
+    commission_pct=0,
+):
     """Seed a minimal retailer invoice and retailer user so we can call the
     payment API without wiring the whole dispatch/GRN chain."""
     rid = f"TEST-RET-{uuid.uuid4().hex[:8]}"
@@ -68,13 +77,14 @@ async def _seed_invoice(db, *, net_payable=100.0, paid_amount=0.0, retailer_name
         "role": "retailer",
         "name": retailer_name,
         "company_name": retailer_name,
-        "commission_percentage": 0,
-        "upfront_collection_percentage": 0,
+        "commission_percentage": commission_pct,
+        "upfront_collection_percentage": upfront_pct,
         "status": "active",
     }
     await db.users.insert_one(retailer_doc)
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    gross = gross_value if gross_value is not None else net_payable
     inv_doc = {
         "id": inv_id,
         "invoice_number": f"TEST-INV-{uuid.uuid4().hex[:6].upper()}",
@@ -83,7 +93,8 @@ async def _seed_invoice(db, *, net_payable=100.0, paid_amount=0.0, retailer_name
         "invoice_date": today,
         "items": [],
         "dispatch_ids": [],
-        "gross_value": net_payable,
+        "gross_value": gross,
+        "commission_percentage": commission_pct,
         "net_payable": net_payable,
         "final_payable": net_payable,
         "total_credit_adjusted": 0,
@@ -318,4 +329,141 @@ def test_cross_source_dedup(headers, db):
             assert round(float(cns[0]["amount"]), 2) == 25.0
         finally:
             await _cleanup(db, rid, inv_id)
+    asyncio.get_event_loop().run_until_complete(_run())
+
+
+
+def test_upfront_retailer_exact_payment_creates_no_cn(headers, db):
+    """
+    A 100% upfront retailer paying the correct amount (gross - commission)
+    must NOT trigger an excess CN, even though total_credit_adjusted is 0.
+    The helper is called post-payment; final_payable == new_paid so there's
+    no excess. This locks in the user's spec:
+    'For retailers with an upfront percentage above 0, use the same payable
+    calculation the invoice screen uses, so upfront collections are not
+    treated as excess.'
+    """
+    async def _run():
+        # gross=100, commission=20% -> upfront payable = 80
+        rid, inv_id, _ = await _seed_invoice(
+            db,
+            net_payable=80.0,
+            gross_value=100.0,
+            commission_pct=20.0,
+            upfront_pct=100,
+        )
+        try:
+            r = requests.post(
+                f"{BASE_URL}/api/retailer-invoices/{inv_id}/payment",
+                headers=headers,
+                json={"amount": 80, "payment_mode": "cash"},
+                timeout=30,
+            )
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert "excess_credit_note" not in body
+            cns = await db.retailer_credit_notes.find(
+                {"original_invoice_id": inv_id},
+            ).to_list(5)
+            assert cns == []
+            inv = await db.retailer_invoices.find_one({"id": inv_id})
+            assert not inv.get("has_excess_credit_note", False)
+        finally:
+            await _cleanup(db, rid, inv_id)
+    asyncio.get_event_loop().run_until_complete(_run())
+
+
+def test_excess_cn_visible_in_admin_list_and_retailer_summary(headers, db):
+    """After an overpayment creates an excess CN:
+      (a) GET /api/retailer-credit-notes (admin list) with the recorded-date
+          filter shows the CN, labelled "Excess Payment"
+      (b) GET /api/retailer-credit-notes (admin list) with the
+          invoice-date filter (new, user ask) also shows it.
+      (c) GET /api/retailer-credit-notes/summary/{retailer_id} returns it.
+    """
+    async def _run():
+        rid, inv_id, inv_doc = await _seed_invoice(db, net_payable=100.0)
+        try:
+            # Trigger excess CN via a ₹130 payment.
+            r = requests.post(
+                f"{BASE_URL}/api/retailer-invoices/{inv_id}/payment",
+                headers=headers, json={"amount": 130, "payment_mode": "cash"}, timeout=30,
+            )
+            assert r.status_code == 200, r.text
+            cn_id = r.json()["excess_credit_note"]["id"]
+
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            # (a) Admin list, recorded-date filter.
+            r1 = requests.get(
+                f"{BASE_URL}/api/retailer-credit-notes"
+                f"?retailer_id={rid}&start_date={today}&end_date={today}",
+                headers=headers, timeout=30,
+            )
+            assert r1.status_code == 200, r1.text
+            ids = [c["id"] for c in r1.json()]
+            assert cn_id in ids, "CN must appear on the Admin Credit Notes tab with recorded-date filter"
+
+            # (b) Admin list, invoice-date filter.
+            r2 = requests.get(
+                f"{BASE_URL}/api/retailer-credit-notes"
+                f"?retailer_id={rid}&invoice_date_from={today}&invoice_date_to={today}",
+                headers=headers, timeout=30,
+            )
+            assert r2.status_code == 200, r2.text
+            ids2 = [c["id"] for c in r2.json()]
+            assert cn_id in ids2, "CN must appear with invoice-date filter"
+            # Remark label on the row that the Admin UI will render:
+            matching = [c for c in r2.json() if c["id"] == cn_id][0]
+            assert matching.get("source") in ("excess_payment", "overpayment_on_regeneration")
+            assert (matching.get("remarks") or "") == "Excess Payment"
+
+            # (c) Retailer-portal summary includes it.
+            r3 = requests.get(
+                f"{BASE_URL}/api/retailer-credit-notes/summary/{rid}",
+                headers=headers, timeout=30,
+            )
+            assert r3.status_code == 200, r3.text
+            found = False
+            for grp in r3.json().get("invoices", []):
+                for cn in grp.get("credit_notes", []):
+                    if cn.get("id") == cn_id:
+                        found = True
+                        assert cn.get("source") in (
+                            "excess_payment", "overpayment_on_regeneration",
+                        )
+            assert found, "Excess CN must appear in Retailer portal summary"
+        finally:
+            await _cleanup(db, rid, inv_id)
+    asyncio.get_event_loop().run_until_complete(_run())
+
+
+def test_excess_backfill_response_includes_upfront_pct(headers, db):
+    """The admin screen ticks only non-upfront retailers by default.
+    The GET response therefore MUST carry `upfront_collection_percentage`
+    for every candidate so the frontend can decide.
+    """
+    async def _run():
+        rid0, inv0, _ = await _seed_invoice(
+            db, net_payable=100.0, paid_amount=120.0, upfront_pct=0,
+        )
+        rid100, inv100, _ = await _seed_invoice(
+            db, net_payable=80.0, paid_amount=100.0, upfront_pct=100,
+            gross_value=100.0, commission_pct=20.0,
+            retailer_name="TEST Upfront Retailer",
+        )
+        try:
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            r = requests.get(
+                f"{BASE_URL}/api/retailer-credit-notes/excess-backfill?since={today}",
+                headers=headers, timeout=120,  # user ask: 120-second timeout
+            )
+            assert r.status_code == 200, r.text
+            payload = r.json()
+            by_inv = {c["invoice_id"]: c for c in payload["candidates"]}
+            assert inv0 in by_inv and inv100 in by_inv
+            assert by_inv[inv0]["upfront_collection_percentage"] == 0
+            assert by_inv[inv100]["upfront_collection_percentage"] == 100
+        finally:
+            await _cleanup(db, rid0, inv0)
+            await _cleanup(db, rid100, inv100)
     asyncio.get_event_loop().run_until_complete(_run())

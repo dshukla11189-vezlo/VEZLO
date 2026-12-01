@@ -3,6 +3,7 @@ import Layout from '../../components/Layout';
 import api from '../../utils/api';
 import { toast } from 'sonner';
 import { getCompanySettings } from '../../config/companySettings';
+import { getUser } from '../../utils/auth';
 import { zoneBgClass } from '../../utils/zoneColors';
 import { useTranslation } from 'react-i18next';
 import { Button } from '../../components/ui/button';
@@ -4513,10 +4514,14 @@ export default function RetailerOrders() {
   }, [rejections, dispatches, allDispatchesForRejection, retailers, rejectionLossDateFrom, rejectionLossDateTo]);
 
   // ========== NEW RECORD REJECTION WIZARD MEMOS ==========
-  // Last 30 days window helper — recomputed on every open so the window rolls with today
-  const RECORD_REJECTION_WINDOW_DAYS = 30;
+  // Admin ask (Dec 2026): admins can look back 90 days when recording a
+  // rejection. Everyone else (staff on /admin/retailer-orders, field team
+  // on their own page) stays at the original 30-day window. The field-team
+  // UI has its own 30-day constant in pages/field_team/Dashboard.js.
+  const RECORD_REJECTION_WINDOW_DAYS = (getUser()?.role === 'admin') ? 90 : 30;
 
-  // Products dispatched to the selected retailer in the last 30 days
+  // Products dispatched to the selected retailer in the window above
+  // (90 days for admin; field team's own page uses 30).
   const recordRejectionProductOptions = useMemo(() => {
     if (!recordRejectionRetailer) return [];
     const cutoffTs = Date.now() - RECORD_REJECTION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -4541,8 +4546,9 @@ export default function RetailerOrders() {
     return Array.from(seen.values()).sort((a, b) => (a.product_name || '').localeCompare(b.product_name || ''));
   }, [allDispatchesForRejection, recordRejectionRetailer]);
 
-  // Dispatch dates for the selected (retailer, product) in the last 30 days,
-  // annotated with supplied qty and existing rejection history from `rejections` state.
+  // Dispatch dates for the selected (retailer, product) in the window
+  // (90 days for admin), annotated with supplied qty and existing rejection
+  // history from `rejections` state.
   const recordRejectionAvailableDates = useMemo(() => {
     if (!recordRejectionRetailer || !recordRejectionProduct) return [];
     const cutoffTs = Date.now() - RECORD_REJECTION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -24037,12 +24043,12 @@ export default function RetailerOrders() {
                       <>
                         <input
                           type="text"
-                          placeholder="Search product dispatched to this retailer in last 30 days..."
+                          placeholder={`Search product dispatched to this retailer in last ${RECORD_REJECTION_WINDOW_DAYS} days...`}
                           value={recordRejectionProductSearch}
                           onChange={(e) => setRecordRejectionProductSearch(e.target.value)}
                           className="w-full px-3 py-2 mb-2 border border-gray-200 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-red-300"
                         />
-                        <p className="text-xs text-gray-400 mb-2">Showing products supplied in the last 30 days.</p>
+                        <p className="text-xs text-gray-400 mb-2">Showing products supplied in the last {RECORD_REJECTION_WINDOW_DAYS} days.</p>
                         <div className="max-h-72 overflow-y-auto border rounded">
                           {recordRejectionProductOptions
                             .filter(opt => !recordRejectionProductSearch || (opt.product_name || '').toLowerCase().includes(recordRejectionProductSearch.toLowerCase()))
@@ -24077,7 +24083,7 @@ export default function RetailerOrders() {
                             })
                           }
                           {recordRejectionProductOptions.filter(opt => !recordRejectionProductSearch || (opt.product_name || '').toLowerCase().includes(recordRejectionProductSearch.toLowerCase())).length === 0 && (
-                            <div className="p-4 text-center text-gray-400 text-sm">No products dispatched to this retailer in the last 30 days.</div>
+                            <div className="p-4 text-center text-gray-400 text-sm">No products dispatched to this retailer in the last {RECORD_REJECTION_WINDOW_DAYS} days.</div>
                           )}
                         </div>
                       </>

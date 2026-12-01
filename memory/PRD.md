@@ -1,5 +1,14 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 1, 2026) — Admin can record rejections for last 90 days (others stay at 30)
+- **User ask**: admin should be able to record a rejection against any product supplied in the last **90 days**; field team (and staff) stay at the existing 30-day window.
+- **Fix** (`frontend/src/pages/admin/RetailerOrders.js`):
+  - `RECORD_REJECTION_WINDOW_DAYS` is now role-gated: `getUser()?.role === 'admin' ? 90 : 30`. Staff on `/admin/retailer-orders` and field_team on their own page therefore keep the 30-day cap.
+  - The three UI strings that used to hard-code "30 days" (search placeholder, "Showing products supplied in the last 30 days", empty-state message) now interpolate the actual window.
+  - Backend check at `POST /api/retailer-rejections` enforces only qty-vs-supplied on the exact date — it never enforced a 30-day cap — so no backend change is needed.
+  - `allDispatchesForRejection` already loads dispatches from `RETAIL_LAUNCH_DATE` to today, so the 90-day look-back has plenty of data to render.
+- **Verified on preview**: admin login sees "Search product dispatched to this retailer in last **90 days**…" and the empty-state reads "No products dispatched to this retailer in the last **90 days**." Field team page continues to say 30.
+
 ## Recent (Dec 1, 2026) — Indents/Dispatches/Invoices lists default to TODAY (top cards preserved)
 - **User ask**: the list under Indent, Dispatch and Invoice tabs should default to today's data only; but the top cards (Today's Orders / Tomorrow's Orders) must keep showing their respective data, not blank.
 - **Fix** (`frontend/src/pages/admin/RetailerOrders.js`):

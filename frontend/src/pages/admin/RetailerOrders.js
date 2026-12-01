@@ -441,22 +441,23 @@ export default function RetailerOrders() {
   // Date filters - default to today (IST timezone)
   const today = getISTDate();
   const threeDaysAgo = getISTDateWithOffset(-2); // last 3 days including today
+  const tomorrowStr = getISTDateWithOffset(1);
   const [indentDateFilter, setIndentDateFilter] = useState(today);
   const [dispatchDateFilter, setDispatchDateFilter] = useState(today);
   
   // Indent tab filter state (From/To dates + searchable retailer dropdown)
-  // Default: last 3 days PLUS tomorrow — gives the "Tomorrow's Orders"
-  // summary chip real numbers on page load, even before the user expands
-  // the tomorrow row (user ask, Feb 2026).
-  const [indentDateFrom, setIndentDateFrom] = useState(threeDaysAgo);
-  const [indentDateTo, setIndentDateTo] = useState(getISTDateWithOffset(1));
+  // User ask (Dec 2026): list defaults to TODAY so retailers / admins land
+  // on an actionable view. The server fetch below (loadIndents) still
+  // pulls last-3-days..tomorrow so the Today's / Tomorrow's Orders top
+  // cards never go blank, even when the UI filter is narrower.
+  const [indentDateFrom, setIndentDateFrom] = useState(today);
+  const [indentDateTo, setIndentDateTo] = useState(today);
   const [indentRetailerFilter, setIndentRetailerFilter] = useState('');
   const [indentRetailerSearch, setIndentRetailerSearch] = useState('');
   const [showIndentRetailerDropdown, setShowIndentRetailerDropdown] = useState(false);
   
-  // Dispatch tab filter state (From/To dates + searchable retailer dropdown)
-  // Default: last 3 days including today.
-  const [dispatchDateFrom, setDispatchDateFrom] = useState(threeDaysAgo);
+  // Dispatch tab filter state - same rationale as indents above.
+  const [dispatchDateFrom, setDispatchDateFrom] = useState(today);
   const [dispatchDateTo, setDispatchDateTo] = useState(today);
   const [dispatchRetailerFilter, setDispatchRetailerFilter] = useState('');
   const [dispatchRetailerSearch, setDispatchRetailerSearch] = useState('');
@@ -668,9 +669,8 @@ export default function RetailerOrders() {
   const [editingCreditNote, setEditingCreditNote] = useState(null);
   const [editCreditNoteForm, setEditCreditNoteForm] = useState({ amount: '', remarks: '' });
   
-  // Invoice tab filter state
-  // Default: last 3 days including today - keeps initial payload tight.
-  const [invoiceDateFrom, setInvoiceDateFrom] = useState(threeDaysAgo);
+  // Invoice tab filter state - user ask (Dec 2026): default to today.
+  const [invoiceDateFrom, setInvoiceDateFrom] = useState(today);
   const [invoiceDateTo, setInvoiceDateTo] = useState(today);
   const [invoiceRetailerFilter, setInvoiceRetailerFilter] = useState('');
   const [invoiceRetailerSearch, setInvoiceRetailerSearch] = useState('');
@@ -1410,8 +1410,17 @@ export default function RetailerOrders() {
       // Use indentRetailerFilter if set, else fall back to selectedRetailer
       const retailerId = indentRetailerFilter || selectedRetailer;
       if (retailerId) params.append('retailer_id', retailerId);
-      if (indentDateFrom) params.append('start_date', indentDateFrom);
-      if (indentDateTo) params.append('end_date', indentDateTo);
+      // User ask (Dec 2026): the list defaults to today, but the Today's /
+      // Tomorrow's Orders top-cards derive from the `indents` state and
+      // need at least today + tomorrow to render. We therefore extend the
+      // SERVER fetch range outward to cover (indentDateFrom .. indentDateTo)
+      // unioned with (threeDaysAgo .. tomorrow) so top cards stay
+      // populated even when the UI filter is narrow. The LIST then applies
+      // the user's From/To on the client (see filteredIndents effect).
+      const fetchFrom = (indentDateFrom && indentDateFrom < threeDaysAgo) ? indentDateFrom : threeDaysAgo;
+      const fetchTo = (indentDateTo && indentDateTo > tomorrowStr) ? indentDateTo : tomorrowStr;
+      params.append('start_date', fetchFrom);
+      params.append('end_date', fetchTo);
       // 1000-row page ceiling. The date range (default: last 3 days) does the
       // real narrowing; if a user picks a wider range they can page from here.
       params.append('page_size', '1000');
@@ -1420,7 +1429,7 @@ export default function RetailerOrders() {
     } catch (error) {
       console.error('Failed to load indents:', error);
     }
-  }, [selectedRetailer, indentRetailerFilter, indentDateFrom, indentDateTo]);
+  }, [selectedRetailer, indentRetailerFilter, indentDateFrom, indentDateTo, threeDaysAgo, tomorrowStr]);
 
   // Admin + staff: open the Recently Deleted panel and fetch the last 3
   // soft-deleted indents from today / yesterday (IST, by deleted_at desc).
@@ -1478,15 +1487,20 @@ export default function RetailerOrders() {
       // Use dispatchRetailerFilter if set, else fall back to selectedRetailer
       const retailerId = dispatchRetailerFilter || selectedRetailer;
       if (retailerId) params.append('retailer_id', retailerId);
-      if (dispatchDateFrom) params.append('start_date', dispatchDateFrom);
-      if (dispatchDateTo) params.append('end_date', dispatchDateTo);
+      // Same strategy as loadIndents: the UI list defaults to today, but
+      // the Today's / Tomorrow's Orders top cards need dispatches for
+      // today AND tomorrow to render properly - extend outward.
+      const fetchFrom = (dispatchDateFrom && dispatchDateFrom < threeDaysAgo) ? dispatchDateFrom : threeDaysAgo;
+      const fetchTo = (dispatchDateTo && dispatchDateTo > tomorrowStr) ? dispatchDateTo : tomorrowStr;
+      params.append('start_date', fetchFrom);
+      params.append('end_date', fetchTo);
       params.append('page_size', '1000');
       const response = await api.get(`/api/retailer-dispatches?${params.toString()}`);
       setDispatches(response.data);
     } catch (error) {
       console.error('Failed to load dispatches:', error);
     }
-  }, [selectedRetailer, dispatchRetailerFilter, dispatchDateFrom, dispatchDateTo]);
+  }, [selectedRetailer, dispatchRetailerFilter, dispatchDateFrom, dispatchDateTo, threeDaysAgo, tomorrowStr]);
 
   const loadInvoices = useCallback(async () => {
     try {
@@ -4010,10 +4024,22 @@ export default function RetailerOrders() {
     loadAll();
   }, [loadBaseData, loadIndents, loadDispatches, loadInvoices, loadRejections, loadPayments, loadStaffUsers, loadImmediatelyPayable, loadCreditNotes, loadCreditNotesForTotal, loadRetailerStats]);
 
-  // Server handles date filtering now - just pass through indents
+  // User ask (Dec 2026): list defaults to today, but the fetch is wider
+  // (see loadIndents) so top cards keep working. Filter the loaded
+  // `indents` by the user's From/To for the LIST view only.
   useEffect(() => {
-    setFilteredIndents(indents);
-  }, [indents]);
+    if (!indentDateFrom && !indentDateTo) {
+      setFilteredIndents(indents);
+      return;
+    }
+    setFilteredIndents(indents.filter(i => {
+      const d = (i.indent_date || '').split('T')[0];
+      if (!d) return false;
+      if (indentDateFrom && d < indentDateFrom) return false;
+      if (indentDateTo && d > indentDateTo) return false;
+      return true;
+    }));
+  }, [indents, indentDateFrom, indentDateTo]);
 
   // Load dispatches for all visible indents (for showing dispatch status in indent table)
   const loadDispatchesForIndents = useCallback(async () => {
@@ -4052,10 +4078,21 @@ export default function RetailerOrders() {
     }
   }, [activeTab, filteredIndents, loadDispatchesForIndents]);
 
-  // Server handles date filtering now - just pass through dispatches
+  // Same client-side filter for dispatches - fetch is wide (today +
+  // tomorrow minimum), list shows only the user's From/To range.
   useEffect(() => {
-    setFilteredDispatches(dispatches);
-  }, [dispatches]);
+    if (!dispatchDateFrom && !dispatchDateTo) {
+      setFilteredDispatches(dispatches);
+      return;
+    }
+    setFilteredDispatches(dispatches.filter(d => {
+      const dd = (d.dispatch_date || '').split('T')[0];
+      if (!dd) return false;
+      if (dispatchDateFrom && dd < dispatchDateFrom) return false;
+      if (dispatchDateTo && dd > dispatchDateTo) return false;
+      return true;
+    }));
+  }, [dispatches, dispatchDateFrom, dispatchDateTo]);
 
   // Reload immediately payable when selected retailer changes
   useEffect(() => {

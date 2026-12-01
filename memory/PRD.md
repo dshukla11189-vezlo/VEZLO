@@ -1,5 +1,13 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 1, 2026) — Indents/Dispatches/Invoices lists default to TODAY (top cards preserved)
+- **User ask**: the list under Indent, Dispatch and Invoice tabs should default to today's data only; but the top cards (Today's Orders / Tomorrow's Orders) must keep showing their respective data, not blank.
+- **Fix** (`frontend/src/pages/admin/RetailerOrders.js`):
+  - `indentDateFrom/To`, `dispatchDateFrom/To`, `invoiceDateFrom/To` defaults changed from `threeDaysAgo..tomorrow` (indents) / `threeDaysAgo..today` (dispatches, invoices) → **`today..today`** across all three.
+  - `loadIndents` and `loadDispatches` now **extend the server fetch range outward** to `min(from, threeDaysAgo)` → `max(to, tomorrow)` so the Today's / Tomorrow's Orders top cards (which derive from `indents` + `dispatches` state via `dashboardStats`) always have both today's AND tomorrow's rows available even when the UI filter is today-only.
+  - **Client-side filter** added in `setFilteredIndents` / `setFilteredDispatches`: filters loaded state by the user's From/To for the LIST view only. Top cards continue to use the unfiltered `indents`/`dispatches` state (via `filteredIndentsForStats` / `filteredDispatchesForStats`).
+- **Verified on preview**: Indents tab shows `From/To 01-Dec 2026`, "Showing 44 indents" (= today only). Top card "Today's Orders (01 Dec)" shows 44 indents / 2030 qty; "Tomorrow's Orders (02 Dec)" shows 0 (actual data — no indents raised for 02-Dec yet). Dispatches and Invoices tabs similarly default to today. Tab-badge counters still reflect the wider fetch (Indents: 89, Dispatches: 46).
+
 ## Recent (Nov 30, 2026) — Indent "Modification History" now captures every intermediate edit
 - **Bug** (user-reported with screenshot of Tamanna Mart 2026-12-01 indent): the Modification History popup only showed the first step (Created) and the latest step (Modified), dropping intermediate edits. For the reported indent (admin auto-created → retailer edited → admin edited) only 2 of 3 entries rendered.
 - **Root cause**: `PUT /api/retailer-indents/{id}` in `backend/routes/retailer_portal.py` (used by both admin and retailer frontends) stamped `last_modified_at/by_*` and wrote an audit snapshot to `indent_revisions`, but **did not** append to the indent's own `revision_history` array. The frontend popup walks exactly this array (lines 26521-26557 in `RetailerOrders.js`), so only the latest edit was visible via the `last_modified_*` fallback and intermediate edits silently vanished.

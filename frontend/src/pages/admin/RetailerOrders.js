@@ -443,6 +443,10 @@ export default function RetailerOrders() {
   const today = getISTDate();
   const threeDaysAgo = getISTDateWithOffset(-2); // last 3 days including today
   const tomorrowStr = getISTDateWithOffset(1);
+  // Admin-only guard for admin-only features (CSV reports, 90-day rejection
+  // window, etc.). `/admin/retailer-orders` is reachable by both admin and
+  // staff, so we must check the current user's role explicitly.
+  const isAdmin = (getUser()?.role === 'admin');
   const [indentDateFilter, setIndentDateFilter] = useState(today);
   const [dispatchDateFilter, setDispatchDateFilter] = useState(today);
   
@@ -734,6 +738,15 @@ export default function RetailerOrders() {
   const [excessCNCandidates, setExcessCNCandidates] = useState([]);
   const [excessCNSelected, setExcessCNSelected] = useState({}); // {invoice_id: true}
   const [excessCNResults, setExcessCNResults] = useState(null);
+
+  // Admin-only No-Invoice dispatches report (user ask, Dec 2026). Lists every
+  // retailer_dispatch currently without an invoice link, showing whether its
+  // parent invoice was deleted and whether it's excluded from P&L.
+  const [showNoInvoiceReport, setShowNoInvoiceReport] = useState(false);
+  const [noInvoiceReportLoading, setNoInvoiceReportLoading] = useState(false);
+  const [noInvoiceReportData, setNoInvoiceReportData] = useState(null);
+  const [noInvoiceReportFrom, setNoInvoiceReportFrom] = useState('');
+  const [noInvoiceReportTo, setNoInvoiceReportTo] = useState('');
 
   // Void Backfilled CNs (Nov-29-2026 Tamanna Mart backfill error).
   // UI for the existing POST /api/retailer-credit-notes/void-backfilled.
@@ -2527,6 +2540,60 @@ export default function RetailerOrders() {
       toast.error('Failed: ' + (error.response?.data?.detail || error.message));
     } finally {
       setVoidBackfillSubmitting(false);
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // No-Invoice dispatches report (user ask, Dec 2026) - read-only.
+  // ---------------------------------------------------------------
+  const openNoInvoiceReport = async () => {
+    setShowNoInvoiceReport(true);
+    await loadNoInvoiceReport();
+  };
+
+  const loadNoInvoiceReport = async () => {
+    setNoInvoiceReportLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (noInvoiceReportFrom) params.append('start_date', noInvoiceReportFrom);
+      if (noInvoiceReportTo) params.append('end_date', noInvoiceReportTo);
+      const res = await api.get(
+        `/api/retailer-dispatches/no-invoice-report?${params.toString()}`,
+        { timeout: 120000 },
+      );
+      setNoInvoiceReportData(res.data);
+    } catch (error) {
+      console.error('No-invoice report failed:', error);
+      toast.error('Failed to load: ' + (error.response?.data?.detail || error.message));
+      setNoInvoiceReportData(null);
+    } finally {
+      setNoInvoiceReportLoading(false);
+    }
+  };
+
+  const downloadNoInvoiceCsv = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (noInvoiceReportFrom) params.append('start_date', noInvoiceReportFrom);
+      if (noInvoiceReportTo) params.append('end_date', noInvoiceReportTo);
+      const res = await api.get(
+        `/api/retailer-dispatches/no-invoice-report.csv?${params.toString()}`,
+        { responseType: 'blob', timeout: 120000 },
+      );
+      const blob = new Blob([res.data], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const today = new Date().toISOString().slice(0, 10);
+      a.download = `dispatches_without_invoice_${today}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success('CSV downloaded');
+    } catch (error) {
+      console.error('CSV download failed:', error);
+      toast.error('Failed to download: ' + (error.response?.data?.detail || error.message));
     }
   };
 
@@ -15948,6 +16015,18 @@ export default function RetailerOrders() {
                   <Button size="sm" variant="outline" onClick={exportDispatches} title="Export to Excel" className="flex-shrink-0">
                     <FileSpreadsheet size={14} className="mr-1" /> Export
                   </Button>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={openNoInvoiceReport}
+                      className="border-red-300 text-red-700 hover:bg-red-50 flex-shrink-0"
+                      title="Dispatches without any invoice linked"
+                      data-testid="open-no-invoice-report-btn"
+                    >
+                      <AlertTriangle size={14} className="mr-1" /> No-Invoice Report
+                    </Button>
+                  )}
                 </div>
               </div>
             </CardHeader>
@@ -25897,6 +25976,120 @@ export default function RetailerOrders() {
             >
               {voidBackfillSubmitting ? <><RefreshCw className="h-4 w-4 mr-1 animate-spin" /> Voiding...</> : <>Confirm void</>}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Admin-only No-Invoice dispatches report (user ask, Dec 2026) */}
+      <Dialog open={showNoInvoiceReport} onOpenChange={setShowNoInvoiceReport}>
+        <DialogContent className="sm:max-w-[1100px] max-h-[90vh] overflow-y-auto" data-testid="no-invoice-report-modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle size={20} className="text-red-600" />
+              Dispatches Without an Invoice
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-gray-600">
+              Read-only report. Any row flagged <span className="font-medium text-red-600">Excluded</span> is skipped from P&L,
+              revenue and retailer graphs. Rows with a Deleted Invoice Number were orphaned by a prior invoice delete; rows
+              without one are just not-yet-invoiced dispatches and are also excluded until an invoice is created.
+            </p>
+            <div className="flex items-end gap-2 border-b pb-3 flex-wrap">
+              <div>
+                <label className="text-xs text-gray-500 block mb-1">From dispatch date</label>
+                <Input
+                  type="date"
+                  value={noInvoiceReportFrom}
+                  onChange={(e) => setNoInvoiceReportFrom(e.target.value)}
+                  className="h-8 w-40 text-xs"
+                  data-testid="no-inv-from"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-gray-500 block mb-1">To dispatch date</label>
+                <Input
+                  type="date"
+                  value={noInvoiceReportTo}
+                  onChange={(e) => setNoInvoiceReportTo(e.target.value)}
+                  className="h-8 w-40 text-xs"
+                  data-testid="no-inv-to"
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={loadNoInvoiceReport}
+                disabled={noInvoiceReportLoading}
+                className="h-8"
+                data-testid="no-inv-reload-btn"
+              >
+                {noInvoiceReportLoading ? (
+                  <><RefreshCw className="h-3 w-3 mr-1 animate-spin" /> Loading…</>
+                ) : (
+                  <><RefreshCw className="h-3 w-3 mr-1" /> Reload</>
+                )}
+              </Button>
+              <Button
+                size="sm"
+                onClick={downloadNoInvoiceCsv}
+                className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
+                data-testid="no-inv-download-csv"
+              >
+                <Download size={12} className="mr-1" /> Download CSV
+              </Button>
+              {noInvoiceReportData && (
+                <div className="ml-auto text-xs text-gray-700 space-y-0.5">
+                  <div>{noInvoiceReportData.count} dispatches · {noInvoiceReportData.excluded_count} excluded</div>
+                  <div className="text-gray-500">
+                    Total MRP ₹{(noInvoiceReportData.total_mrp || 0).toFixed(2)} · Net ₹{(noInvoiceReportData.total_net || 0).toFixed(2)}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {noInvoiceReportLoading ? (
+              <div className="text-center py-6 text-sm text-gray-500">Loading…</div>
+            ) : !noInvoiceReportData || (noInvoiceReportData.rows || []).length === 0 ? (
+              <div className="text-center py-6 text-sm text-gray-500" data-testid="no-inv-empty">
+                No dispatches without an invoice in this range.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border rounded">
+                <table className="w-full text-xs" data-testid="no-inv-table">
+                  <thead className="bg-gray-50 text-gray-700">
+                    <tr>
+                      <th className="px-2 py-2 text-left">Retailer</th>
+                      <th className="px-2 py-2 text-left">Dispatch Date</th>
+                      <th className="px-2 py-2 text-right">MRP</th>
+                      <th className="px-2 py-2 text-right">Net</th>
+                      <th className="px-2 py-2 text-left">Deleted Invoice #</th>
+                      <th className="px-2 py-2 text-center">Excluded</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {noInvoiceReportData.rows.map((r) => (
+                      <tr
+                        key={r.dispatch_id}
+                        className={`border-t ${r.excluded ? 'bg-red-50/40' : ''}`}
+                      >
+                        <td className="px-2 py-1.5">{r.retailer}</td>
+                        <td className="px-2 py-1.5 text-gray-600">{r.dispatch_date}</td>
+                        <td className="px-2 py-1.5 text-right">₹{(r.mrp || 0).toFixed(2)}</td>
+                        <td className="px-2 py-1.5 text-right">₹{(r.net || 0).toFixed(2)}</td>
+                        <td className="px-2 py-1.5 font-medium text-blue-700">{r.deleted_invoice_number || '—'}</td>
+                        <td className={`px-2 py-1.5 text-center font-medium ${r.excluded ? 'text-red-700' : 'text-gray-500'}`}>
+                          {r.excluded ? 'Yes' : 'No'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowNoInvoiceReport(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

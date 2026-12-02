@@ -28,6 +28,8 @@ from dependencies import (
     logger,
     HINDI_PRODUCT_NAMES,
     MARATHI_PRODUCT_NAMES,
+    get_deleted_invoice_dispatch_ids,
+    apply_deleted_invoice_filter,
 )
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -1760,6 +1762,7 @@ async def get_retailer_dispatches(
     limit: int = 200,
     page: int = 1,
     page_size: Optional[int] = None,
+    exclude_deleted_invoice: bool = False,
     current_user: dict = Depends(get_current_user)
 ):
     query = {}
@@ -1776,6 +1779,15 @@ async def get_retailer_dispatches(
         if end_date:
             date_query["$lte"] = end_date + "T23:59:59"
         query["dispatch_date"] = date_query
+    
+    # User ask (Dec 2026): retailer-facing views must hide deleted-invoice
+    # dispatches so their own charts (Weekly Orders / Earnings) don't
+    # include cancelled business. Admin/staff listing still returns the
+    # full set so operational re-invoicing flows still work, unless the
+    # caller explicitly opts in via `exclude_deleted_invoice=true`.
+    if current_user["role"] == "retailer" or exclude_deleted_invoice:
+        deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
+        query = apply_deleted_invoice_filter(query, deleted_dispatch_ids)
     
     # Server-side pagination. page_size (when set) wins over limit; capped at 50000
     # to allow backup exports while preventing unbounded requests.
@@ -8497,13 +8509,18 @@ async def get_retailer_earnings_summary(
             datetime.now(timezone.utc) - timedelta(days=30)
         ).strftime('%Y-%m-%d')
 
-    # Load dispatches in range
+    # Load dispatches in range (skip dispatches whose parent invoice was
+    # deleted - user ask, Dec 2026).
     end_upper = end_date + "T23:59:59"
+    _deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
     dispatches = await db.retailer_dispatches.find(
-        {
-            "retailer_id": retailer_id,
-            "dispatch_date": {"$gte": start_date, "$lte": end_upper},
-        },
+        apply_deleted_invoice_filter(
+            {
+                "retailer_id": retailer_id,
+                "dispatch_date": {"$gte": start_date, "$lte": end_upper},
+            },
+            _deleted_dispatch_ids,
+        ),
         {"_id": 0},
     ).to_list(5000)
 
@@ -8884,7 +8901,18 @@ async def create_retailer_invoice(input: RetailerInvoiceCreate, current_user: di
     _undo = {"$set": {"invoice_number": None, "invoice_id": None}}
     claim = await db.retailer_dispatches.update_many(
         {"id": {"$in": input.dispatch_ids}, "invoice_id": {"$in": [None, ""]}},
-        {"$set": {"invoice_number": invoice_number, "invoice_id": invoice.id}}
+        {
+            "$set": {"invoice_number": invoice_number, "invoice_id": invoice.id},
+            # User ask (Dec 2026): when a previously-deleted dispatch is
+            # re-invoiced, clear the `invoice_deleted` flag so P&L picks it
+            # back up without us touching real data.
+            "$unset": {
+                "invoice_deleted": "",
+                "invoice_deleted_at": "",
+                "invoice_deleted_from_invoice_id": "",
+                "invoice_deleted_from_invoice_number": "",
+            },
+        }
     )
     if claim.modified_count != len(set(input.dispatch_ids)):
         await db.retailer_dispatches.update_many(
@@ -9131,10 +9159,21 @@ async def delete_retailer_invoice(invoice_id: str, current_user: dict = Depends(
         payments_unlinked += 1
         logger.info(f"Unlinked payment {payment.get('id')} (₹{payment.get('amount', 0)}) from deleted invoice {invoice_number}")
     
-    # Remove invoice reference from dispatches
+    # Remove invoice reference from dispatches AND flag them as belonging
+    # to a deleted invoice (user ask, Dec 2026). The flag + audit row
+    # together let read-time filters in dashboard_analytics.py skip these
+    # from P&L / revenue / graph totals without us touching real data.
+    deletion_stamp = {
+        "invoice_number": None,
+        "invoice_id": None,
+        "invoice_deleted": True,
+        "invoice_deleted_at": datetime.now(timezone.utc).isoformat(),
+        "invoice_deleted_from_invoice_id": invoice_id,
+        "invoice_deleted_from_invoice_number": invoice_number,
+    }
     await db.retailer_dispatches.update_many(
         {"id": {"$in": invoice.get("dispatch_ids", [])}},
-        {"$set": {"invoice_number": None, "invoice_id": None}}
+        {"$set": deletion_stamp}
     )
     
     # RULE #7: Fully reset credit notes that were adjusted against this invoice
@@ -9876,12 +9915,23 @@ async def regenerate_retailer_invoice(
 
                 await db.retailer_dispatches.update_one(
                     {"id": did},
-                    {"$set": {
-                        "items": new_items,
-                        "total_mrp_value": new_total_mrp_value,
-                        "net_payable": new_net_payable,
-                        **sync_stamp,
-                    }},
+                    {
+                        "$set": {
+                            "items": new_items,
+                            "total_mrp_value": new_total_mrp_value,
+                            "net_payable": new_net_payable,
+                            **sync_stamp,
+                        },
+                        # User ask (Dec 2026): when a dispatch is re-linked
+                        # to an invoice via regenerate, clear the deleted
+                        # flags so P&L / revenue graphs count it again.
+                        "$unset": {
+                            "invoice_deleted": "",
+                            "invoice_deleted_at": "",
+                            "invoice_deleted_from_invoice_id": "",
+                            "invoice_deleted_from_invoice_number": "",
+                        },
+                    },
                 )
                 logger.info(
                     f"[INVOICE_SYNC] Dispatch {did} synced from invoice {new_invoice_number} "
@@ -11456,6 +11506,139 @@ async def get_uninvoiced_dispatches(
             result.append(dispatch_copy)
     
     return result
+
+
+# ============================================================================
+# ADMIN REPORT (user ask, Dec 2026)
+# ============================================================================
+# Lists every retailer dispatch whose invoice link is currently missing, so
+# admins can see what's being excluded from P&L / revenue because of a
+# deleted invoice. Supports CSV download for the same shape.
+#   columns: retailer, dispatch_date, mrp, net, deleted_invoice_number
+#            (if any), excluded (Yes/No)
+# ============================================================================
+
+
+async def _build_unlinked_dispatches_report(start_date: str = None, end_date: str = None):
+    """Return the list of rows used by both the JSON and CSV endpoints."""
+    query: dict = {"$or": [
+        {"invoice_id": None},
+        {"invoice_id": ""},
+        {"invoice_id": {"$exists": False}},
+    ]}
+    if start_date or end_date:
+        dq: dict = {}
+        if start_date:
+            dq["$gte"] = start_date
+        if end_date:
+            dq["$lte"] = end_date + "T23:59:59"
+        query["dispatch_date"] = dq
+
+    dispatches = await db.retailer_dispatches.find(
+        query,
+        {
+            "_id": 0, "id": 1, "retailer_id": 1, "retailer_name": 1,
+            "dispatch_date": 1, "total_mrp_value": 1, "net_payable": 1,
+            "invoice_deleted": 1, "invoice_deleted_from_invoice_number": 1,
+            "invoice_deleted_at": 1,
+        },
+    ).sort("dispatch_date", -1).to_list(50000)
+
+    # Legacy deletes: audit rows may reference dispatches that lost their
+    # invoice link but don't yet carry `invoice_deleted: true`.
+    audit_map: dict = {}  # dispatch_id -> invoice_number
+    async for row in db.deleted_invoices_audit.find(
+        {}, {"_id": 0, "dispatch_ids": 1, "deleted_invoice_number": 1, "deleted_at": 1},
+    ):
+        inv_num = row.get("deleted_invoice_number") or ""
+        for did in (row.get("dispatch_ids") or []):
+            audit_map.setdefault(did, inv_num)
+
+    out = []
+    for d in dispatches:
+        did = d.get("id")
+        is_flagged = d.get("invoice_deleted") is True
+        deleted_invoice_number = (
+            d.get("invoice_deleted_from_invoice_number")
+            or audit_map.get(did, "")
+        )
+        # A dispatch is "excluded" from P&L if the flag is set OR the id
+        # appears in deleted_invoices_audit (legacy path).
+        is_excluded = bool(is_flagged or (did in audit_map))
+        out.append({
+            "dispatch_id": did,
+            "retailer_id": d.get("retailer_id"),
+            "retailer": d.get("retailer_name") or "",
+            "dispatch_date": (d.get("dispatch_date") or "")[:10],
+            "mrp": round(float(d.get("total_mrp_value") or 0), 2),
+            "net": round(float(d.get("net_payable") or 0), 2),
+            "deleted_invoice_number": deleted_invoice_number,
+            "excluded": is_excluded,
+        })
+    return out
+
+
+@router.get("/retailer-dispatches/no-invoice-report")
+async def get_no_invoice_dispatches_report(
+    start_date: str = None,
+    end_date: str = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Admin-only read-only report: every dispatch that currently has no
+    invoice linked, with the deleted invoice number if there is one and
+    whether the row is excluded from P&L / revenue.
+    """
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can view this report")
+    rows = await _build_unlinked_dispatches_report(start_date, end_date)
+    total_mrp = round(sum(r["mrp"] for r in rows), 2)
+    total_net = round(sum(r["net"] for r in rows), 2)
+    excluded_count = sum(1 for r in rows if r["excluded"])
+    return {
+        "count": len(rows),
+        "excluded_count": excluded_count,
+        "total_mrp": total_mrp,
+        "total_net": total_net,
+        "rows": rows,
+    }
+
+
+@router.get("/retailer-dispatches/no-invoice-report.csv")
+async def download_no_invoice_dispatches_csv(
+    start_date: str = None,
+    end_date: str = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """CSV download of the same report."""
+    from io import StringIO
+
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can download this report")
+
+    rows = await _build_unlinked_dispatches_report(start_date, end_date)
+    buf = StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Retailer", "Dispatch Date", "MRP", "Net",
+        "Deleted Invoice Number", "Excluded from P&L",
+    ])
+    for r in rows:
+        writer.writerow([
+            r["retailer"],
+            r["dispatch_date"],
+            f"{r['mrp']:.2f}",
+            f"{r['net']:.2f}",
+            r["deleted_invoice_number"],
+            "Yes" if r["excluded"] else "No",
+        ])
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    filename = f"dispatches_without_invoice_{today}.csv"
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
 
 # ------------ RETAILER DASHBOARD ------------
 @router.get("/retailer-dashboard")

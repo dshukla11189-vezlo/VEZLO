@@ -24,6 +24,9 @@ from dependencies import (
     logger,
     HINDI_PRODUCT_NAMES,
     MARATHI_PRODUCT_NAMES,
+    get_deleted_invoice_dispatch_ids,
+    apply_deleted_invoice_filter,
+    filter_deleted_invoice_dispatches,
 )
 from models import StockClosingEntry, StockClosingBulkEntry
 from routes.qc_grn import calculate_grn_loss
@@ -156,8 +159,13 @@ async def recalculate_dispatches_for_date(date: str) -> dict:
         {"dispatch_date": {"$regex": f"^{date}"}}, 
         {"_id": 0}
     ).to_list(None)
+    # Exclude dispatches whose parent invoice was deleted (user ask, Dec 2026).
+    _deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
     all_retailer_dispatches = await db.retailer_dispatches.find(
-        {"dispatch_date": {"$regex": f"^{date}"}}, 
+        apply_deleted_invoice_filter(
+            {"dispatch_date": {"$regex": f"^{date}"}},
+            _deleted_dispatch_ids,
+        ),
         {"_id": 0}
     ).to_list(None)
     
@@ -669,14 +677,23 @@ async def derive_fresh_wastage_for_date(
         # Use pre-fetched dispatches
         qc_dispatches = prefetched_data["qc_dispatches_by_date"].get(date, [])
         retailer_dispatches = prefetched_data["retailer_dispatches_by_date"].get(date, [])
+        # Even on the pre-fetched path, exclude any dispatch whose parent
+        # invoice was deleted (user ask, Dec 2026).
+        _dpre = prefetched_data.get("_deleted_dispatch_ids") or set()
+        retailer_dispatches = filter_deleted_invoice_dispatches(retailer_dispatches, _dpre)
     else:
         # Standalone mode: fetch from DB
         qc_dispatches = await db_ref.qc_dispatches.find({
             "dispatch_date": {"$regex": f"^{date}"}
         }, {"_id": 0}).to_list(None)
-        retailer_dispatches = await db_ref.retailer_dispatches.find({
-            "dispatch_date": {"$regex": f"^{date}"}
-        }, {"_id": 0}).to_list(None)
+        _deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db_ref)
+        retailer_dispatches = await db_ref.retailer_dispatches.find(
+            apply_deleted_invoice_filter(
+                {"dispatch_date": {"$regex": f"^{date}"}},
+                _deleted_dispatch_ids,
+            ),
+            {"_id": 0},
+        ).to_list(None)
     
     for dispatch in qc_dispatches + retailer_dispatches:
         is_qc = dispatch in qc_dispatches  # Track dispatch source (QC vs Retail)
@@ -1002,9 +1019,15 @@ async def get_today_summary(current_user: dict = Depends(get_current_user)):
             product_sales[product_name]["amount"] += amount
     
     # Today's Retailer Dispatches
-    retailer_dispatches = await db.retailer_dispatches.find({
-        "dispatch_date": {"$regex": f"^{today}"}
-    }, {"_id": 0}).to_list(500)
+    # Skip dispatches whose parent invoice was deleted (user ask, Dec 2026).
+    _deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
+    retailer_dispatches = await db.retailer_dispatches.find(
+        apply_deleted_invoice_filter(
+            {"dispatch_date": {"$regex": f"^{today}"}},
+            _deleted_dispatch_ids,
+        ),
+        {"_id": 0},
+    ).to_list(500)
     
     today_retailer_dispatch_count = len(retailer_dispatches)
     today_retailer_value = sum(d.get('net_payable', 0) or 0 for d in retailer_dispatches)
@@ -1476,16 +1499,27 @@ async def get_pnl_report(
     # ========== RETAILER SALES (from Retailer Dispatches - GROSS MRP) ==========
     # Fetch all dispatches in range. Previously capped at 1000 which caused the
     # Customer P&L drill-down to silently drop data past ~Aug 20 for wide ranges.
-    retailer_dispatches = await db.retailer_dispatches.find({
-        "dispatch_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-    }, {"_id": 0}).to_list(None)
+    # User ask (Dec 2026): exclude dispatches whose parent invoice was deleted
+    # (`invoice_deleted: true`) and legacy deletes captured in
+    # `deleted_invoices_audit.dispatch_ids` so P&L doesn't double-count
+    # cancelled business. See `apply_deleted_invoice_filter` in dependencies.py.
+    deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
+    _dispatch_query = apply_deleted_invoice_filter(
+        {"dispatch_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}},
+        deleted_dispatch_ids,
+    )
+    retailer_dispatches = await db.retailer_dispatches.find(
+        _dispatch_query, {"_id": 0}
+    ).to_list(None)
     
     # Fetch all retailers to get company names
     all_retailers = await db.users.find({"role": "retailer"}, {"_id": 0}).to_list(500)
     retailer_company_map = {r.get("id"): r.get("company_name", r.get("name", "Unknown")) for r in all_retailers}
     
     # Fetch first dispatch date for each retailer (for VE allocation filtering)
+    # Exclude deleted-invoice dispatches here too (user ask, Dec 2026).
     first_dispatch_pipeline = [
+        {"$match": apply_deleted_invoice_filter({}, deleted_dispatch_ids)},
         {"$group": {
             "_id": "$retailer_id",
             "first_dispatch_date": {"$min": "$date"}
@@ -2040,8 +2074,13 @@ async def get_pnl_report(
         qc_dispatches_by_date[disp_date].append(dispatch)
     
     # 4. Fetch all retailer dispatches in date range and group by date
+    # Skip dispatches whose parent invoice was deleted (user ask, Dec 2026).
+    _deleted_dispatch_ids = await get_deleted_invoice_dispatch_ids(db)
     all_retailer_dispatches = await db.retailer_dispatches.find(
-        {"dispatch_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}},
+        apply_deleted_invoice_filter(
+            {"dispatch_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}},
+            _deleted_dispatch_ids,
+        ),
         {"_id": 0}
     ).to_list(10000)
     
@@ -2108,7 +2147,11 @@ async def get_pnl_report(
         "stock_status_by_date": stock_status_by_date,
         "daily_cogs_by_date": daily_cogs_by_date,
         "historical_prices": historical_prices,
-        "packaging_map": packaging_map
+        "packaging_map": packaging_map,
+        # Dec 2026: already applied at fetch above, but we keep the set
+        # too so the prefetched-path filter remains consistent even if a
+        # caller later adds dispatches to the dict.
+        "_deleted_dispatch_ids": _deleted_dispatch_ids,
     }
     
     # Build fresh wastage data per date using the shared helper (in-memory, no DB queries)

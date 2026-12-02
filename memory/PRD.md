@@ -1,5 +1,24 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 2, 2026) — Deleted invoices no longer inflate P&L / retailer graphs
+- **User ask** (produce-hub-384 prod): "Deleted invoices are still counted in the P&L and retailer graphs because their dispatches remain." Fix without touching real data.
+- **Flag on delete** (`backend/routes/retailer_portal.py` DELETE /retailer-invoices/{id}): the existing unlink block now also sets `invoice_deleted: true`, `invoice_deleted_at`, `invoice_deleted_from_invoice_id/number` on every dispatch the invoice pointed to. Rows themselves are kept (never delete real data).
+- **Clear on re-invoice**: both the regenerate (STEP 10 dispatch sync) and the POST /retailer-invoices claim now `$unset` those four flags so re-linking the dispatch to any new invoice puts it back on P&L.
+- **Read-time exclusions** (`backend/dependencies.py`): new helpers `get_deleted_invoice_dispatch_ids`, `apply_deleted_invoice_filter`, `filter_deleted_invoice_dispatches`. Applied to every sales/revenue/graph fetch of `retailer_dispatches`:
+  - `dashboard_analytics.get_pnl_report` (customer_pnl, daily_pnl, product_pnl) ✅
+  - `dashboard_analytics.calculate_fresh_wastage_for_date` (standalone + pre-fetched path) ✅
+  - `dashboard_analytics.get_today_dispatches_stats` ✅
+  - `dashboard_analytics` bulk prefetch (`retailer_dispatches_by_date`) and `first_dispatch_pipeline` (VE allocation) ✅
+  - `retailer_portal.get_retailer_earnings_summary` (Your Earnings day-by-day chart) ✅
+  - `retailer_portal.get_retailer_dispatches` (auto-applies when `current_user.role === 'retailer'`, and via optional `?exclude_deleted_invoice=true` for admin opt-in; admin's operational list stays unchanged by default so re-invoicing flows still work) ✅
+  - Covers the legacy case (dispatches without the flag) via `deleted_invoices_audit.dispatch_ids` — existing deleted invoices are already handled without editing data.
+- **Admin report + CSV** (user ask): new read-only `GET /retailer-dispatches/no-invoice-report` and `GET /retailer-dispatches/no-invoice-report.csv` endpoints (admin-only, 403 for staff/retailer). Each row: retailer, dispatch date, MRP, net, deleted invoice number (if any), `excluded` (true if flagged OR present in the audit). Frontend button on the Dispatches tab (admin only, `data-testid="open-no-invoice-report-btn"`) opens the modal; CSV download works on the same filters.
+- **Tests** (`backend/tests/test_deleted_invoice_pnl.py`, 3/3 passing):
+  - `test_delete_lowers_pnl_regen_restores`: seed invoice → baseline P&L includes ₹1000 → delete → P&L drops by ≥ ₹1000 → re-create invoice linking the same dispatch → P&L is restored.
+  - `test_no_invoice_report_lists_the_deleted_dispatch`: deleted dispatch appears with `excluded=true` and the correct `deleted_invoice_number`; CSV body contains the expected row + headers; non-admin get 401/403.
+  - `test_retailer_dispatches_list_hides_deleted_for_retailer_role`: retailer never sees the deleted-invoice dispatch; admin still sees it by default; `exclude_deleted_invoice=true` lets admin opt in.
+- **Full regression** (6 feature test files): 34/34 passing. No production data modified. Nov-29 Tamanna Mart CNs untouched.
+
 ## Recent (Dec 1, 2026) — Admin can record rejections for last 90 days (others stay at 30)
 - **User ask**: admin should be able to record a rejection against any product supplied in the last **90 days**; field team (and staff) stay at the existing 30-day window.
 - **Fix** (`frontend/src/pages/admin/RetailerOrders.js`):

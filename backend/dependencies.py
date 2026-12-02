@@ -398,3 +398,116 @@ async def safe_db_query(query_coro, error_message: str = "Database temporarily u
     except Exception as e:
         logger.error(f"Database error: {error_message} - {str(e)}")
         raise HTTPException(status_code=503, detail=f"Database temporarily unavailable: {error_message}")
+
+
+# ============================================================================
+# Deleted-invoice dispatch exclusions (user ask, Dec 2026)
+# ============================================================================
+# When a retailer invoice is deleted via DELETE /retailer-invoices/{id} its
+# linked dispatches have `invoice_id` cleared. The dispatch rows themselves
+# are intentionally kept (never delete real data) which means the P&L and
+# revenue graphs double-count what's actually cancelled business.
+#
+# Fix: every read that aggregates retailer_dispatches for "sales / revenue
+# / graph" purposes must exclude:
+#   (a) dispatches explicitly flagged `invoice_deleted: true` (new path -
+#       set at delete time)
+#   (b) dispatches with no `invoice_id` whose id appears in
+#       `deleted_invoices_audit.dispatch_ids` (legacy path - covers invoices
+#       that were deleted BEFORE the flag was introduced, so existing data
+#       is handled WITHOUT us having to backfill rows).
+#
+# Call `get_deleted_invoice_dispatch_ids(db)` once per request and pass the
+# resulting set to `apply_deleted_invoice_filter(query, deleted_ids)` so
+# every aggregation sees the same exclusion list.
+# ============================================================================
+
+
+async def get_deleted_invoice_dispatch_ids(db_instance) -> set:
+    """Return the set of dispatch ids that must be excluded from P&L /
+    revenue / graph calculations because the invoice they belonged to
+    has been deleted.
+
+    Only returns ids for dispatches that are currently UN-linked to any
+    invoice (i.e. `invoice_id` is None/missing) so that if an admin later
+    re-invoices these dispatches via a new POST /retailer-invoices, they
+    automatically re-enter P&L without needing a backfill job.
+    """
+    ids: set = set()
+    cursor = db_instance.deleted_invoices_audit.find(
+        {}, {"_id": 0, "dispatch_ids": 1}
+    )
+    all_audit_dispatch_ids: list = []
+    async for row in cursor:
+        for did in (row.get("dispatch_ids") or []):
+            if did:
+                all_audit_dispatch_ids.append(did)
+
+    if not all_audit_dispatch_ids:
+        return ids
+
+    # Only exclude dispatches that remain UN-linked. If a dispatch now
+    # points at a (new) invoice, the re-invoicing should pull it back
+    # into P&L - the audit row from the earlier delete is historical.
+    cursor = db_instance.retailer_dispatches.find(
+        {
+            "id": {"$in": list(set(all_audit_dispatch_ids))},
+            "$or": [
+                {"invoice_id": None},
+                {"invoice_id": ""},
+                {"invoice_id": {"$exists": False}},
+            ],
+        },
+        {"_id": 0, "id": 1},
+    )
+    async for d in cursor:
+        if d.get("id"):
+            ids.add(d["id"])
+    return ids
+
+
+def apply_deleted_invoice_filter(query: dict, deleted_dispatch_ids) -> dict:
+    """Augment a Mongo filter on retailer_dispatches so that:
+      (a) dispatches with `invoice_deleted: true` are skipped;
+      (b) dispatches whose id is in `deleted_dispatch_ids` are skipped.
+    Safe to call with an empty set; just adds the (a) clause.
+    """
+    deleted_dispatch_ids = deleted_dispatch_ids or set()
+    out = dict(query or {})
+    # Preserve any existing `invoice_deleted` filter the caller already set.
+    if "invoice_deleted" not in out:
+        out["invoice_deleted"] = {"$ne": True}
+    if deleted_dispatch_ids:
+        existing_id = out.get("id")
+        # Preserve any existing $in / value filter on id.
+        if isinstance(existing_id, dict) and "$nin" in existing_id:
+            existing_id["$nin"] = list(set(list(existing_id["$nin"]) + list(deleted_dispatch_ids)))
+        elif isinstance(existing_id, dict):
+            existing_id["$nin"] = list(deleted_dispatch_ids)
+        elif existing_id is None:
+            out["id"] = {"$nin": list(deleted_dispatch_ids)}
+        else:
+            # id already set to a single value: AND the two together.
+            out["$and"] = [
+                {"id": existing_id},
+                {"id": {"$nin": list(deleted_dispatch_ids)}},
+            ]
+            out.pop("id", None)
+    return out
+
+
+def filter_deleted_invoice_dispatches(dispatches, deleted_dispatch_ids) -> list:
+    """Python-side filter for places that have ALREADY fetched the
+    dispatch list (so we can keep the existing query but still trim the
+    deleted ones). Mirrors `apply_deleted_invoice_filter` for memory-side
+    use.
+    """
+    deleted_dispatch_ids = deleted_dispatch_ids or set()
+    out = []
+    for d in dispatches:
+        if d.get("invoice_deleted") is True:
+            continue
+        if d.get("id") in deleted_dispatch_ids:
+            continue
+        out.append(d)
+    return out

@@ -1577,9 +1577,14 @@ async def get_pnl_report(
     
     # Fetch all retailer rejections for the date range
     try:
+        # NO LIMIT — a 10 000-row cap previously silently dropped
+        # rejections past the first 10k rows (sorted by insertion order,
+        # which is oldest-first). For wide date ranges this made every
+        # customer's Rejection column blank after the cut-off date
+        # (user-reported bug, Dec 2026).
         retailer_rejections = await db.retailer_rejections.find({
             "rejection_date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
-        }, {"_id": 0}).to_list(10000)
+        }, {"_id": 0}).to_list(None)
     except Exception as e:
         logger.error(f"Database error fetching retailer rejections: {e}")
         raise HTTPException(status_code=503, detail="Database temporarily unavailable - failed to fetch rejections")

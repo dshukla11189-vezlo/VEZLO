@@ -2002,12 +2002,59 @@ export default function RetailerDashboard({
     setShowCreateIndentModal(true);
   };
 
+  // Lazy-load product photos for the Create Indent modal — same shape as
+  // the Catalogue tab's loadCategoryImages, but keyed off `products` (the
+  // /api/products response we fetched with include_images=false). Batches
+  // to ≤100 ids because /api/products/images caps at 100 per call.
+  const loadCreateIndentImages = useCallback(async (categoryName) => {
+    const categoryProducts = productsByCategory[categoryName] || [];
+    const unknownIds = categoryProducts
+      .map(p => p.id)
+      .filter(id => id && !(id in catalogueImages));
+    if (unknownIds.length === 0) return;
+    setLoadingImages(prev => ({ ...prev, [`create:${categoryName}`]: true }));
+    try {
+      const BATCH = 100;
+      for (let i = 0; i < unknownIds.length; i += BATCH) {
+        const batch = unknownIds.slice(i, i + BATCH);
+        const res = await api.get(`/api/products/images?ids=${batch.join(',')}`);
+        if (res.data) {
+          setCatalogueImages(prev => ({ ...prev, ...res.data }));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load create-indent images for category', categoryName, err);
+    } finally {
+      setLoadingImages(prev => ({ ...prev, [`create:${categoryName}`]: false }));
+    }
+  }, [productsByCategory, catalogueImages]);
+
   const toggleCreateType = (type) => {
-    setExpandedCreateTypes(prev => ({
-      ...prev,
-      [type]: !prev[type]
-    }));
+    setExpandedCreateTypes(prev => {
+      const willOpen = !prev[type];
+      if (willOpen) {
+        // Fire-and-forget; errors already logged inside the helper.
+        loadCreateIndentImages(type);
+      }
+      return { ...prev, [type]: willOpen };
+    });
   };
+
+  // Auto-load photos for categories that are open WITHOUT the user having
+  // clicked the chevron: edit-mode pre-expand (openCreateIndentModal pre-
+  // populates `expandedCreateTypes`), and the typed-search auto-expand
+  // (every category with a match is treated as expanded in the renderer).
+  // Keeping this as its own effect means the two code paths don't need to
+  // know about image loading.
+  useEffect(() => {
+    if (!showCreateIndentModal) return;
+    const openCats = indentSearchQuery.trim()
+      ? sortedCategoryNames
+      : Object.keys(expandedCreateTypes).filter(k => expandedCreateTypes[k]);
+    for (const cat of openCats) {
+      loadCreateIndentImages(cat);
+    }
+  }, [showCreateIndentModal, expandedCreateTypes, indentSearchQuery, sortedCategoryNames, loadCreateIndentImages]);
 
   const updateCreateIndentItem = (productId, field, value) => {
     setCreateIndentItems(prev => {
@@ -8775,9 +8822,14 @@ export default function RetailerDashboard({
                           <div className="bg-white divide-y">
                             {categoryProducts.map((product) => {
                               const itemData = createIndentItems[product.id] || { variant_id: '', quantity: 0 };
-                              const imageUrl = product.image_url?.startsWith('/') 
-                                ? `${process.env.REACT_APP_BACKEND_URL}${product.image_url}` 
-                                : product.image_url;
+                              // Prefer the lazy-loaded image (same source the
+                              // Catalogue tab uses); fall back to the product
+                              // row's own image_url for any legacy payload
+                              // where it is already populated.
+                              const rawImageUrl = catalogueImages[product.id] || product.image_url;
+                              const imageUrl = rawImageUrl?.startsWith('/')
+                                ? `${process.env.REACT_APP_BACKEND_URL}${rawImageUrl}`
+                                : rawImageUrl;
                               const isHindi = i18n.language === 'hi';
                               // v2 model suggestion for this product (create-new mode only)
                               const suggestion = !editingIndentId ? suggestedItems[product.id] : null;
@@ -8791,27 +8843,19 @@ export default function RetailerDashboard({
                                 <div key={product.id} className="p-2 sm:p-3 hover:bg-gray-50">
                                   {/* Mobile: Stack layout, Desktop: Row layout */}
                                   <div className="flex items-start gap-2 sm:gap-3">
-                                    {/* Product Image */}
+                                    {/* Product Image — lazy-loaded via the
+                                        same component the Catalogue tab uses,
+                                        with a graceful placeholder when the
+                                        product has no photo yet. */}
                                     <div className="flex-shrink-0">
-                                      {product.image_url ? (
-                                        <div 
-                                          className="relative group cursor-pointer"
-                                          onClick={() => setEnlargedImage({ url: imageUrl, name: product.name })}
-                                        >
-                                          <img 
-                                            src={imageUrl}
-                                            alt={product.name}
-                                            className="w-10 h-10 sm:w-12 sm:h-12 object-cover rounded-md border"
-                                          />
-                                          <div className="absolute inset-0 bg-black bg-opacity-0 group-hover:bg-opacity-30 rounded-md flex items-center justify-center transition-all">
-                                            <ZoomIn size={14} className="text-white opacity-0 group-hover:opacity-100" />
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <div className="w-10 h-10 sm:w-12 sm:h-12 bg-gray-100 rounded-md flex items-center justify-center">
-                                          <ImageIcon size={16} className="text-gray-400" />
-                                        </div>
-                                      )}
+                                      <LazyImage
+                                        src={imageUrl}
+                                        alt={product.name}
+                                        className="w-10 h-10 sm:w-12 sm:h-12 object-cover rounded-md border cursor-pointer hover:opacity-80 transition-opacity"
+                                        onClick={() => {
+                                          if (imageUrl) setEnlargedImage({ url: imageUrl, name: product.name });
+                                        }}
+                                      />
                                     </div>
                                     
                                     {/* Product Info + Controls */}

@@ -454,6 +454,12 @@ export default function Products() {
   const [showBulkStorageDialog, setShowBulkStorageDialog] = useState(false);
   const [bulkStorageChanges, setBulkStorageChanges] = useState({}); // productId -> storage_type
   const [bulkStorageSaving, setBulkStorageSaving] = useState(false);
+
+  // Move Product Photos to Cloud Storage (dry-run + confirm flow)
+  const [showCloudMigrateDialog, setShowCloudMigrateDialog] = useState(false);
+  const [cloudMigrateStage, setCloudMigrateStage] = useState('idle'); // idle | loading | review | migrating | done
+  const [cloudMigrateDryRun, setCloudMigrateDryRun] = useState(null); // response from /products/check-images
+  const [cloudMigrateResult, setCloudMigrateResult] = useState(null); // response from /products/migrate-to-cloud
   
   const [formData, setFormData] = useState({
     name: '',
@@ -562,6 +568,59 @@ export default function Products() {
     } finally {
       setBulkStorageSaving(false);
     }
+  };
+
+  // -------------------------------------------------------------------------
+  // Move Product Photos to Cloud Storage
+  // -------------------------------------------------------------------------
+  // Two-step flow:
+  //  1. Dry run: GET /api/products/check-images lists every product whose
+  //     photo is still inline-in-database (base64) or under /uploads/products.
+  //  2. On confirm: POST /api/products/migrate-to-cloud moves everything in
+  //     scope to Emergent Object Storage, then shows per-product diagnostics
+  //     for anything that failed or was cleared (file missing on this pod).
+  // All new uploads already write only to cloud storage (see backend
+  // /api/products/upload-image), so this flow is for legacy data cleanup.
+  const openCloudMigrateDialog = async () => {
+    setCloudMigrateDryRun(null);
+    setCloudMigrateResult(null);
+    setCloudMigrateStage('loading');
+    setShowCloudMigrateDialog(true);
+    try {
+      const res = await api.get('/api/products/check-images');
+      setCloudMigrateDryRun(res.data);
+      setCloudMigrateStage('review');
+    } catch (error) {
+      console.error('Dry run failed:', error);
+      toast.error(error.response?.data?.detail || 'Failed to scan product photos');
+      setShowCloudMigrateDialog(false);
+      setCloudMigrateStage('idle');
+    }
+  };
+
+  const confirmCloudMigrate = async () => {
+    setCloudMigrateStage('migrating');
+    try {
+      const res = await api.post('/api/products/migrate-to-cloud');
+      setCloudMigrateResult(res.data);
+      setCloudMigrateStage('done');
+      toast.success(
+        `Moved ${res.data.migrated_base64 + res.data.migrated_local} photo(s) to cloud storage`
+      );
+      // Refresh the product list so any cleared/migrated URLs are picked up.
+      loadProducts();
+    } catch (error) {
+      console.error('Cloud migration failed:', error);
+      toast.error(error.response?.data?.detail || 'Cloud migration failed');
+      setCloudMigrateStage('review');
+    }
+  };
+
+  const closeCloudMigrateDialog = () => {
+    setShowCloudMigrateDialog(false);
+    setCloudMigrateStage('idle');
+    setCloudMigrateDryRun(null);
+    setCloudMigrateResult(null);
   };
 
   // Hindi translation dictionary for auto-populate in form
@@ -1716,6 +1775,16 @@ export default function Products() {
           >
             <Box size={16} className="mr-2" />
             Bulk Edit Storage
+          </Button>
+          <Button
+            variant="outline"
+            onClick={openCloudMigrateDialog}
+            className="border-amber-300 text-amber-700 hover:bg-amber-50"
+            data-testid="move-photos-to-cloud-btn"
+            title="Dry-run first, then move legacy photos from the database and /uploads/products/ to cloud storage"
+          >
+            <Upload size={16} className="mr-2" />
+            Move product photos to cloud storage
           </Button>
           <Dialog open={open} onOpenChange={(val) => {
           setOpen(val);
@@ -3387,6 +3456,177 @@ export default function Products() {
           </div>
         </div>
       )}
+
+      {/* Move Product Photos to Cloud Storage — admin-only two-step flow */}
+      <Dialog
+        open={showCloudMigrateDialog}
+        onOpenChange={(v) => { if (!v) closeCloudMigrateDialog(); }}
+      >
+        <DialogContent className="sm:max-w-[760px] max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle data-testid="cloud-migrate-dialog-title">Move product photos to cloud storage</DialogTitle>
+          </DialogHeader>
+
+          {cloudMigrateStage === 'loading' && (
+            <div className="py-10 text-center text-sm text-gray-600" data-testid="cloud-migrate-loading">
+              Scanning product photos…
+            </div>
+          )}
+
+          {cloudMigrateStage === 'review' && cloudMigrateDryRun && (
+            <div className="space-y-4" data-testid="cloud-migrate-review">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div className="rounded border bg-emerald-50 border-emerald-200 p-2">
+                  <div className="font-semibold text-emerald-800">Already in cloud</div>
+                  <div className="text-lg font-bold">{cloudMigrateDryRun.summary.cloud_storage}</div>
+                </div>
+                <div className="rounded border bg-amber-50 border-amber-200 p-2">
+                  <div className="font-semibold text-amber-800">In local /uploads</div>
+                  <div className="text-lg font-bold">{cloudMigrateDryRun.summary.legacy_upload_url}</div>
+                </div>
+                <div className="rounded border bg-amber-50 border-amber-200 p-2">
+                  <div className="font-semibold text-amber-800">Inline in database</div>
+                  <div className="text-lg font-bold">{cloudMigrateDryRun.summary.base64_images}</div>
+                </div>
+                <div className="rounded border bg-gray-50 border-gray-200 p-2">
+                  <div className="font-semibold text-gray-700">No photo</div>
+                  <div className="text-lg font-bold">{cloudMigrateDryRun.summary.no_image}</div>
+                </div>
+                <div className="rounded border bg-blue-50 border-blue-200 p-2">
+                  <div className="font-semibold text-blue-800">To migrate</div>
+                  <div className="text-lg font-bold">{cloudMigrateDryRun.summary.to_migrate}</div>
+                </div>
+              </div>
+
+              {cloudMigrateDryRun.summary.to_migrate === 0 ? (
+                <div className="rounded border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+                  Everything is already in Emergent Object Storage. Nothing to move.
+                </div>
+              ) : (
+                <div className="border rounded overflow-hidden">
+                  <div className="px-3 py-2 bg-gray-50 border-b text-xs font-semibold text-gray-700">
+                    Products that will be moved ({cloudMigrateDryRun.to_migrate.length})
+                  </div>
+                  <div className="max-h-72 overflow-y-auto">
+                    <table className="w-full text-xs" data-testid="cloud-migrate-review-table">
+                      <thead className="sticky top-0 bg-white border-b">
+                        <tr className="text-left text-gray-600">
+                          <th className="px-3 py-1.5">Product</th>
+                          <th className="px-3 py-1.5">Category</th>
+                          <th className="px-3 py-1.5">Source</th>
+                          <th className="px-3 py-1.5">Current URL</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {cloudMigrateDryRun.to_migrate.map(p => (
+                          <tr key={p.id}>
+                            <td className="px-3 py-1.5 font-medium">{p.name}</td>
+                            <td className="px-3 py-1.5 text-gray-600">{p.category}</td>
+                            <td className="px-3 py-1.5">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] ${p.source === 'database' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'}`}>
+                                {p.source === 'database' ? 'Database' : 'Local file'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-1.5 text-gray-500 truncate max-w-[280px]">{p.image_url}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <Button variant="outline" onClick={closeCloudMigrateDialog} data-testid="cloud-migrate-cancel-btn">
+                  Cancel
+                </Button>
+                <Button
+                  onClick={confirmCloudMigrate}
+                  disabled={cloudMigrateDryRun.summary.to_migrate === 0}
+                  className="bg-amber-600 hover:bg-amber-700"
+                  data-testid="cloud-migrate-confirm-btn"
+                >
+                  Confirm & move {cloudMigrateDryRun.summary.to_migrate} photo(s)
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {cloudMigrateStage === 'migrating' && (
+            <div className="py-10 text-center text-sm text-gray-600" data-testid="cloud-migrate-migrating">
+              Moving photos to cloud storage… this may take a moment.
+            </div>
+          )}
+
+          {cloudMigrateStage === 'done' && cloudMigrateResult && (
+            <div className="space-y-4" data-testid="cloud-migrate-done">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                <div className="rounded border bg-emerald-50 border-emerald-200 p-2">
+                  <div className="font-semibold text-emerald-800">From database</div>
+                  <div className="text-lg font-bold">{cloudMigrateResult.migrated_base64}</div>
+                </div>
+                <div className="rounded border bg-emerald-50 border-emerald-200 p-2">
+                  <div className="font-semibold text-emerald-800">From local files</div>
+                  <div className="text-lg font-bold">{cloudMigrateResult.migrated_local}</div>
+                </div>
+                <div className="rounded border bg-gray-50 border-gray-200 p-2">
+                  <div className="font-semibold text-gray-700">Already in cloud</div>
+                  <div className="text-lg font-bold">{cloudMigrateResult.already_cloud}</div>
+                </div>
+                <div className="rounded border bg-amber-50 border-amber-200 p-2">
+                  <div className="font-semibold text-amber-800">File missing</div>
+                  <div className="text-lg font-bold">{cloudMigrateResult.cleared_missing_local}</div>
+                </div>
+                <div className="rounded border bg-red-50 border-red-200 p-2">
+                  <div className="font-semibold text-red-800">Failed</div>
+                  <div className="text-lg font-bold">{cloudMigrateResult.failed}</div>
+                </div>
+              </div>
+
+              {(cloudMigrateResult.failed_products?.length > 0 || cloudMigrateResult.cleared_missing_products?.length > 0) && (
+                <div className="border rounded overflow-hidden">
+                  <div className="px-3 py-2 bg-red-50 border-b text-xs font-semibold text-red-800">
+                    Needs follow-up — these photos did not reach cloud storage
+                  </div>
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs" data-testid="cloud-migrate-failed-table">
+                      <thead className="sticky top-0 bg-white border-b">
+                        <tr className="text-left text-gray-600">
+                          <th className="px-3 py-1.5">Product</th>
+                          <th className="px-3 py-1.5">Issue</th>
+                          <th className="px-3 py-1.5">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {(cloudMigrateResult.cleared_missing_products || []).map(p => (
+                          <tr key={`miss-${p.id}`}>
+                            <td className="px-3 py-1.5 font-medium">{p.name}</td>
+                            <td className="px-3 py-1.5"><span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800">File missing</span></td>
+                            <td className="px-3 py-1.5 text-gray-600">{p.reason} — please re-upload a new photo</td>
+                          </tr>
+                        ))}
+                        {(cloudMigrateResult.failed_products || []).map(p => (
+                          <tr key={`fail-${p.id}`}>
+                            <td className="px-3 py-1.5 font-medium">{p.name}</td>
+                            <td className="px-3 py-1.5"><span className="px-1.5 py-0.5 rounded text-[10px] bg-red-100 text-red-800">Failed</span></td>
+                            <td className="px-3 py-1.5 text-gray-600">{p.error}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-2 border-t">
+                <Button onClick={closeCloudMigrateDialog} className="bg-[#14532D] hover:bg-[#166534]" data-testid="cloud-migrate-done-btn">
+                  Done
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </Layout>
   );
 }

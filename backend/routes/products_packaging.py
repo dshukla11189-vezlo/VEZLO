@@ -650,6 +650,11 @@ async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)
         cleared_missing = 0
         already_cloud = 0
         failed = 0
+        # Per-product list of anything that did not reach cloud storage. This
+        # feeds the admin confirmation dialog so the user sees exactly which
+        # products need follow-up.
+        failed_products: list[dict] = []
+        cleared_missing_products: list[dict] = []
         
         # Pull every product with an image_url set - we'll dispatch by shape
         products = await db.products.find(
@@ -698,6 +703,12 @@ async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)
                         # rendering a broken image; user can re-upload.
                         new_url = ""
                         cleared_missing += 1
+                        cleared_missing_products.append({
+                            "id": pid,
+                            "name": product.get("name", "Unknown"),
+                            "image_url": image_url,
+                            "reason": "legacy local file missing on this pod",
+                        })
                         logger.warning(f"Legacy local file missing for product {pid}: {local_path}. Cleared image_url.")
                 else:
                     # Unknown/foreign URL (e.g. http://... or already-cloud
@@ -718,6 +729,12 @@ async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)
             except Exception as e:
                 logger.error(f"Failed to migrate product {pid}: {e}")
                 failed += 1
+                failed_products.append({
+                    "id": pid,
+                    "name": product.get("name", "Unknown"),
+                    "image_url": (image_url[:80] + "…") if image_url.startswith("data:") else image_url,
+                    "error": str(e)[:200],
+                })
         
         # Also sweep any orphan catalogue rows whose image_url still points at
         # legacy paths but whose product_id has no matching product row.
@@ -735,6 +752,10 @@ async def migrate_images_to_cloud(current_user: dict = Depends(get_current_user)
             "failed": failed,
             "orphan_catalogue_cleared": legacy_cat_cleared.modified_count,
             "total_processed": len(products),
+            # Per-product diagnostics so the admin UI can surface exactly
+            # which products need a manual re-upload.
+            "failed_products": failed_products,
+            "cleared_missing_products": cleared_missing_products,
         }
     except Exception as e:
         logger.error(f"Cloud migration failed: {e}")
@@ -749,6 +770,13 @@ async def check_product_images(current_user: dict = Depends(get_current_user)):
     All new/migrated images live in Emergent Object Storage. This endpoint is
     kept as a health check after migration - anything that is not
     `cloud_storage` or `no_image` should be surfaced for follow-up.
+
+    Also doubles as the DRY RUN for POST /products/migrate-to-cloud: every
+    product listed under `legacy_upload_url` or `base64_images` is in scope
+    for the next migrate call. For the base64 entries we strip the actual
+    data-URL blob from the payload (it can be hundreds of KB per row) and
+    expose only a short indicator so the admin UI can render the list
+    quickly without downloading megabytes of image data.
     """
     if current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only admin can check image status")
@@ -780,10 +808,29 @@ async def check_product_images(current_user: dict = Depends(get_current_user)):
             elif image_url.startswith(("/api/uploads/products/", "/uploads/products/")):
                 legacy_upload_url.append(product_info)
             elif image_url.startswith("data:"):
-                base64_images.append(product_info)
+                # Strip the base64 blob — only the shape metadata matters here.
+                mime = "image"
+                try:
+                    mime = image_url.split(";", 1)[0].replace("data:", "") or "image"
+                except Exception:
+                    pass
+                size_kb = round(len(image_url) / 1024, 1)
+                base64_images.append({
+                    **product_info,
+                    "image_url": f"[inline {mime}, ~{size_kb} KB]",
+                    "source": "database",
+                })
             else:
                 no_image.append(product_info)
         
+        # Combined "in scope for migrate" list so the admin dialog can show one
+        # table. Legacy local files first (they usually migrate fastest), then
+        # DB-embedded blobs. Full lists — no truncation, these drive the
+        # confirmation dialog.
+        to_migrate = [
+            {**row, "source": "local_file"} for row in legacy_upload_url
+        ] + base64_images
+
         return {
             "summary": {
                 "cloud_storage": len(cloud_storage),
@@ -791,11 +838,13 @@ async def check_product_images(current_user: dict = Depends(get_current_user)):
                 "base64_images": len(base64_images),
                 "no_image": len(no_image),
                 "total": len(products),
+                "to_migrate": len(to_migrate),
             },
             "cloud_storage": cloud_storage[:20],
-            "legacy_upload_url": legacy_upload_url,
-            "base64_images": base64_images[:10],
+            "legacy_upload_url": legacy_upload_url,   # full list
+            "base64_images": base64_images,            # full list (blobs stripped)
             "no_image": no_image[:10],
+            "to_migrate": to_migrate,                  # full list ready for the dialog
         }
     except Exception as e:
         logger.error(f"Check images failed: {e}")

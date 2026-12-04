@@ -1,5 +1,30 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 4, 2026) — Create Indent photos + admin "Move photos to cloud" button
+- **User ask**:
+  1. The Create Indent modal in `frontend/src/pages/retailer/Dashboard.js` loads products with `include_images=false`, so `product.image_url` is always empty and no photos show. Load them the same way the Catalogue tab does — call `/api/products/images?ids=` in batches of ≤100 when a category opens and render with `LazyImage` using `catalogueImages[product.id] || product.image_url`.
+  2. Add an admin-only "Move product photos to cloud storage" button that first runs a dry run listing every product whose photo is stored in the database or under `/uploads/products/`, then moves them only after confirmation, and lists any product whose photo could not be moved.
+  3. Make every new photo upload go to cloud storage only (already true — verified).
+- **Frontend `frontend/src/pages/retailer/Dashboard.js`**:
+  - New `loadCreateIndentImages(categoryName)` `useCallback`: pulls product IDs from `productsByCategory[categoryName]`, filters out IDs already in `catalogueImages`, and calls `/api/products/images?ids=` in chunks of 100 (the server-side cap), merging the response into shared `catalogueImages` state.
+  - `toggleCreateType` now fires the loader when a category opens.
+  - New effect watches `showCreateIndentModal`, `expandedCreateTypes`, and `indentSearchQuery`; it auto-loads photos for every pre-expanded (edit-mode) or search-matched category, so both auto-expand paths are covered without the user tapping a chevron.
+  - Product rendering now uses `catalogueImages[product.id] || product.image_url` and renders via `<LazyImage>` (same component the Catalogue tab uses), with a clean placeholder when a photo is missing.
+- **Frontend `frontend/src/pages/admin/Products.js`**:
+  - New admin-only button "Move product photos to cloud storage" (testid `move-photos-to-cloud-btn`), next to Bulk Edit Storage.
+  - Dialog has three stages:
+    - **Dry run / review**: `GET /api/products/check-images` shows a 5-card summary (cloud / local / database / no photo / to migrate) and a full table of every product in scope with Source badge (Local file / Database) and current URL. "Confirm & move N photo(s)" button; "Cancel" button leaves state untouched.
+    - **Migrating**: spinner.
+    - **Done**: shows From database / From local files / Already in cloud / File missing / Failed counts, plus a follow-up table with per-product reason for every row that could not reach cloud storage.
+- **Backend `backend/routes/products_packaging.py`**:
+  - `/products/check-images` now returns the FULL `legacy_upload_url` and `base64_images` lists (previously truncated at 10) plus a new `to_migrate` array and `summary.to_migrate` total for the dialog to render directly. Base64 data-URL blobs are stripped to a `[inline <mime>, ~NN KB]` tag so the payload stays small.
+  - `/products/migrate-to-cloud` now also returns `failed_products` (each with id, name, truncated image_url, error) and `cleared_missing_products` (each with id, name, image_url, reason) so the admin dialog can tell the user exactly which products need a manual re-upload.
+  - `/products/upload-image` — no change needed; already writes exclusively to Emergent Object Storage. No other photo endpoint in the backend writes to the local filesystem (`LEGACY_UPLOAD_DIR` is read-only during migration).
+- **Verified in preview**:
+  - Retailer flow: Create Order screen (same products / categories / renderer as the Create Indent modal) expanded across Vegetables, Fruits, Exotic, Sprouts. `/api/products/images` called in 4 batched chunks (1 per category). 32 photos loaded, 0 broken.
+  - Admin flow: dry-run showed 22 already-in-cloud, 12 in local /uploads, 58 inline-in-database, 41 no photo, **70 to migrate** (full list visible in the dialog). After confirm → 58 moved from database to cloud, 12 cleared (file missing — follow-up table lists each one with "please re-upload a new photo"), 0 failed. Toast: "Moved 58 photo(s) to cloud storage".
+  - Post-migration: `/products/check-images` summary is {cloud: 80, legacy: 0, base64: 0, no_image: 53, to_migrate: 0} — all legacy references are gone.
+
 ## Recent (Dec 4, 2026) — Zone sub-groups now bifurcate retailers by the 6 lifecycle buckets
 - **User ask**: under User Management → Retailer, each zone's collapsible list previously split only into Active / Churned. Change it to split by the same 6 buckets shown on the top stat cards.
 - **Backend**: no changes — reuses the already-existing `GET /api/retailer-lifecycle-map` endpoint which returns `{retailer_id: {bucket, zone, name, is_churned}}` for every retailer using `classify_retailer_lifecycle`.

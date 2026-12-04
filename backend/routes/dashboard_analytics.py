@@ -1647,10 +1647,6 @@ async def get_pnl_report(
         rejection_value = rej.get("rejection_value", 0) or 0
         retailer_id = rej.get("retailer_id", "")
         
-        # Debug: Log rejection key components
-        import logging
-        logging.info(f"[REJECTION] date={rej_date}, retailer={retailer_id}, product='{product}', variant='{variant_name}' (raw: '{variant_name_raw}'), value={rejection_value}")
-        
         # Calculate COGS for this rejection item
         packaging_weight_gm = weight_from_variant_id(rej.get("variant_id"), variant_name, rej.get("product_id")) or get_packaging_weight_gm(variant_name)
         if packaging_weight_gm > 0:
@@ -1699,11 +1695,7 @@ async def get_pnl_report(
             norm_product = normalize_key(product)
             norm_variant = normalize_key(variant_name)
             product_key = f"{rej_date}_{retailer_id}_{norm_product}_{norm_variant}"
-            
-            # Debug: Log the key being created
-            import logging
-            logging.info(f"[REJECTION_KEY] key='{product_key}', cogs={rejection_cogs}")
-            
+
             if product_key not in rejection_by_product_line:
                 rejection_by_product_line[product_key] = {"value": 0, "cogs": 0, "qty": 0}
             rejection_by_product_line[product_key]["value"] += rejection_value
@@ -2097,10 +2089,12 @@ async def get_pnl_report(
         retailer_dispatches_by_date[disp_date].append(dispatch)
     
     # 5. Fetch all daily_stock_status in date range (CLOSED only) and group by date
+    # NO LIMIT: same silent-truncation pattern - currently 6,957 rows in
+    # typical range, safely under 10k today but at risk as data grows.
     stock_status = await db.daily_stock_status.find({
         "date": {"$gte": from_date, "$lte": to_date},
         "status": "closed"
-    }, {"_id": 0}).to_list(10000)
+    }, {"_id": 0}).to_list(None)
     
     stock_status_by_date = {}  # date -> [records...]
     unique_dates = set()
@@ -2114,10 +2108,15 @@ async def get_pnl_report(
     unique_dates = sorted(unique_dates)
     
     # 6. Fetch all daily_cogs in date range and group by date
+    # NO LIMIT - same silent-truncation bug class as the rejection fetch
+    # above. Preview DB has 20,420 daily_cogs rows in a 5-month range so
+    # to_list(10000) was cutting off ~half of them (dates past ~Sep 11),
+    # which made wide-range P&L fall back to avg_price_by_product for
+    # every day after the cutoff (testing agent iter 97, HIGH).
     all_daily_cogs = await db.daily_cogs.find(
         {"date": {"$gte": from_date, "$lte": to_date}},
         {"_id": 0, "product_name": 1, "daily_cogs": 1, "date": 1}
-    ).to_list(10000)
+    ).to_list(None)
     
     daily_cogs_by_date = {}  # date -> {product_name: price}
     for cogs in all_daily_cogs:
@@ -2130,10 +2129,11 @@ async def get_pnl_report(
             daily_cogs_by_date[cogs_date][pname] = price
     
     # 7. Fetch historical prices once (for fallback pricing)
+    # NO LIMIT: same silent-truncation pattern - 7,511 rows currently.
     historical_records = await db.daily_stock_status.find(
         {"date": {"$lte": to_date}, "purchase_qty": {"$gt": 0}},
         {"_id": 0, "product_id": 1, "purchase_qty": 1, "purchase_value": 1, "date": 1}
-    ).sort("date", -1).to_list(10000)
+    ).sort("date", -1).to_list(None)
     
     historical_prices = {}  # product_id -> price per kg
     for rec in historical_records:

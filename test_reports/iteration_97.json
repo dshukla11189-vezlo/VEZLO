@@ -1,0 +1,31 @@
+{
+  "summary": "Verified P&L rejection-cap fix (retailer_rejections .to_list(10000) -> .to_list(None) in get_pnl_report) end-to-end via live preview API GET /api/reports/pnl. 7/7 new pytest regression tests PASS. Jai Bhawani: all 15 expected post-2026-10-04 dates present with value/qty>0; Tamanna Mart: 27 post-cutoff dates present (incl. 2026-11-15). customer_pnl rejection_mrp EXACTLY equals raw DB sums for 2026-07-01..2026-12-05 (JB 55194.0 = 55194.0; TM 75407.0 = 75407.0). daily_pnl 2026-10-30 shows retail_rejection=12023, qty=390, cogs=5881.02. Narrow window 2026-10-05..11-30 returns entries for both retailers, and per-date values match the wide-range response exactly. Customer sales_amount comes from dispatches (independent of rejection path; JB 236003.0, TM 437492.02). BUT found the same 10k-cap bug class still live in the same endpoint for daily_cogs (see backend_issues). No data modified.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/reports/pnl (dashboard_analytics.py line ~2117-2120)", "issue": "SAME BUG CLASS STILL PRESENT: `db.daily_cogs.find({date in range}).to_list(10000)`. Preview DB has 20,420 daily_cogs rows for 2026-07-01..2026-12-05; the capped fetch only covers dates 2026-07-01..2026-09-11 (73 of 149 dates). These go into prefetched_data['daily_cogs_by_date'], and the per-day helper (line ~739) uses the prefetched map with NO DB fallback, so every date after ~Sep 11 gets an empty daily_cogs_map in wide-range P&L -> COGS/wastage/gross-profit for those days is computed without date-specific purchase prices (fallback or 0). Results differ by query width. Fix: .to_list(None).", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/reports/pnl", "issue": "Other hard caps that are close/at risk as data grows: daily_stock_status closed (line ~2103, to_list(10000), currently 6,957 rows in range), historical daily_stock_status (line ~2136, to_list(10000), currently 7,511), procurements/qc_dispatches/labour_attendance to_list(10000) (currently 1,041/163/2,604), users retailers to_list(500) at line 1516 (currently 219). Recommend removing caps or using aggregation."},
+      {"endpoint": "GET /api/reports/pnl", "issue": "Per-rejection logging.info calls ([REJECTION], [REJECTION_KEY]) inside the loop over ~15.8k rows (and `import logging` inside loop) - log spam and slowdown on wide ranges."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_pnl_rejection_cap.py", "/app/test_reports/pytest/pnl_rejection_cap.xml"],
+  "action_items": [
+    "Change daily_cogs fetch in get_pnl_report (~line 2120) from .to_list(10000) to .to_list(None) - same bug as the rejection fix, currently drops daily COGS after ~2026-09-11 for Jul->Dec range",
+    "Audit and remove remaining .to_list(10000)/.to_list(500) caps in get_pnl_report before they hit the limit",
+    "Remove per-row logging.info in the rejection loop"
+  ],
+  "critical_code_review_comments": [
+    "dashboard_analytics.py is 7,394 lines - should be split",
+    "Silent truncation via to_list(N) is a recurring pattern; consider a guard that logs/raises when len(result)==N"
+  ],
+  "updated_files": ["/app/backend/tests/test_pnl_rejection_cap.py (new)"],
+  "success_rate": {"backend": "100% (7/7) for requested rejection fix", "frontend": "not tested (backend only requested)"},
+  "test_credentials": "admin@freshflow.com / admin123 - NOTE login body uses field 'identifier' not 'email'",
+  "seed_data_creation": "None. Read-only API calls and read-only Mongo counts/aggregations.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Regression test /app/backend/tests/test_pnl_rejection_cap.py compares /api/reports/pnl output against raw Mongo sums (reads backend/.env MONGO_URL). Run with `-p no:xdist -o addopts=''` or normally; wide range call takes ~10-20s. Customer names in customer_pnl: 'Jai Bhawani Traders Mundhwa (Retail)', 'Tamanna Mart (Retail)'. Customer case was reproduced on preview data only; production (harvest-hub-384) was not accessed.",
+  "rca of the issue": "Root cause confirmed: 15,814 retailer_rejections in 2026-07-01..12-05; to_list(10000) returned the first 10k in natural (insertion/oldest-first) order, so rejections after ~early Oct were dropped. Fix verified: rejection_mrp now equals raw sums exactly. Recommendation: KEEP the added regression test test_pnl_rejection_cap.py."
+}

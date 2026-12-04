@@ -27,6 +27,26 @@ const ROLE_CONFIG = {
   field_team: { label: 'Field Team', color: 'bg-orange-100 text-orange-700', icon: Users }
 };
 
+// Lifecycle buckets used to bifurcate retailers inside each zone's
+// collapsible group (user ask, Dec 2026). Colours mirror the stat cards
+// at the top of the Retailer tab so admins can quickly link a sub-group
+// to the matching headline count. Order is intentional: Live first,
+// Churned last, exactly like the cards.
+const LIFECYCLE_BUCKETS = [
+  { key: 'live', label: 'Live', icon: Activity,
+    headerBg: 'bg-emerald-50 hover:bg-emerald-100', badgeBg: 'bg-emerald-100 text-emerald-800' },
+  { key: 'new', label: 'New', icon: Sparkles,
+    headerBg: 'bg-sky-50 hover:bg-sky-100', badgeBg: 'bg-sky-100 text-sky-800' },
+  { key: 'onboarded_not_live', label: 'Onboarded Not Live', icon: UserPlus,
+    headerBg: 'bg-indigo-50 hover:bg-indigo-100', badgeBg: 'bg-indigo-100 text-indigo-800' },
+  { key: 'dormant', label: 'Dormant', icon: Moon,
+    headerBg: 'bg-amber-50 hover:bg-amber-100', badgeBg: 'bg-amber-100 text-amber-800' },
+  { key: 'old_leads', label: 'Old Leads', icon: History,
+    headerBg: 'bg-orange-50 hover:bg-orange-100', badgeBg: 'bg-orange-100 text-orange-800' },
+  { key: 'churned', label: 'Churned', icon: UserX,
+    headerBg: 'bg-gray-100 hover:bg-gray-200', badgeBg: 'bg-gray-200 text-gray-700' },
+];
+
 export default function UserManagement() {
   const { t } = useTranslation();
   const currentUser = getUser();
@@ -140,6 +160,20 @@ export default function UserManagement() {
     }
   }, []);
 
+  // Per-retailer lifecycle bucket map ({retailer_id -> {bucket, ...}}),
+  // used to split each zone in the Retailer tab into the same 6 buckets
+  // the top stat cards show (Live / New / Onboarded Not Live / Dormant /
+  // Old Leads / Churned) instead of just Active / Churned.
+  const [retailerLifecycleMap, setRetailerLifecycleMap] = useState({});
+  const loadRetailerLifecycleMap = useCallback(async () => {
+    try {
+      const response = await api.get('/api/retailer-lifecycle-map');
+      setRetailerLifecycleMap(response.data || {});
+    } catch (error) {
+      console.error('Failed to load retailer lifecycle map:', error);
+    }
+  }, []);
+
   const loadPendingToGoLiveRetailers = useCallback(async () => {
     setLoadingPendingRetailers(true);
     try {
@@ -197,8 +231,9 @@ export default function UserManagement() {
     loadUsers();
     loadAssignableUsers();
     loadRetailerStats();
+    loadRetailerLifecycleMap();
     loadMasterLocalities();
-  }, [loadUsers, loadAssignableUsers, loadRetailerStats, loadMasterLocalities]);
+  }, [loadUsers, loadAssignableUsers, loadRetailerStats, loadRetailerLifecycleMap, loadMasterLocalities]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -503,17 +538,18 @@ export default function UserManagement() {
 
   // ============================================================================
   // Retailer tab only: group retailers by their `zone` field so the user can
-  // expand/collapse per zone. Each zone splits further into Active + Churned
-  // sub-groups. The Unassigned zone gets an extra level: Locality → Active /
-  // Churned. Everything starts collapsed so the admin sees only the zone
-  // headers by default. Everything else keeps the flat list. Serial numbers
-  // are 1-based inside each innermost group.
+  // expand/collapse per zone. Each zone splits further into the 6 lifecycle
+  // buckets shown on the top cards (Live, New, Onboarded Not Live, Dormant,
+  // Old Leads, Churned). The Unassigned zone gets an extra level: Locality →
+  // 6 lifecycle buckets. Everything starts collapsed so the admin sees only
+  // the zone headers by default. Serial numbers are 1-based inside each
+  // innermost group.
   // ============================================================================
   // Single keyed map holds the expansion state of every group:
   //   'zone:<zoneName>'                       — zone header
-  //   'zone:<zoneName>:<status>'              — Active / Churned under a zone
+  //   'zone:<zoneName>:<bucket>'              — lifecycle bucket under a zone
   //   'loc:<zoneName>:<locality>'             — locality header under Unassigned
-  //   'loc:<zoneName>:<locality>:<status>'    — Active / Churned under a locality
+  //   'loc:<zoneName>:<locality>:<bucket>'    — lifecycle bucket under a locality
   // Absent key = collapsed. Search auto-expands everything so matches show.
   const [expandedKeys, setExpandedKeys] = useState({});
   const toggleExpandedKey = useCallback((key) => {
@@ -580,11 +616,30 @@ export default function UserManagement() {
       }
       return (a.name || '').localeCompare(b.name || '');
     });
-    const splitByStatus = (list) => {
-      const active = [];
-      const churned = [];
-      list.forEach(u => (u.status === 'churned' ? churned : active).push(u));
-      return { active: sortRetailers(active), churned: sortRetailers(churned) };
+    // Split a flat retailer list into the 6 lifecycle buckets used on the
+    // top cards (Live, New, Onboarded Not Live, Dormant, Old Leads,
+    // Churned). Falls back to a status-based guess when the lifecycle
+    // map hasn't loaded yet so the UI never renders an empty zone.
+    const splitByLifecycle = (list) => {
+      const out = {};
+      for (const b of LIFECYCLE_BUCKETS) out[b.key] = [];
+      list.forEach(u => {
+        const mapped = retailerLifecycleMap[u.id]?.bucket;
+        let key;
+        if (mapped && out[mapped]) {
+          key = mapped;
+        } else {
+          // Fallback while the lifecycle map is loading / out-of-sync:
+          // use the stored status so we never silently drop a row.
+          const s = (u.status || 'active').toLowerCase();
+          if (s === 'churned') key = 'churned';
+          else if (s === 'old_leads') key = 'old_leads';
+          else key = 'live';
+        }
+        out[key].push(u);
+      });
+      for (const k of Object.keys(out)) out[k] = sortRetailers(out[k]);
+      return out;
     };
     return names.map(name => {
       const all = buckets[name];
@@ -608,7 +663,7 @@ export default function UserManagement() {
           localities: locNames.map(loc => ({
             locality: loc,
             total: byLocality[loc].length,
-            ...splitByStatus(byLocality[loc]),
+            buckets: splitByLifecycle(byLocality[loc]),
           })),
         };
       }
@@ -616,10 +671,10 @@ export default function UserManagement() {
         zone: name,
         total: all.length,
         kind: 'zone',
-        ...splitByStatus(all),
+        buckets: splitByLifecycle(all),
       };
     });
-  }, [filterRole, filteredUsers, retailerSort, compareUsersBy]);
+  }, [filterRole, filteredUsers, retailerSort, compareUsersBy, retailerLifecycleMap]);
 
   // Flat list used by the non-retailer tabs. Sorts across everyone when
   // the admin clicks one of the two sortable headers.
@@ -1104,8 +1159,8 @@ export default function UserManagement() {
                       </React.Fragment>
                         );
                       };
-                      // Branch: retailer tab → grouped by zone with Active /
-                      // Churned sub-groups (and an extra Locality level under
+                      // Branch: retailer tab → grouped by zone with the 6
+                      // lifecycle sub-groups (and an extra Locality level under
                       // Unassigned); else → flat list.
                       if (filterRole === 'retailer' && retailerZoneGroups) {
                         // Any typed search auto-opens every group so matches
@@ -1114,26 +1169,28 @@ export default function UserManagement() {
                         const searchActive = !!searchQuery.trim();
                         const isOpen = (key) => searchActive || !!expandedKeys[key];
 
-                        // Shared sub-group renderer: a status header row
-                        // ("Active (3)" / "Churned (1)") and, when open, the
+                        // Shared sub-group renderer: a lifecycle header row
+                        // ("Live (3)" / "New (1)" / ...) and, when open, the
                         // retailer rows underneath. `indent` controls the
                         // left-padding so sub-groups under Unassigned →
                         // Locality nest visibly.
-                        const renderStatusBucket = (key, label, list, indent, headerBg, badgeBg) => {
+                        const renderLifecycleBucket = (key, cfg, list, indent) => {
                           if (list.length === 0) return null;
                           const open = isOpen(key);
+                          const Icon = cfg.icon;
                           return (
                             <React.Fragment key={key}>
                               <tr
-                                className={`${headerBg} cursor-pointer border-b`}
+                                className={`${cfg.headerBg} cursor-pointer border-b`}
                                 onClick={() => toggleExpandedKey(key)}
                                 data-testid={`sub-group-${key}`}
                               >
                                 <td colSpan={13} className="py-1.5" style={{ paddingLeft: `${indent}px` }}>
                                   <div className="flex items-center gap-2 text-xs font-medium text-gray-700">
                                     {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                                    <span>{label}</span>
-                                    <span className={`text-[10px] font-semibold text-gray-700 ${badgeBg} px-1.5 py-0.5 rounded`}>
+                                    <Icon size={12} className="text-gray-700" />
+                                    <span>{cfg.label}</span>
+                                    <span className={`text-[10px] font-semibold ${cfg.badgeBg} px-1.5 py-0.5 rounded`}>
                                       {list.length}
                                     </span>
                                   </div>
@@ -1172,22 +1229,12 @@ export default function UserManagement() {
                               </tr>
                               {zoneOpen && group.kind === 'zone' && (
                                 <>
-                                  {renderStatusBucket(
-                                    `${zoneExpKey}:active`,
-                                    'Active',
-                                    group.active,
+                                  {LIFECYCLE_BUCKETS.map(cfg => renderLifecycleBucket(
+                                    `${zoneExpKey}:${cfg.key}`,
+                                    cfg,
+                                    group.buckets[cfg.key] || [],
                                     32,
-                                    'bg-green-50 hover:bg-green-100',
-                                    'bg-green-100',
-                                  )}
-                                  {renderStatusBucket(
-                                    `${zoneExpKey}:churned`,
-                                    'Churned',
-                                    group.churned,
-                                    32,
-                                    'bg-gray-100 hover:bg-gray-200',
-                                    'bg-gray-200',
-                                  )}
+                                  ))}
                                 </>
                               )}
                               {zoneOpen && group.kind === 'unassigned' && group.localities.map(loc => {
@@ -1213,22 +1260,12 @@ export default function UserManagement() {
                                     </tr>
                                     {locOpen && (
                                       <>
-                                        {renderStatusBucket(
-                                          `${locExpKey}:active`,
-                                          'Active',
-                                          loc.active,
+                                        {LIFECYCLE_BUCKETS.map(cfg => renderLifecycleBucket(
+                                          `${locExpKey}:${cfg.key}`,
+                                          cfg,
+                                          loc.buckets[cfg.key] || [],
                                           56,
-                                          'bg-green-50 hover:bg-green-100',
-                                          'bg-green-100',
-                                        )}
-                                        {renderStatusBucket(
-                                          `${locExpKey}:churned`,
-                                          'Churned',
-                                          loc.churned,
-                                          56,
-                                          'bg-gray-100 hover:bg-gray-200',
-                                          'bg-gray-200',
-                                        )}
+                                        ))}
                                       </>
                                     )}
                                   </React.Fragment>

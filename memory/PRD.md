@@ -1,5 +1,17 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 4, 2026) — Zone sub-groups now bifurcate retailers by the 6 lifecycle buckets
+- **User ask**: under User Management → Retailer, each zone's collapsible list previously split only into Active / Churned. Change it to split by the same 6 buckets shown on the top stat cards.
+- **Backend**: no changes — reuses the already-existing `GET /api/retailer-lifecycle-map` endpoint which returns `{retailer_id: {bucket, zone, name, is_churned}}` for every retailer using `classify_retailer_lifecycle`.
+- **Frontend** (`frontend/src/pages/admin/UserManagement.js`):
+  - Added `retailerLifecycleMap` state + `loadRetailerLifecycleMap()` fetched on mount alongside the other loads.
+  - Added module-level `LIFECYCLE_BUCKETS` constant with order + colours mirroring the stat cards (Live → emerald, New → sky, Onboarded Not Live → indigo, Dormant → amber, Old Leads → orange, Churned → gray).
+  - `retailerZoneGroups` memo now returns `buckets: {live, new, onboarded_not_live, dormant, old_leads, churned}` per zone (and per locality under Unassigned) instead of `{active, churned}`. Falls back to status-based guess when the map hasn't loaded yet so a row is never silently dropped.
+  - Replaced `renderStatusBucket` with `renderLifecycleBucket` that loops over `LIFECYCLE_BUCKETS` and renders each sub-group's own icon + colour. Empty buckets are hidden. Sub-group `data-testid` is now `sub-group-zone:<zone>:<bucket>` and `sub-group-loc:<zone>:<locality>:<bucket>`.
+- **Verified in preview**:
+  - Pune East 1 (Hadapsar) 60 retailers → Live 20 + New 5 + Onboarded Not Live 2 + Dormant 17 + Old Leads 9 + Churned 7 (sum = 60 ✅).
+  - Unassigned → Yewalewadi 5 → New 2 + Onboarded Not Live 2 + Old Leads 1 (sum = 5 ✅).
+
 ## Recent (Dec 5, 2026) — Customer P&L: silent 10k-row truncation of rejections + daily_cogs (bug)
 - **User-reported bug** (production): Customer P&L drill-down for Jai Bhawani Traders Mundhwa showed `-` in the REJECTION column for every date after 2026-10-08; same for Tamanna Mart after 2026-10-04. Raw data existed through Nov 29 for both retailers.
 - **Root cause**: `backend/routes/dashboard_analytics.py :: get_pnl_report` fetched retailer rejections with `.to_list(10000)`. Preview DB had **15,814 rejection rows** in a 5-month P&L window; `to_list` returned the first 10,000 in natural (oldest-first) insertion order, so everything past ~Oct 4 silently vanished from `rejection_by_date_retailer` / `customer_pnl.rejection_mrp` / `daily_pnl`.

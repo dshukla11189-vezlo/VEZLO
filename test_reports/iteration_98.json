@@ -1,0 +1,23 @@
+{
+  "summary": "Backend-only verification of iter-97 follow-up (daily_cogs and daily_stock_status 10k caps removed in get_pnl_report, per-row REJECTION logging removed). 14/14 tests pass: the 7 iter-97 regression tests plus 7 new ones in test_pnl_cogs_stock_cap.py. The 5-month P&L (2026-07-01..2026-12-05) returns 200 in about 13s. daily_cogs has 20,420 rows / 149 distinct dates in the window. For 2026-09-15, 10-30 and 11-15, every non-combo line item's purchase_price_per_kg matches daily_cogs.daily_cogs for the same (product, date) within 1 paise (625/586/491 matches, 0 mismatches). The only differences are products whose daily_cogs is 0, which correctly fall back. All 152 closed daily_stock_status dates appear in daily_pnl with wastage. Per-date retail_cogs/qc_cogs/wastage/sales match between the Oct1-Nov30 and Jul1-Dec5 queries. JB/TM rejection_mrp is exactly 55194.0 / 75407.0, equal to the raw retailer_rejections sums. No [REJECTION]/[REJECTION_KEY] lines in backend.err.log.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/reports/pnl", "issue": "Other hard caps remain in get_pnl_report: procurements (lines ~1924, ~2044), qc_dispatches (~2064), retailer_dispatches (~2082), labour_attendance (~2482) still use to_list(10000). These are the same silent-truncation pattern. Current 5-month volumes are well below the cap (procurements 1,041; qc_dispatches 163; retailer_dispatches 2,177; labour 2,604), so they are not a bug today, but retailer_dispatches could grow toward the cap over a year-long range."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_pnl_cogs_stock_cap.py", "/app/backend/tests/test_pnl_rejection_cap.py", "/app/test_reports/pytest/pytest_iter98.xml"],
+  "action_items": ["Optional hardening: change the remaining to_list(10000) calls in get_pnl_report (procurements, qc_dispatches, retailer_dispatches, labour_attendance) to to_list(None) for consistency."],
+  "critical_code_review_comments": [
+    "daily_cogs fetch now uses to_list(None) with a projection, so memory use is fine.",
+    "The wastage fallback loop (lines ~2206-2224) re-sorts daily_cogs_map keys for every status row with no exact cogs. That is O(n*m) and could slow down as the full 20k daily_cogs set is now loaded. Consider precomputing the sorted dates once outside the loop."
+  ],
+  "updated_files": ["/app/backend/tests/test_pnl_cogs_stock_cap.py"],
+  "success_rate": {"backend": "100%", "frontend": "N/A (skipped per request)"},
+  "seed_data_creation": "None. Read-only API calls and Mongo count/aggregate/find only.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Preview DB: retailer_rejections now 18,329 total (was 15,814 in iter 97; JB/TM window sums unchanged). Rejection date field is rejection_date. The P&L data ends 2026-11-30 (no Dec dispatches, stock or rejections), so dates 12-01..12-05 have no daily_pnl rows, which is expected. Wastage per day comes from derive_fresh_wastage_for_date, not stored values, so it was checked indirectly (presence plus narrow/wide consistency). Run both P&L regression files with -p no:xdist.",
+  "rca of the issue": "Root cause: get_pnl_report used hard to_list(10000) caps. The daily_cogs window had 20,420 rows, so dates after ~Sep 11 were dropped from daily_cogs_by_date and COGS fell back to avg_price_by_product. Fix: to_list(None) on daily_cogs and both daily_stock_status fetches. Verified fixed."
+}

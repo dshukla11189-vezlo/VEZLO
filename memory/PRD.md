@@ -1,5 +1,13 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 5, 2026) — Customer P&L: silent 10k-row truncation of rejections + daily_cogs (bug)
+- **User-reported bug** (production): Customer P&L drill-down for Jai Bhawani Traders Mundhwa showed `-` in the REJECTION column for every date after 2026-10-08; same for Tamanna Mart after 2026-10-04. Raw data existed through Nov 29 for both retailers.
+- **Root cause**: `backend/routes/dashboard_analytics.py :: get_pnl_report` fetched retailer rejections with `.to_list(10000)`. Preview DB had **15,814 rejection rows** in a 5-month P&L window; `to_list` returned the first 10,000 in natural (oldest-first) insertion order, so everything past ~Oct 4 silently vanished from `rejection_by_date_retailer` / `customer_pnl.rejection_mrp` / `daily_pnl`.
+- **Fix**: `.to_list(10000)` → `.to_list(None)` on the rejections fetch. Testing-agent regression (`backend/tests/test_pnl_rejection_cap.py`, **7/7 passing**) now compares API output to raw Mongo sums and confirms exact equality (JB 55194.0 = 55194.0; TM 75407.0 = 75407.0).
+- **Follow-up HIGH finding**: testing agent flagged the **same bug pattern** in the `daily_cogs` fetch (20,420 rows for 5-month range vs 10k cap) — dates after ~Sep 11 fell back to `avg_price_by_product` instead of date-specific COGS. Also applied `.to_list(None)` to the `daily_cogs` fetch and both `daily_stock_status` fetches (closed + historical) that were on the same pattern.
+- **Clean-up**: removed two per-row `logging.info` calls inside the ~15.8k-row rejection loop that were spamming the backend log on every wide-range P&L call.
+- **Regression**: iter 98 added `test_pnl_cogs_stock_cap.py` (7 tests) and re-ran iter 97's `test_pnl_rejection_cap.py`. **14/14 passing**; 9-15, 10-30, 11-15 line items now match `daily_cogs` for the same (product, date) within 1 paise (625 / 586 / 491 matches, 0 mismatches). All 152 closed daily_stock_status dates visible in daily_pnl. **No production data modified**.
+
 ## Recent (Dec 2, 2026) — Deleted invoices no longer inflate P&L / retailer graphs
 - **User ask** (produce-hub-384 prod): "Deleted invoices are still counted in the P&L and retailer graphs because their dispatches remain." Fix without touching real data.
 - **Flag on delete** (`backend/routes/retailer_portal.py` DELETE /retailer-invoices/{id}): the existing unlink block now also sets `invoice_deleted: true`, `invoice_deleted_at`, `invoice_deleted_from_invoice_id/number` on every dispatch the invoice pointed to. Rows themselves are kept (never delete real data).

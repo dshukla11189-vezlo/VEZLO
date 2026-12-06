@@ -815,13 +815,18 @@ export default function RetailerDashboard({
     setLoadingImages(prev => ({ ...prev, [category]: true }));
     
     try {
-      // Fetch images for these products from the products collection
-      const res = await api.get(`/api/products/images?ids=${productIds.join(',')}`);
-      if (res.data) {
-        setCatalogueImages(prev => ({
-          ...prev,
-          ...res.data // { productId: imageUrl, ... }
-        }));
+      // Fetch images for these products from the products collection.
+      // /api/products/images returns {} for more than 100 ids, so batch.
+      const BATCH = 100;
+      for (let i = 0; i < productIds.length; i += BATCH) {
+        const batch = productIds.slice(i, i + BATCH);
+        const res = await api.get(`/api/products/images?ids=${batch.join(',')}`);
+        if (res.data) {
+          setCatalogueImages(prev => ({
+            ...prev,
+            ...res.data // { productId: imageUrl, ... }
+          }));
+        }
       }
     } catch (error) {
       console.error('Failed to load images for category:', category, error);
@@ -1345,6 +1350,9 @@ export default function RetailerDashboard({
     return Object.keys(catalogueByCategory).sort((a, b) => (categoryOrder[a] || 99) - (categoryOrder[b] || 99));
   }, [catalogueByCategory]);
 
+  // Categories whose photos were already requested (see effect below).
+  const requestedImageCategoriesRef = useRef(new Set());
+
   // Toggle catalogue category expansion and load images
   const toggleCatalogueCategory = (category) => {
     const isCurrentlyExpanded = expandedCatalogueCategories[category];
@@ -1356,9 +1364,35 @@ export default function RetailerDashboard({
     
     // Load images when expanding (not collapsing)
     if (!isCurrentlyExpanded) {
+      requestedImageCategoriesRef.current.add(category);
       loadCategoryImages(category);
     }
   };
+
+  // Create Order (retailer + field-team) opens categories WITHOUT a chevron
+  // click: AI order suggestions pre-expand every category they fill. Those
+  // categories never called loadCategoryImages, and the catalogue is fetched
+  // with include_images=false, so their rows (and the cart lines) showed no
+  // photo. Load photos for every open category and every category that has
+  // an item in the cart, once per category per catalogue load.
+  useEffect(() => {
+    requestedImageCategoriesRef.current = new Set();
+  }, [catalogue]);
+  useEffect(() => {
+    if (!catalogue || catalogue.length === 0) return;
+    const wanted = new Set(
+      Object.keys(expandedCatalogueCategories).filter(c => expandedCatalogueCategories[c])
+    );
+    Object.values(cart || {}).forEach(item => {
+      const catItem = catalogue.find(c => c.product_id === item?.product_id);
+      if (catItem) wanted.add(catItem.category || 'Others');
+    });
+    wanted.forEach(category => {
+      if (requestedImageCategoriesRef.current.has(category)) return;
+      requestedImageCategoriesRef.current.add(category);
+      loadCategoryImages(category);
+    });
+  }, [expandedCatalogueCategories, cart, catalogue, loadCategoryImages]);
 
   // Get variant name from ID - with mrpData fallback
   const getVariantName = (variantId, productId = null) => {

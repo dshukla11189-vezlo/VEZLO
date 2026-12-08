@@ -33,6 +33,7 @@ from routes.qc_grn import calculate_grn_loss
 from routes.products_packaging import extract_weight_from_packaging_name
 from utils.retailers import get_active_retailers_on_date, alloc_residual_to_first
 from routes.daily_cogs import get_daily_cogs_map
+from routes.attendance import calculate_payroll
 from utils.variant_weight import resolve_variant_weight
 from routes.combo_utils import (
     is_combo_product,
@@ -3574,6 +3575,51 @@ async def export_pnl_excel(
     variable_exp_total = sum(float(r.get("amount") or 0) for r in variable_expenses_rows)
     fixed_exp_total = sum(float(r.get("amount") or 0) for r in fixed_expenses_rows)
     labour_total = sum(float(r.get("total_payment") or 0) for r in labour_attendance_rows)
+
+    # Payroll is a fixed expense too (user ask, Dec 2026). The P&L period
+    # typically spans multiple months, so we call the same payroll
+    # calculator used by the admin payroll screen once per calendar month
+    # that overlaps [from_date, to_date], then stitch each month's total
+    # into the Fixed Expenses sheet as its own row and add the sum to
+    # `fixed_exp_total`.
+    try:
+        _from_dt = datetime.strptime(from_date, "%Y-%m-%d").date()
+        _to_dt = datetime.strptime(to_date, "%Y-%m-%d").date()
+    except Exception:
+        _from_dt = None
+        _to_dt = None
+    monthly_payroll_rows: list[dict] = []
+    monthly_payroll_total = 0.0
+    if _from_dt and _to_dt:
+        _cur = _from_dt.replace(day=1)
+        while _cur <= _to_dt:
+            _last_day = calendar.monthrange(_cur.year, _cur.month)[1]
+            _m_start = max(_cur, _from_dt)
+            _m_end = min(_cur.replace(day=_last_day), _to_dt)
+            try:
+                _res = await calculate_payroll(
+                    date_from=_m_start.isoformat(),
+                    date_to=_m_end.isoformat(),
+                    current_user=current_user,
+                    db=db,
+                )
+                _total = float((_res.get("summary") or {}).get("total_payroll") or 0)
+            except Exception as _e:
+                logger.warning(f"Payroll calc failed for {_m_start}..{_m_end}: {_e}")
+                _total = 0.0
+            monthly_payroll_rows.append({
+                "month_start": _m_start.isoformat(),
+                "month_label": _cur.strftime("%b %Y"),
+                "month_year": f"{_cur.month}/{_cur.year}",
+                "amount": _total,
+            })
+            monthly_payroll_total += _total
+            # Advance to the 1st of the next month.
+            if _cur.month == 12:
+                _cur = _cur.replace(year=_cur.year + 1, month=1)
+            else:
+                _cur = _cur.replace(month=_cur.month + 1)
+    fixed_exp_total += monthly_payroll_total
     
     # Create Excel workbook
     output = BytesIO()
@@ -3907,6 +3953,20 @@ async def export_pnl_excel(
         fixexp_sheet.write(f_row, 6, e.get("status", "") or "", text_format)
         fixexp_sheet.write(f_row, 7, str(e.get("payment_date", "") or "")[:10], text_format)
         fixexp_sheet.write(f_row, 8, e.get("payment_mode", "") or "", text_format)
+        f_row += 1
+    # Append one row per calendar month in the period with that month's
+    # payroll total (from /api/payroll/calculate), so Fixed Expenses now
+    # reflects the full fixed-cost base, not just the vendor-paid lines.
+    for p in monthly_payroll_rows:
+        fixexp_sheet.write(f_row, 0, p["month_start"], text_format)
+        fixexp_sheet.write(f_row, 1, p["month_year"], text_format)
+        fixexp_sheet.write(f_row, 2, "Payroll", text_format)
+        fixexp_sheet.write(f_row, 3, f"Monthly Payroll - {p['month_label']}", text_format)
+        fixexp_sheet.write(f_row, 4, "Fixed Employees", text_format)
+        fixexp_sheet.write(f_row, 5, p["amount"], currency_format)
+        fixexp_sheet.write(f_row, 6, "Accrued", text_format)
+        fixexp_sheet.write(f_row, 7, "", text_format)
+        fixexp_sheet.write(f_row, 8, "", text_format)
         f_row += 1
     fixexp_sheet.write(f_row, 0, "TOTAL", total_format)
     for c in range(1, 5):

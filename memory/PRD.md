@@ -1,5 +1,16 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 8, 2026) — Fixed Expenses sheet now carries monthly payroll
+- **User ask**: in the downloaded P&L Excel, the Fixed Expenses sheet shows vendor rows but is missing the payroll amount for each month in the period.
+- **Backend `backend/routes/dashboard_analytics.py :: export_pnl_excel`**:
+  - Imports the existing `calculate_payroll` from `routes.attendance` and invokes it once per calendar month overlapping `[from_date, to_date]`, honouring the DOJ / LWD / attendance rules the admin payroll screen uses (so the excel number matches the on-screen payroll screen exactly).
+  - Each month gets its own row in the Fixed Expenses sheet with Category="Payroll", Description="Monthly Payroll - MMM YYYY", Vendor="Fixed Employees", Status="Accrued", and Amount = that month's `summary.total_payroll`.
+  - `fixed_exp_total` is topped up with the sum of monthly payrolls, and the Summary sheet's Fixed Expenses + Net P&L lines update automatically.
+- **Verified in preview** (admin, 2026-04-01 → 2026-12-31):
+  - Fixed Expenses sheet: 7 vendor rows **+ 9 new payroll rows** (Apr→Dec), TOTAL ₹7,06,854.84 (vendor ₹2,52,500 + payroll ₹4,54,354.84).
+  - Monthly payrolls scale with headcount: Apr-May ₹80K, Jun ₹52.5K, Jul ₹45K, Aug-Oct ₹15K (single active employee), Nov ₹12.5K, Dec ₹1.39L (second employee joined mid-Nov + partial month), consistent with the admin payroll screen.
+  - Summary sheet now shows Fixed Expenses ₹7.07L → **Net P&L ₹−25.70L** (vs ₹−21.16L before payroll was counted).
+
 ## Recent (Dec 8, 2026) — LWD'd employees no longer appear in next months' payroll
 - **User ask**: if an employee's LWD is set in Fixed Expenses, their name should not appear in next month's payroll list.
 - **Backend `backend/routes/attendance.py :: calculate_payroll`**: added an early `continue` that skips an employee whose `lwd` is strictly before the payroll month's `date_from`. Mid-month LWDs still show up with the existing pro-ration (agg_end capped at LWD), so an employee who left on 15-Nov is paid for 15 days of November and then drops out of December's list.

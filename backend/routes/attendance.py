@@ -561,6 +561,14 @@ async def calculate_payroll(
             emp_doj = _parse_date(emp.get("doj"))
             emp_lwd = _parse_date(emp.get("lwd"))
 
+            # If the employee's Last Working Day is strictly before this
+            # payroll month's start, drop them entirely so they do not
+            # show up in next month's (or any later month's) payroll
+            # list (user ask, Dec 2026). LWDs inside the queried month
+            # still appear with pro-rated days via the agg_end cap below.
+            if emp_lwd is not None and emp_lwd < d1:
+                continue
+
             # Effective record window for aggregation: [max(d1, doj), min(d2, lwd)]
             agg_start = d1 if emp_doj is None else max(d1, emp_doj)
             agg_end = d2 if emp_lwd is None else min(d2, emp_lwd)

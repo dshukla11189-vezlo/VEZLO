@@ -1,5 +1,13 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 8, 2026) — LWD'd employees no longer appear in next months' payroll
+- **User ask**: if an employee's LWD is set in Fixed Expenses, their name should not appear in next month's payroll list.
+- **Backend `backend/routes/attendance.py :: calculate_payroll`**: added an early `continue` that skips an employee whose `lwd` is strictly before the payroll month's `date_from`. Mid-month LWDs still show up with the existing pro-ration (agg_end capped at LWD), so an employee who left on 15-Nov is paid for 15 days of November and then drops out of December's list.
+- **Verified in preview**: set LWD = 2026-10-31 on a live test employee (Arjun Namdev, CTC ₹1.8L).
+  - `/api/payroll/calculate?date_from=2026-11-01&date_to=2026-11-30` → 6 employees, Arjun **not present** ✓
+  - `/api/payroll/calculate?date_from=2026-10-01&date_to=2026-10-31` → 7 employees, Arjun still there with monthly salary ₹15,000 (CTC/12) ✓
+  - LWD restored to `None` after verification; no live data left in a modified state.
+
 ## Recent (Dec 8, 2026) — P&L Excel export now includes expenses + day-wise view
 - **User ask**: the main-dashboard P&L Excel export was missing operating-expense detail. Add (1) Fixed Expenses, (2) Variable Expenses, (3) Labour Cost, (4) Day-wise P&L, (5) Product-wise P&L, (6) Customer-wise P&L — the last two were already present.
 - **Backend `backend/routes/dashboard_analytics.py :: export_pnl_excel`**:

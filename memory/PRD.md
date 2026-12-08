@@ -1,5 +1,22 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 8, 2026) — P&L Excel export now includes expenses + day-wise view
+- **User ask**: the main-dashboard P&L Excel export was missing operating-expense detail. Add (1) Fixed Expenses, (2) Variable Expenses, (3) Labour Cost, (4) Day-wise P&L, (5) Product-wise P&L, (6) Customer-wise P&L — the last two were already present.
+- **Backend `backend/routes/dashboard_analytics.py :: export_pnl_excel`**:
+  - Fetches `variable_expenses`, `fixed_expenses` and `labour_attendance` (present=True) filtered by `date` ∈ [from_date, to_date] — accrual view so the expense lines up with the P&L period, regardless of when the vendor was paid.
+  - **Summary sheet** now ends with an Operating Expenses block (Fixed / Variable / Labour / Total) followed by **Net P&L = Gross Profit − Operating Expenses**.
+  - **Day-wise P&L sheet** (new, inserted between Summary and the existing line-level Daily P&L): one row per date with Qty, Sales, COGS, Wastage, Commission, Gross P/L, GM%, Line-item count, plus a TOTAL row that reconciles exactly to the Summary.
+  - **Variable Expenses sheet** (new): Date, Category, Description, Paid To, Amount, Payment Status, Payment Mode, Paid By, Paid By Type, Vertical + TOTAL.
+  - **Fixed Expenses sheet** (new): Date, Month-Year, Category, Description, Vendor, Amount, Status, Payment Date, Payment Mode + TOTAL.
+  - **Labour Cost sheet** (new): per-labour summary (Days Present / Working Hours / OT Hours / Total Cost) with TOTAL row, followed by a full per-day attendance audit trail for drill-down.
+- **Frontend** `pages/admin/Dashboard.js :: exportPnlToExcel`: no change needed — hits the same `/api/reports/pnl/export-excel` endpoint.
+- **Verified in preview** (admin login, 2026-04-01 → 2026-12-31):
+  - File size 2.64 MB (10 sheets). Sheet order: Summary → Day-wise P&L → Daily P&L → Customer P&L → Product P&L → Variable Expenses → Fixed Expenses → Labour Cost → Purchases → Farmer Summary.
+  - Summary: Gross Profit ₹10.59L − (Fixed ₹2.52L + Variable ₹16.42L + Labour ₹12.80L) → **Net P&L ₹−21.16L** ✓.
+  - Day-wise: 245 date rows + TOTAL (Sales ₹84.56L, Gross ₹16.06L, GM 19.0%, 41,445 line items).
+  - Labour: 68 labour summary rows (TOTAL 3,971 days / 35,059 hrs / 732 OT hrs / ₹12.80L) + 3,971 attendance rows for audit — ties exactly to the Summary.
+  - Variable: 1,861 rows + TOTAL ₹16,42,538 ✓. Fixed: 7 rows + TOTAL ₹2,52,500 ✓.
+
 ## Recent (Dec 4, 2026) — Create Indent photos + admin "Move photos to cloud" button
 - **User ask**:
   1. The Create Indent modal in `frontend/src/pages/retailer/Dashboard.js` loads products with `include_images=false`, so `product.image_url` is always empty and no photos show. Load them the same way the Catalogue tab does — call `/api/products/images?ids=` in batches of ≤100 when a category opens and render with `LazyImage` using `catalogueImages[product.id] || product.image_url`.

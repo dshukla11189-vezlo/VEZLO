@@ -3550,6 +3550,30 @@ async def export_pnl_excel(
     date_procurements = await db.procurements.find({
         "date": {"$gte": from_date, "$lte": to_date + "T23:59:59"}
     }, {"_id": 0}).to_list(None)
+
+    # Fetch expense/labour tabs for the new sheets (user ask, Dec 2026)
+    # - Fixed / Variable expenses: filter by `date` in [from, to] for an
+    #   accrual-style P&L view (expense incurred in the period), independent
+    #   of when the vendor was actually paid.
+    # - Labour attendance: filter by `date` in [from, to] — total_payment on
+    #   each attendance row already accounts for daily rate + overtime.
+    _to_end = to_date + "T23:59:59"
+    variable_expenses_rows = await db.variable_expenses.find(
+        {"date": {"$gte": from_date, "$lte": _to_end}},
+        {"_id": 0},
+    ).to_list(None)
+    fixed_expenses_rows = await db.fixed_expenses.find(
+        {"date": {"$gte": from_date, "$lte": _to_end}},
+        {"_id": 0},
+    ).to_list(None)
+    labour_attendance_rows = await db.labour_attendance.find(
+        {"date": {"$gte": from_date, "$lte": _to_end}, "present": True},
+        {"_id": 0},
+    ).to_list(None)
+
+    variable_exp_total = sum(float(r.get("amount") or 0) for r in variable_expenses_rows)
+    fixed_exp_total = sum(float(r.get("amount") or 0) for r in fixed_expenses_rows)
+    labour_total = sum(float(r.get("total_payment") or 0) for r in labour_attendance_rows)
     
     # Create Excel workbook
     output = BytesIO()
@@ -3608,7 +3632,84 @@ async def export_pnl_excel(
             summary_sheet.write(row, 2, qc_val, currency_format)
             summary_sheet.write(row, 3, retail_val, currency_format)
         row += 1
+
+    # Operating expenses + Net P&L (user ask, Dec 2026): bring Fixed / Variable /
+    # Labour into the top-of-report summary so the Excel reflects a true Net
+    # P&L, not just the gross-profit-after-wastage view.
+    gross_profit_val = float(summary.get("gross_profit", 0) or 0)
+    net_pnl_val = gross_profit_val - fixed_exp_total - variable_exp_total - labour_total
+    row += 1
+    summary_sheet.write(row, 0, "Operating Expenses", header_format)
+    summary_sheet.write(row, 1, "Amount", header_format)
+    row += 1
+    for label, amt in [
+        ("Fixed Expenses", fixed_exp_total),
+        ("Variable Expenses", variable_exp_total),
+        ("Labour Cost", labour_total),
+    ]:
+        summary_sheet.write(row, 0, label, text_format)
+        summary_sheet.write(row, 1, amt, currency_format)
+        row += 1
+    summary_sheet.write(row, 0, "Total Operating Expenses", total_format)
+    summary_sheet.write(row, 1, fixed_exp_total + variable_exp_total + labour_total, total_format)
+    row += 2
+    summary_sheet.write(row, 0, "Net P&L (Gross Profit - Operating Expenses)", total_format)
+    summary_sheet.write(row, 1, net_pnl_val, total_format)
+    row += 1
     
+    # Sheet: Day-wise P&L Summary — one row per date so the file has a true
+    # per-day P&L view independent of the line-level breakdown (user ask,
+    # Dec 2026). Totals come straight from the P&L endpoint so the numbers
+    # match the dashboard exactly.
+    daywise_sheet = workbook.add_worksheet("Day-wise P&L")
+    daywise_sheet.set_column('A:A', 12)
+    daywise_sheet.set_column('B:I', 14)
+    daywise_headers = [
+        "Date", "Qty Sold", "Sales", "COGS", "Wastage",
+        "Commission", "Gross P/L", "GM%", "# Line Items",
+    ]
+    for col, header in enumerate(daywise_headers):
+        daywise_sheet.write(0, col, header, header_format)
+    daywise_row = 1
+    daywise_total = {"qty": 0, "sales": 0, "cogs": 0, "wastage": 0, "commission": 0, "gross": 0, "lines": 0}
+    for day in sorted(daily_pnl, key=lambda x: x.get("date", "")):
+        date = day.get("date", "")
+        line_items = day.get("line_items", [])
+        qty = sum((it.get("supplied_qty") or 0) for it in line_items)
+        sales = sum((it.get("revenue") or 0) for it in line_items)
+        cogs = sum((it.get("cogs") or 0) for it in line_items)
+        wastage = sum((it.get("wastage_value") or 0) for it in line_items)
+        commission = sum((it.get("commission") or 0) for it in line_items)
+        gross = sales - cogs - wastage - commission
+        gm = (gross / sales * 100) if sales > 0 else 0
+        daywise_sheet.write(daywise_row, 0, date, text_format)
+        daywise_sheet.write(daywise_row, 1, qty, number_format)
+        daywise_sheet.write(daywise_row, 2, sales, currency_format)
+        daywise_sheet.write(daywise_row, 3, cogs, currency_format)
+        daywise_sheet.write(daywise_row, 4, wastage, currency_format)
+        daywise_sheet.write(daywise_row, 5, commission, currency_format)
+        daywise_sheet.write(daywise_row, 6, gross, currency_format)
+        daywise_sheet.write(daywise_row, 7, f"{gm:.1f}%", text_format)
+        daywise_sheet.write(daywise_row, 8, len(line_items), number_format)
+        daywise_row += 1
+        daywise_total["qty"] += qty
+        daywise_total["sales"] += sales
+        daywise_total["cogs"] += cogs
+        daywise_total["wastage"] += wastage
+        daywise_total["commission"] += commission
+        daywise_total["gross"] += gross
+        daywise_total["lines"] += len(line_items)
+    total_gm = (daywise_total["gross"] / daywise_total["sales"] * 100) if daywise_total["sales"] > 0 else 0
+    daywise_sheet.write(daywise_row, 0, "TOTAL", total_format)
+    daywise_sheet.write(daywise_row, 1, daywise_total["qty"], total_format)
+    daywise_sheet.write(daywise_row, 2, daywise_total["sales"], total_format)
+    daywise_sheet.write(daywise_row, 3, daywise_total["cogs"], total_format)
+    daywise_sheet.write(daywise_row, 4, daywise_total["wastage"], total_format)
+    daywise_sheet.write(daywise_row, 5, daywise_total["commission"], total_format)
+    daywise_sheet.write(daywise_row, 6, daywise_total["gross"], total_format)
+    daywise_sheet.write(daywise_row, 7, f"{total_gm:.1f}%", total_format)
+    daywise_sheet.write(daywise_row, 8, daywise_total["lines"], total_format)
+
     # Sheet 2: Daily P&L Breakdown with line items
     daily_sheet = workbook.add_worksheet("Daily P&L")
     daily_sheet.set_column('A:A', 12)
@@ -3736,6 +3837,128 @@ async def export_pnl_excel(
         product_sheet.write(row, 6, f"{gm:.1f}%", text_format)
         row += 1
     
+    # Sheet: Variable Expenses — every variable_expenses row whose expense
+    # `date` falls inside [from_date, to_date], regardless of payment status
+    # (accrual view). User ask, Dec 2026.
+    varexp_sheet = workbook.add_worksheet("Variable Expenses")
+    varexp_sheet.set_column('A:A', 12)
+    varexp_sheet.set_column('B:B', 18)
+    varexp_sheet.set_column('C:C', 32)
+    varexp_sheet.set_column('D:D', 20)
+    varexp_sheet.set_column('E:E', 14)
+    varexp_sheet.set_column('F:F', 14)
+    varexp_sheet.set_column('G:G', 14)
+    varexp_sheet.set_column('H:H', 14)
+    varexp_sheet.set_column('I:I', 14)
+    varexp_sheet.set_column('J:J', 12)
+    varexp_headers = [
+        "Date", "Category", "Description", "Paid To", "Amount",
+        "Payment Status", "Payment Mode", "Paid By", "Paid By Type", "Vertical",
+    ]
+    for col, header in enumerate(varexp_headers):
+        varexp_sheet.write(0, col, header, header_format)
+    v_row = 1
+    for e in sorted(variable_expenses_rows, key=lambda x: x.get("date", "")):
+        amt = float(e.get("amount") or 0)
+        varexp_sheet.write(v_row, 0, str(e.get("date", ""))[:10], text_format)
+        varexp_sheet.write(v_row, 1, e.get("category", "") or "", text_format)
+        varexp_sheet.write(v_row, 2, e.get("description", "") or "", text_format)
+        varexp_sheet.write(v_row, 3, e.get("paid_to", "") or "", text_format)
+        varexp_sheet.write(v_row, 4, amt, currency_format)
+        varexp_sheet.write(v_row, 5, e.get("payment_status", "") or "", text_format)
+        varexp_sheet.write(v_row, 6, e.get("payment_mode", "") or "", text_format)
+        varexp_sheet.write(v_row, 7, e.get("paid_by", "") or "", text_format)
+        varexp_sheet.write(v_row, 8, e.get("paid_by_type", "") or "", text_format)
+        varexp_sheet.write(v_row, 9, e.get("vertical", "") or "", text_format)
+        v_row += 1
+    varexp_sheet.write(v_row, 0, "TOTAL", total_format)
+    varexp_sheet.write(v_row, 1, "", total_format)
+    varexp_sheet.write(v_row, 2, "", total_format)
+    varexp_sheet.write(v_row, 3, "", total_format)
+    varexp_sheet.write(v_row, 4, variable_exp_total, total_format)
+
+    # Sheet: Fixed Expenses — every fixed_expenses row for the period.
+    fixexp_sheet = workbook.add_worksheet("Fixed Expenses")
+    fixexp_sheet.set_column('A:A', 12)
+    fixexp_sheet.set_column('B:B', 10)
+    fixexp_sheet.set_column('C:C', 18)
+    fixexp_sheet.set_column('D:D', 32)
+    fixexp_sheet.set_column('E:E', 20)
+    fixexp_sheet.set_column('F:F', 14)
+    fixexp_sheet.set_column('G:G', 12)
+    fixexp_sheet.set_column('H:H', 14)
+    fixexp_sheet.set_column('I:I', 14)
+    fixexp_headers = [
+        "Date", "Month-Year", "Category", "Description", "Vendor",
+        "Amount", "Status", "Payment Date", "Payment Mode",
+    ]
+    for col, header in enumerate(fixexp_headers):
+        fixexp_sheet.write(0, col, header, header_format)
+    f_row = 1
+    for e in sorted(fixed_expenses_rows, key=lambda x: x.get("date", "")):
+        amt = float(e.get("amount") or 0)
+        my = f"{e.get('month', '')}/{e.get('year', '')}" if e.get("year") else ""
+        fixexp_sheet.write(f_row, 0, str(e.get("date", ""))[:10], text_format)
+        fixexp_sheet.write(f_row, 1, my, text_format)
+        fixexp_sheet.write(f_row, 2, e.get("category", "") or "", text_format)
+        fixexp_sheet.write(f_row, 3, e.get("description", "") or "", text_format)
+        fixexp_sheet.write(f_row, 4, e.get("vendor", "") or "", text_format)
+        fixexp_sheet.write(f_row, 5, amt, currency_format)
+        fixexp_sheet.write(f_row, 6, e.get("status", "") or "", text_format)
+        fixexp_sheet.write(f_row, 7, str(e.get("payment_date", "") or "")[:10], text_format)
+        fixexp_sheet.write(f_row, 8, e.get("payment_mode", "") or "", text_format)
+        f_row += 1
+    fixexp_sheet.write(f_row, 0, "TOTAL", total_format)
+    for c in range(1, 5):
+        fixexp_sheet.write(f_row, c, "", total_format)
+    fixexp_sheet.write(f_row, 5, fixed_exp_total, total_format)
+
+    # Sheet: Labour Cost — attendance-driven. For each labour, show days
+    # present in the period, total working hours, OT hours, and the sum of
+    # total_payment (already includes OT). A second section lists every
+    # attendance day for audit.
+    labour_sheet = workbook.add_worksheet("Labour Cost")
+    labour_sheet.set_column('A:A', 28)
+    labour_sheet.set_column('B:F', 14)
+    labour_summary = {}
+    for a in labour_attendance_rows:
+        name = a.get("labour_name", "Unknown")
+        if name not in labour_summary:
+            labour_summary[name] = {"days": 0, "hours": 0.0, "ot_hours": 0.0, "cost": 0.0}
+        labour_summary[name]["days"] += 1
+        labour_summary[name]["hours"] += float(a.get("working_hours") or 0)
+        labour_summary[name]["ot_hours"] += float(a.get("overtime_hours") or 0)
+        labour_summary[name]["cost"] += float(a.get("total_payment") or 0)
+    labour_headers = ["Labour Name", "Days Present", "Working Hours", "OT Hours", "Total Cost"]
+    for col, header in enumerate(labour_headers):
+        labour_sheet.write(0, col, header, header_format)
+    l_row = 1
+    for name, d in sorted(labour_summary.items(), key=lambda x: x[1]["cost"], reverse=True):
+        labour_sheet.write(l_row, 0, name, text_format)
+        labour_sheet.write(l_row, 1, d["days"], number_format)
+        labour_sheet.write(l_row, 2, d["hours"], number_format)
+        labour_sheet.write(l_row, 3, d["ot_hours"], number_format)
+        labour_sheet.write(l_row, 4, d["cost"], currency_format)
+        l_row += 1
+    labour_sheet.write(l_row, 0, "TOTAL", total_format)
+    labour_sheet.write(l_row, 1, sum(d["days"] for d in labour_summary.values()), total_format)
+    labour_sheet.write(l_row, 2, sum(d["hours"] for d in labour_summary.values()), total_format)
+    labour_sheet.write(l_row, 3, sum(d["ot_hours"] for d in labour_summary.values()), total_format)
+    labour_sheet.write(l_row, 4, labour_total, total_format)
+    # Per-day attendance audit trail (collapsed below the summary).
+    l_row += 2
+    labour_sheet.write(l_row, 0, "Attendance detail", header_format)
+    for col, header in enumerate(["Labour Name", "Date", "Working Hours", "OT Hours", "Total Cost"]):
+        labour_sheet.write(l_row + 1, col, header, header_format)
+    l_row += 2
+    for a in sorted(labour_attendance_rows, key=lambda x: (x.get("date", ""), x.get("labour_name", ""))):
+        labour_sheet.write(l_row, 0, a.get("labour_name", "Unknown"), text_format)
+        labour_sheet.write(l_row, 1, str(a.get("date", ""))[:10], text_format)
+        labour_sheet.write(l_row, 2, float(a.get("working_hours") or 0), number_format)
+        labour_sheet.write(l_row, 3, float(a.get("overtime_hours") or 0), number_format)
+        labour_sheet.write(l_row, 4, float(a.get("total_payment") or 0), currency_format)
+        l_row += 1
+
     # Sheet 5: Purchases by Farmer
     purchase_sheet = workbook.add_worksheet("Purchases")
     purchase_sheet.set_column('A:A', 12)

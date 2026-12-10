@@ -1,5 +1,20 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 10, 2026) — Rate Changes: 15-day supply window, Select All, flicker alert
+- **User ask**:
+  1. Rate Changes tab was listing products last supplied many days ago (e.g. Sweet Lime last sold 26 days back still showing on 11-Dec). Only show products supplied in the last **15 days**.
+  2. Add a "Select All" button on the admin Rate Changes tab.
+  3. On the retailer dashboard, the "Today's Rate Changes" pill should flicker when there are actual changes published, so the retailer notices. Clicking it opens the existing modal that lists only products whose rates changed.
+- **Backend `backend/routes/rate_changes.py :: _compute_rate_changes`**: new `recent_supply_days=15` parameter. The function still looks back `lookback_days=30` to find a prior-price baseline, but now drops any product whose primary variant's `last_seen_date < target_date - 15 days` at emit time.
+- **Admin frontend `frontend/src/pages/admin/RetailerOrders.js`**: new "Select All / Deselect All" `Button` next to the direction filter (testid `rate-changes-select-all-btn`). It operates on the currently-visible set (search + direction filter applied), flipping its label based on whether all visible rows are already ticked. The existing thead master checkbox is kept for small-screen use.
+- **Retailer frontend `frontend/src/pages/retailer/Dashboard.js`**: pill gets a new `animate-rate-flicker` class whenever `todaysRateChanges.length > 0`.
+- **CSS `frontend/src/index.css`**: new `@keyframes rate-flicker` that cycles the pill between amber-100 and red-100 (with matching border + soft red ring) every 0.9s. `.animate-rate-flicker` applies it. A `prefers-reduced-motion: reduce` guard disables the animation for motion-sensitive users.
+- **Verified in preview** (2026-12-10):
+  - Admin `/api/dpr/rate-changes?date=2026-12-11`: **44 → 18 products** (Sweet Lime last_dispatch=2026-11-15 dropped ✓, zero rows with `new_date < cutoff` ✓).
+  - Admin Rate Changes sub-tab in `/admin/retailer-orders` now shows "19 products" (today) + "Select All" button; clicking ticks every visible row.
+  - Published 3 test rate changes → logged in as retailer Jameel → pill shows **"Today's Rate Changes 3"** with computed `animation-name: rate-flicker` applied (playwright-asserted). Clicking the pill opens the modal with exactly those 3 products (Bitter gourd ↓₹20, Chilli Light Green ↓₹15, Cucumber ↓₹30), each with old/new/change-%.
+  - Test publications unpublished afterwards; no live data left modified.
+
 ## Recent (Dec 8, 2026) — Auto-logout on user deletion / password change
 - **User ask**: if a user is deleted, or an admin changes their password, any active sessions for that user should be signed out automatically.
 - **Backend `backend/dependencies.py`**:

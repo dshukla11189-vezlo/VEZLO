@@ -14318,6 +14318,41 @@ export default function RetailerOrders() {
                         <option value="down">Decreases only</option>
                         <option value="new">Newly added</option>
                       </select>
+                      {/* Select All / Deselect All — ticks every currently-
+                          visible row (after search + direction filter) so
+                          the admin can publish the entire list with one
+                          click (user ask, Dec 2026). */}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                        onClick={() => {
+                          const visible = (rateChanges || [])
+                            .filter(r => {
+                              const q = (rateChangesSearch || '').toLowerCase().trim();
+                              if (q && !(`${r.product_name} ${r.category || ''} ${r.variant_name || ''}`.toLowerCase().includes(q))) return false;
+                              if (rateChangesDirection !== 'all' && r.direction !== rateChangesDirection) return false;
+                              return true;
+                            });
+                          const allAlreadySelected = visible.length > 0 && visible.every(r => selectedRateChanges[r.product_id]);
+                          const next = { ...selectedRateChanges };
+                          visible.forEach(r => { next[r.product_id] = !allAlreadySelected; });
+                          setSelectedRateChanges(next);
+                        }}
+                        disabled={rateChangesLoading || rateChanges.length === 0}
+                        data-testid="rate-changes-select-all-btn"
+                      >
+                        {(() => {
+                          const visible = (rateChanges || [])
+                            .filter(r => {
+                              const q = (rateChangesSearch || '').toLowerCase().trim();
+                              if (q && !(`${r.product_name} ${r.category || ''} ${r.variant_name || ''}`.toLowerCase().includes(q))) return false;
+                              if (rateChangesDirection !== 'all' && r.direction !== rateChangesDirection) return false;
+                              return true;
+                            });
+                          return visible.length > 0 && visible.every(r => selectedRateChanges[r.product_id]) ? 'Deselect All' : 'Select All';
+                        })()}
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"

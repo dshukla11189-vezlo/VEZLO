@@ -35,9 +35,14 @@ def _norm(s: str) -> str:
     return (s or "").strip().lower()
 
 
-async def _compute_rate_changes(db, target_date: str, lookback_days: int = 30) -> list:
+async def _compute_rate_changes(db, target_date: str, lookback_days: int = 30, recent_supply_days: int = 15) -> list:
     """For each product, pick the most-frequent variant in the last
     `lookback_days` and return a row with today's rate vs the prior rate.
+
+    Products whose most-recent dispatch is more than `recent_supply_days`
+    ago are hidden entirely — admins asked to only see products supplied
+    in the last fortnight so stale items (e.g. Sweet Lime last sold 26
+    days back) don't pollute the Rate Changes list (user ask, Dec 2026).
 
     Data sources for MRP on a given date, in order:
       1. retailer_dispatches on THAT date (exact variant, Wholesale excluded)
@@ -48,6 +53,12 @@ async def _compute_rate_changes(db, target_date: str, lookback_days: int = 30) -
     except Exception:
         raise HTTPException(status_code=400, detail="date must be yyyy-mm-dd")
     from_date = (anchor - timedelta(days=max(1, lookback_days))).strftime("%Y-%m-%d")
+    # Cutoff for the "recently supplied" filter. Rows whose primary variant
+    # was last seen strictly BEFORE this are dropped at emit time. We keep
+    # the MRP history window wider (`lookback_days`) so the "old price"
+    # comparison baseline doesn't disappear for a product that was supplied
+    # 14 days ago at a price last changed 20 days ago.
+    recent_cutoff = (anchor - timedelta(days=max(1, recent_supply_days))).strftime("%Y-%m-%d")
 
     # Pull recent retailer_dispatches once (last N days including target).
     disp_rows = await db.retailer_dispatches.find(
@@ -137,6 +148,10 @@ async def _compute_rate_changes(db, target_date: str, lookback_days: int = 30) -
             variants.values(),
             key=lambda s: (s["count"], s["qty_sum"], s["last_seen_date"]),
         )
+        # User ask (Dec 2026): hide products that weren't supplied in the
+        # last 15 days so admins don't waste time ticking stale items.
+        if not best.get("last_seen_date") or best["last_seen_date"] < recent_cutoff:
+            continue
         vkey = _norm(best["variant_name"])
         pid = stable_pid_by_pkey.get(pkey) or best.get("product_id") or ""
         if not pid:

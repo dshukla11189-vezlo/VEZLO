@@ -86,3 +86,33 @@
         appearance: textfield;
     }
 }
+
+/* --------------------------------------------------------------------------
+   Rate Changes pill flicker (user ask, Dec 2026).
+   When a retailer has today's rate changes, we pulse the pill's background
+   between amber and red every 0.9s so it stands out from the surrounding
+   dashboard greens. The animation is intentionally subtle enough not to
+   flash-trigger motion-sensitive users: 0.9s cycle, colour-only, no scale.
+-------------------------------------------------------------------------- */
+@keyframes rate-flicker {
+    0%, 100% {
+        background-color: rgb(254 243 199);      /* amber-100 */
+        border-color:     rgb(252 211 77);       /* amber-300 */
+        box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55);
+    }
+    50% {
+        background-color: rgb(254 226 226);      /* red-100 */
+        border-color:     rgb(248 113 113);      /* red-400 */
+        box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18);
+    }
+}
+
+.animate-rate-flicker {
+    animation: rate-flicker 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .animate-rate-flicker {
+        animation: none;
+    }
+}

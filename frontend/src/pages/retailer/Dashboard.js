@@ -3871,7 +3871,7 @@ export default function RetailerDashboard({
                 onClick={() => setRateChangesModalOpen(true)}
                 className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border shadow-sm transition-colors ${
                   todaysRateChanges.length > 0
-                    ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                    ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 animate-rate-flicker'
                     : 'bg-gray-50 text-gray-500 border-gray-200 hover:bg-gray-100'
                 }`}
                 data-testid="todays-rate-changes-btn"

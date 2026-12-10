@@ -289,6 +289,10 @@ async def update_user(user_id: str, input: UserUpdate, current_user: dict = Depe
         update_data["email"] = input.email.lower()
     if input.password:
         update_data["password"] = hash_password(input.password)
+        # Bump token_version so every existing JWT for this user stops
+        # working on the next authenticated request — the frontend will
+        # see 401 and auto-log the user out (user ask, Dec 2026).
+        update_data["token_version"] = int(existing.get("token_version", 0) or 0) + 1
     if input.role:
         update_data["role"] = input.role
     if input.company_name is not None:

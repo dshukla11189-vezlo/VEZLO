@@ -1,5 +1,23 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 8, 2026) — Auto-logout on user deletion / password change
+- **User ask**: if a user is deleted, or an admin changes their password, any active sessions for that user should be signed out automatically.
+- **Backend `backend/dependencies.py`**:
+  - `create_token(user_id, email, role, token_version=0)` now embeds the user's current `token_version` as a `tv` JWT claim.
+  - `get_current_user` now, after signature + expiry checks, does one small projection fetch on `db.users` ({id, token_version}) and raises 401 when either the user no longer exists (`"Account no longer exists"`) or the token's `tv` ≠ the user's stored `token_version` (`"Session expired, please sign in again"`).
+- **Backend `backend/routes/auth.py :: login`**: passes `user.get("token_version", 0)` to `create_token`, so every freshly issued JWT is stamped with the current version.
+- **Backend `backend/routes/users.py :: update_user`**: whenever `input.password` is supplied, increments `token_version` on the stored user doc, so every pre-existing JWT for that user becomes invalid on the next authenticated request.
+- **Backend `routes/users.py :: delete_user`**: already deletes the user doc, which the new check in `get_current_user` turns into an instant 401 for anything that held a token.
+- **Frontend**: no change needed. The existing axios response interceptor (`frontend/src/utils/api.js` ~L118-122) already clears `localStorage.token`/`user` and redirects to `/login` on any 401, so revocation is end-to-end.
+- **Verified in preview** (admin creates an ephemeral staff user, logs them in, runs the 6-step scenario):
+  1. `/me` with fresh token → **200** ✓
+  2. Admin `PUT /users/{id} {password: 'newpass456'}` → 200 ✓
+  3. `/me` with the pre-change token → **401 "Session expired, please sign in again"** ✓
+  4. Login with new password → 200, `/me` with that token → 200 ✓
+  5. Admin `DELETE /users/{id}` → 200 ✓
+  6. `/me` with the still-valid new token → **401 "Account no longer exists"** ✓
+  - Latency check: 5× `/me` round-trips over HTTPS → 80-170 ms each. Extra DB fetch is negligible.
+
 ## Recent (Dec 8, 2026) — Fixed Expenses sheet now carries monthly payroll
 - **User ask**: in the downloaded P&L Excel, the Fixed Expenses sheet shows vendor rows but is missing the payroll amount for each month in the period.
 - **Backend `backend/routes/dashboard_analytics.py :: export_pnl_excel`**:

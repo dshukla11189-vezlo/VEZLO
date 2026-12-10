@@ -140,7 +140,7 @@ async def login(input: LoginRequest):
             ),
         )
     
-    token = create_token(user["id"], user["email"], user["role"])
+    token = create_token(user["id"], user["email"], user["role"], user.get("token_version", 0))
     user.pop("password")
     return AuthResponse(token=token, user=UserResponse(**user))
 

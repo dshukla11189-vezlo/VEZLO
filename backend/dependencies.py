@@ -242,27 +242,65 @@ def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
 
-def create_token(user_id: str, email: str, role: str) -> str:
-    """Create a JWT token for a user"""
+def create_token(user_id: str, email: str, role: str, token_version: int = 0) -> str:
+    """Create a JWT token for a user.
+
+    `token_version` is embedded as the `tv` claim. Every authenticated
+    request compares it against the user's current `token_version` in the
+    database; a mismatch forces the client to re-authenticate. This is how
+    "auto-logout after password change" works without maintaining a
+    server-side session store.
+    """
     payload = {
         "user_id": user_id,
         "email": email,
         "role": role,
+        "tv": int(token_version or 0),
         "exp": datetime.now(timezone.utc) + timedelta(days=7)
     }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
-    """Dependency to get the current authenticated user from JWT token"""
+    """Dependency to get the current authenticated user from JWT token.
+
+    In addition to signature + expiry, we also confirm the user still
+    exists and that the token's `tv` matches the user's current
+    `token_version`. This makes the app revoke an existing session as
+    soon as the user is deleted or their password is changed (user ask,
+    Dec 2026) — the frontend 401 interceptor then clears the stored
+    token and bounces the user to /login.
+    """
     try:
         token = credentials.credentials
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid token")
+
+    user_id = payload.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    # One tiny projection fetch per request — users collection is small
+    # (≤~1000 docs) and keyed by `id`, so this stays cheap.
+    user_doc = await db.users.find_one(
+        {"id": user_id},
+        {"_id": 0, "id": 1, "token_version": 1},
+    )
+    if not user_doc:
+        # Account was deleted while this token was still valid.
+        raise HTTPException(status_code=401, detail="Account no longer exists")
+
+    token_tv = int(payload.get("tv") or 0)
+    user_tv = int(user_doc.get("token_version") or 0)
+    if token_tv != user_tv:
+        # Password changed (or sessions were explicitly revoked) since
+        # this token was issued.
+        raise HTTPException(status_code=401, detail="Session expired, please sign in again")
+
+    return payload
 
 
 # Staff emails explicitly granted write access to the Products tab (and

@@ -261,6 +261,86 @@ export default function DispatchPlanning({ dailyReqDate }) {
   // embedded in the loaded plan payload, so profile updates apply live.
   const [categoryMap, setCategoryMap] = useState({});
 
+  // Exception Rules (user ask, Dec 2026) — "Exact as per Indent" retailers
+  // the auto-allocator must serve first with precisely their indent qty
+  // and no extras. Loaded on mount and whenever the modal is opened.
+  const [exceptionRulesOpen, setExceptionRulesOpen] = useState(false);
+  // activeRule: null → showing the rule list; 'exact_as_indent' → editing it
+  const [activeRule, setActiveRule] = useState(null);
+  const [exactRetailerIds, setExactRetailerIds] = useState([]);
+  const [exactRetailerSearch, setExactRetailerSearch] = useState('');
+  const [allRetailers, setAllRetailers] = useState([]); // for picker
+  const [exceptionSaving, setExceptionSaving] = useState(false);
+  const [exceptionDirty, setExceptionDirty] = useState(false);
+
+  const loadExceptionRules = useCallback(async () => {
+    try {
+      const res = await api.get('/api/dispatch-planning/exception-rules');
+      const ids = ((res.data || {}).rules?.exact_as_indent?.retailer_ids) || [];
+      setExactRetailerIds(ids);
+      setExceptionDirty(false);
+    } catch (err) {
+      console.error('Failed to load exception rules', err);
+    }
+  }, []);
+
+  const loadRetailersForPicker = useCallback(async () => {
+    if (allRetailers.length > 0) return;
+    try {
+      const res = await api.get('/api/users?role=retailer');
+      const rows = (res.data || [])
+        .filter(u => u.role === 'retailer')
+        .map(u => ({
+          id: u.id,
+          // Use company_name (shop name) when present — that's what the
+          // admin recognises — fall back to the person name / email.
+          name: u.company_name || u.name || u.shop_name || u.email || u.id,
+          area: u.area || '',
+          zone: u.zone || '',
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setAllRetailers(rows);
+    } catch (err) {
+      console.error('Failed to load retailers for exception picker', err);
+    }
+  }, [allRetailers.length]);
+
+  useEffect(() => { loadExceptionRules(); }, [loadExceptionRules]);
+
+  const openExceptionRulesModal = () => {
+    setExceptionRulesOpen(true);
+    setActiveRule(null);
+    loadExceptionRules();
+    loadRetailersForPicker();
+  };
+
+  const toggleExactRetailer = (rid) => {
+    setExactRetailerIds(prev => {
+      const next = prev.includes(rid) ? prev.filter(x => x !== rid) : [...prev, rid];
+      setExceptionDirty(true);
+      return next;
+    });
+  };
+  const removeExactRetailer = (rid) => {
+    setExactRetailerIds(prev => prev.filter(x => x !== rid));
+    setExceptionDirty(true);
+  };
+  const saveExceptionRules = async () => {
+    setExceptionSaving(true);
+    try {
+      await api.put('/api/dispatch-planning/exception-rules', {
+        rule_type: 'exact_as_indent',
+        retailer_ids: exactRetailerIds,
+      });
+      toast.success('Exception rules saved');
+      setExceptionDirty(false);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to save');
+    } finally {
+      setExceptionSaving(false);
+    }
+  };
+
   const refreshCategoryMap = useCallback(async () => {
     try {
       const res = await api.get('/api/dispatch-plans/retailer-categories');
@@ -818,6 +898,24 @@ export default function DispatchPlanning({ dailyReqDate }) {
       {/* Toolbar - centered so Save / Auto-Allocate stay above the fold on phones (no horizontal scroll) */}
       <div className="flex flex-wrap items-center justify-center gap-2 pb-2 border-b">
         <div className="flex items-center gap-2">
+          {/* Exception Rules — opens a modal with retailer-level allocation
+              overrides (today: "Exact as per Indent — no extra qty").
+              User ask, Dec 2026. */}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={openExceptionRulesModal}
+            className="h-8 text-xs border-amber-300 text-amber-700 hover:bg-amber-50"
+            data-testid="exception-rules-btn"
+            title="Rules that shape auto-allocation (e.g. retailers who should only get exact indent qty)"
+          >
+            Exception Rules
+            {exactRetailerIds.length > 0 && (
+              <span className="ml-1 inline-flex items-center justify-center bg-amber-600 text-white rounded-full text-[10px] h-4 min-w-4 px-1">
+                {exactRetailerIds.length}
+              </span>
+            )}
+          </Button>
           <div className="relative">
             <input
               type="text"
@@ -1226,6 +1324,174 @@ export default function DispatchPlanning({ dailyReqDate }) {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Exception Rules modal — list view + edit view (user ask, Dec 2026) */}
+      {exceptionRulesOpen && (
+        <div
+          className="fixed inset-0 bg-black/60 z-[70] flex items-center justify-center p-4"
+          onClick={() => setExceptionRulesOpen(false)}
+          data-testid="exception-rules-modal"
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-xl max-h-[85vh] overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-amber-500 px-5 py-3 flex items-center justify-between">
+              <h3 className="text-white font-semibold text-base">
+                {activeRule === 'exact_as_indent'
+                  ? 'Assign Exactly as per Indent. No Extra Quantity'
+                  : 'Exception Rules'}
+              </h3>
+              <button
+                onClick={() => setExceptionRulesOpen(false)}
+                className="text-white/90 hover:text-white text-xl leading-none"
+                data-testid="exception-rules-close"
+              >×</button>
+            </div>
+
+            {activeRule === null && (
+              <div className="p-4 overflow-y-auto flex-1">
+                <p className="text-xs text-gray-500 mb-3">
+                  Rules below shape every auto-allocation run (line-item,
+                  all-products, or save-triggered). Click a rule to edit the
+                  retailers it applies to.
+                </p>
+                <button
+                  onClick={() => { setActiveRule('exact_as_indent'); loadRetailersForPicker(); }}
+                  className="w-full flex items-center justify-between border rounded-lg px-4 py-3 hover:bg-amber-50 transition-colors"
+                  data-testid="exception-rule-exact-as-indent"
+                >
+                  <div className="text-left">
+                    <p className="text-sm font-semibold text-gray-900">Assign Exactly as per Indent. No Extra Quantity</p>
+                    <p className="text-[11px] text-gray-500 mt-0.5">
+                      These retailers get exactly their indent qty — no top-ups, no extras — before the normal allocation runs.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 ml-3 shrink-0">
+                    <span className="inline-flex items-center justify-center bg-amber-100 text-amber-800 rounded-full text-[11px] font-semibold px-2 py-0.5">
+                      {exactRetailerIds.length} retailer{exactRetailerIds.length === 1 ? '' : 's'}
+                    </span>
+                    <ChevronRight size={14} className="text-gray-400" />
+                  </div>
+                </button>
+              </div>
+            )}
+
+            {activeRule === 'exact_as_indent' && (
+              <>
+                <div className="p-4 overflow-y-auto flex-1 space-y-3">
+                  {/* Current list — chips with remove */}
+                  {exactRetailerIds.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-semibold text-gray-600 mb-1">
+                        In this rule ({exactRetailerIds.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {exactRetailerIds.map(rid => {
+                          const r = allRetailers.find(x => x.id === rid) || { id: rid, name: rid };
+                          return (
+                            <span
+                              key={rid}
+                              className="inline-flex items-center gap-1 bg-amber-50 border border-amber-200 text-amber-800 rounded-full text-xs px-2 py-0.5"
+                              data-testid={`exact-chip-${rid}`}
+                            >
+                              {r.name}
+                              <button
+                                onClick={() => removeExactRetailer(rid)}
+                                className="hover:text-red-700"
+                                data-testid={`exact-chip-remove-${rid}`}
+                                title="Remove"
+                              >
+                                <X size={10} />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Picker */}
+                  <div>
+                    <p className="text-[11px] font-semibold text-gray-600 mb-1">Add retailers</p>
+                    <div className="relative mb-2">
+                      <input
+                        type="text"
+                        value={exactRetailerSearch}
+                        onChange={(e) => setExactRetailerSearch(e.target.value)}
+                        placeholder="Search retailer by name or area…"
+                        className="h-8 w-full pl-7 pr-2 text-xs border rounded-md focus:outline-none focus:ring-1 focus:ring-amber-500"
+                        data-testid="exact-retailer-search"
+                      />
+                      <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
+                    </div>
+                    <div className="border rounded-md max-h-56 overflow-y-auto">
+                      {(() => {
+                        const q = exactRetailerSearch.trim().toLowerCase();
+                        const filtered = allRetailers.filter(r => {
+                          if (!q) return true;
+                          return (
+                            (r.name || '').toLowerCase().includes(q) ||
+                            (r.area || '').toLowerCase().includes(q) ||
+                            (r.zone || '').toLowerCase().includes(q)
+                          );
+                        });
+                        if (filtered.length === 0) {
+                          return <p className="text-xs text-gray-500 p-3 text-center">No retailers match.</p>;
+                        }
+                        return filtered.slice(0, 100).map(r => {
+                          const checked = exactRetailerIds.includes(r.id);
+                          return (
+                            <label
+                              key={r.id}
+                              className={`flex items-center justify-between gap-2 px-3 py-1.5 text-xs border-b last:border-b-0 cursor-pointer hover:bg-gray-50 ${checked ? 'bg-amber-50' : ''}`}
+                              data-testid={`exact-retailer-row-${r.id}`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleExactRetailer(r.id)}
+                                  data-testid={`exact-retailer-check-${r.id}`}
+                                />
+                                <span className="font-medium truncate">{r.name}</span>
+                              </div>
+                              {(r.area || r.zone) && (
+                                <span className="text-[10px] text-gray-500 shrink-0">
+                                  {[r.area, r.zone].filter(Boolean).join(' · ')}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                </div>
+                <div className="border-t px-4 py-3 bg-gray-50 flex items-center justify-between">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setActiveRule(null)}
+                    data-testid="exact-back-btn"
+                  >
+                    Back
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={saveExceptionRules}
+                    disabled={!exceptionDirty || exceptionSaving}
+                    className="bg-[#14532D] hover:bg-[#0f3f22]"
+                    data-testid="exact-save-btn"
+                  >
+                    <Save size={12} className="mr-1" /> {exceptionSaving ? 'Saving…' : 'Save'}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

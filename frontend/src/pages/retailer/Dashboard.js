@@ -302,6 +302,19 @@ export default function RetailerDashboard({
 
   // Today's rate changes (published by admin/staff from DPR → Rate Changes)
   const [todaysRateChanges, setTodaysRateChanges] = useState([]);
+  // Today's Rate Changes modal: language toggle (user ask, Dec 2026).
+  // Default is Hindi; switches between English / Hindi / Marathi for the
+  // header + product name. If a product has no hi/mr translation (older
+  // catalogue entries), fall back to the English name so nothing goes
+  // blank.
+  const [rateChangesLang, setRateChangesLang] = useState('hi'); // 'en' | 'hi' | 'mr'
+  const rateChangesCopy = {
+    en: { title: "Today's Rate Changes", sn: 'S.No.', got_it: 'Got it', empty: 'No Rate Changes today', empty_hint: "When our team updates rates, they'll show up here." },
+    hi: { title: 'आज के रेट में बदलाव', sn: 'क्र.सं.',   got_it: 'ठीक है', empty: 'आज कोई रेट बदलाव नहीं', empty_hint: 'जब हमारी टीम रेट अपडेट करेगी, वो यहाँ दिखेंगे।' },
+    mr: { title: 'आजचे दर बदल',       sn: 'अ.क्र.',     got_it: 'ठीक आहे', empty: 'आज कोणतेही दर बदल नाहीत', empty_hint: 'जेव्हा आमची टीम दर अपडेट करेल, ते इथे दिसतील.' },
+  };
+  const rcc = rateChangesCopy[rateChangesLang] || rateChangesCopy.hi;
+
   const [rateChangesModalOpen, setRateChangesModalOpen] = useState(false);
 
   // 11:30 PM IST cutoff: when a retailer submits after this, we offer to place
@@ -5569,31 +5582,56 @@ export default function RetailerDashboard({
               className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[85vh] overflow-hidden flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-4 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <TrendingUp size={20} className="text-white" />
-                  <h3 className="text-white font-semibold text-base">Today's Rate Changes</h3>
+              <div className="bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <TrendingUp size={20} className="text-white shrink-0" />
+                  <h3 className="text-white font-semibold text-base truncate" data-testid="rate-changes-modal-title">
+                    {rcc.title}
+                  </h3>
                 </div>
-                <button
-                  onClick={() => setRateChangesModalOpen(false)}
-                  className="text-white/90 hover:text-white text-xl leading-none"
-                  data-testid="rate-changes-modal-close"
-                >
-                  ×
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {/* Language toggle — 3 compact pills, active one filled */}
+                  <div className="inline-flex rounded-md bg-white/15 p-0.5" data-testid="rate-changes-lang-toggle">
+                    {[
+                      { k: 'en', label: 'EN' },
+                      { k: 'hi', label: 'हि' },
+                      { k: 'mr', label: 'म' },
+                    ].map(opt => (
+                      <button
+                        key={opt.k}
+                        onClick={() => setRateChangesLang(opt.k)}
+                        className={`px-2 py-0.5 text-xs font-semibold rounded transition-colors ${
+                          rateChangesLang === opt.k
+                            ? 'bg-white text-orange-700'
+                            : 'text-white/80 hover:text-white'
+                        }`}
+                        data-testid={`rate-changes-lang-${opt.k}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => setRateChangesModalOpen(false)}
+                    className="text-white/90 hover:text-white text-xl leading-none"
+                    data-testid="rate-changes-modal-close"
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
               <div className="p-4 overflow-y-auto flex-1">
                 {todaysRateChanges.length === 0 ? (
                   <div className="text-center py-8 text-gray-500">
                     <TrendingUp size={40} className="mx-auto mb-3 opacity-30" />
-                    <p className="text-sm font-medium">No Rate Changes today</p>
+                    <p className="text-sm font-medium">{rcc.empty}</p>
                     <p className="text-xs text-gray-400 mt-1">
-                      When our team updates rates, they'll show up here.
+                      {rcc.empty_hint}
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {todaysRateChanges.map((r) => {
+                    {todaysRateChanges.map((r, idx) => {
                           const isUp = r.direction === 'up';
                           const isDown = r.direction === 'down';
                           const isNew = r.direction === 'new';
@@ -5605,18 +5643,30 @@ export default function RetailerDashboard({
                               : isNew
                                 ? 'text-blue-600 bg-blue-50 border-blue-200'
                                 : 'text-gray-600 bg-gray-50 border-gray-200';
+                          // Localised product name — fallback chain:
+                          //   selected lang → English (so a missing
+                          //   hi/mr translation never shows a blank row).
+                          const localName =
+                            (rateChangesLang === 'hi' && r.product_name_hi) ||
+                            (rateChangesLang === 'mr' && r.product_name_mr) ||
+                            r.product_name;
                           return (
                             <div
                               key={r.id || r.product_id}
                               className={`flex items-center justify-between gap-3 rounded-lg border p-3 ${color}`}
                               data-testid={`rate-change-item-${r.product_id}`}
                             >
-                              <div className="min-w-0">
-                                <p className="font-semibold text-gray-900 text-sm truncate">{r.product_name}</p>
-                                <p className="text-[11px] text-gray-500 truncate">
-                                  {r.variant_name}
-                                  {r.category ? ` · ${r.category}` : ''}
-                                </p>
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <span className="inline-flex items-center justify-center h-6 min-w-[1.5rem] rounded-full bg-white/70 border text-[11px] font-semibold text-gray-700 shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-semibold text-gray-900 text-sm truncate">{localName}</p>
+                                  <p className="text-[11px] text-gray-500 truncate">
+                                    {r.variant_name}
+                                    {r.category ? ` · ${r.category}` : ''}
+                                  </p>
+                                </div>
                               </div>
                               <div className="text-right shrink-0">
                                 <p className="text-sm font-bold flex items-center gap-1 justify-end">
@@ -5647,7 +5697,7 @@ export default function RetailerDashboard({
                   className="bg-[#14532D] hover:bg-[#166534]"
                   data-testid="rate-changes-modal-ok"
                 >
-                  Got it
+                  {rcc.got_it}
                 </Button>
               </div>
             </div>

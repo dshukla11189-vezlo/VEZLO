@@ -1290,6 +1290,7 @@ def _run_auto_allocation(
     retailers: list,
     category_map: dict,
     rejection_pct_map: dict,
+    exact_retailer_ids: set | None = None,
 ) -> list:
     """Variant-aware priority allocation (Feb 2026 rewrite).
 
@@ -1298,6 +1299,13 @@ def _run_auto_allocation(
       STEP 1 - ceil(indent/2) to each retailer.
       STEP 2 - top up to full indent.
       STEP 3 - 1-unit round-robin extras, lowest-rejection first.
+
+    `exact_retailer_ids` (user ask, Dec 2026): retailers in this set are
+    treated as "exact as per indent — no extra qty". They still take part
+    in Pass 1 Steps 1 & 2 (which naturally cap at `indent_qty`) but are
+    skipped by Step 3 round-robin extras and both Pass 2 phases. Net
+    effect: they get exactly `min(indent_qty, available_stock)` and no
+    more, regardless of leftover stock.
 
     New wrinkle: steps 1-3 run UNIT-BY-UNIT and each unit may only come
     from a size the retailer can take.
@@ -1473,7 +1481,16 @@ def _run_auto_allocation(
         stock on, else max-stock key."""
         return _best_flex_any(rid)
 
-    by_rej = sorted(eligible, key=lambda r: rej(r["retailer_id"]))
+    # Exact-as-indent retailers (user ask, Dec 2026) get served FIRST,
+    # independent of their rejection %. They never receive more than their
+    # indent, so prioritising them does not eat into anyone else's
+    # guaranteed share — it only means the leftover-extras pool is
+    # smaller.
+    _exact_ids = exact_retailer_ids or set()
+    by_rej = sorted(
+        eligible,
+        key=lambda r: (0 if r["retailer_id"] in _exact_ids else 1, rej(r["retailer_id"])),
+    )
 
     # ---- PASS 1 Step 1: ceil(indent/2) ----
     for r in by_rej:
@@ -1500,6 +1517,10 @@ def _run_auto_allocation(
     while any(s["remaining"] > 0 for s in stock_items):
         distributed = False
         for r in by_rej:
+            # Exception rule: retailers flagged as "exact as per indent"
+            # don't get any extra beyond their indent.
+            if r["retailer_id"] in _exact_ids:
+                continue
             k = pick_pass1_step3(r["retailer_id"])
             if not k:
                 continue
@@ -1513,6 +1534,10 @@ def _run_auto_allocation(
     # ---- PASS 2a: fill retailers still below indent from ANY size ----
     for r in by_rej:
         rid = r["retailer_id"]
+        if rid in _exact_ids:
+            # Already got exact (or less, when stock ran out). No cross-
+            # variant fill — keep their plan precisely as indent asked.
+            continue
         indent = float(r.get("indent_qty") or 0)
         while retailer_total(rid) + 1e-9 < indent:
             k = pick_pass2(rid)
@@ -1529,6 +1554,8 @@ def _run_auto_allocation(
         distributed = False
         for r in by_rej:
             rid = r["retailer_id"]
+            if rid in _exact_ids:
+                continue
             k = pick_pass2(rid)
             if not k:
                 continue
@@ -1601,6 +1628,16 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
     category_map = {rid: (m.get("category") or "") for rid, m in meta.items()}
     rejection_pct_map = await _lifetime_rejection_pct_for_product(input.product_id)
 
+    # Exception rules (user ask, Dec 2026): retailers tagged "exact as per
+    # indent, no extra qty" are served first and never get extras. Loaded
+    # here so every trigger path — line-item, top-level, or
+    # save-triggered re-allocate — honours the rule.
+    exact_doc = await db.dispatch_exception_rules.find_one(
+        {"rule_type": "exact_as_indent"},
+        {"_id": 0, "retailer_ids": 1},
+    )
+    exact_retailer_ids = set((exact_doc or {}).get("retailer_ids") or [])
+
     # Dedupe retailer list by retailer_id (multiple sub-lines from add-another-variant).
     # Preserve the retailer's per-variant indent breakdown when provided so the
     # allocator can honor multi-variant requests.
@@ -1638,6 +1675,7 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
         retailers=retailers_deduped,
         category_map=category_map,
         rejection_pct_map=rejection_pct_map,
+        exact_retailer_ids=exact_retailer_ids,
     )
 
     # Enrich for frontend consumption (line_id, retailer_category, is_primary)
@@ -1697,3 +1735,68 @@ async def auto_allocate_dispatch_plan(input: AutoAllocateRequest, current_user: 
         "unallocated": round(total_pool - total_alloc, 3),
         "retailer_count": len({r["retailer_id"] for r in enriched}),
     }
+
+
+# =========================================================================
+# Exception Rules (user ask, Dec 2026)
+# -------------------------------------------------------------------------
+# A small admin-managed override layer that shapes auto-allocation without
+# changing the per-product dispatch plans themselves. Today we support one
+# rule type — `exact_as_indent` (retailer gets exactly indent qty, no
+# extras). Stored as one doc per rule_type so adding more rule types later
+# is cheap.
+# =========================================================================
+
+class ExceptionRuleUpdate(BaseModel):
+    rule_type: str  # currently only "exact_as_indent"
+    retailer_ids: List[str]
+
+
+@router.get("/dispatch-planning/exception-rules")
+async def get_exception_rules(current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+    rules = {}
+    async for doc in db.dispatch_exception_rules.find({}, {"_id": 0}):
+        rt = doc.get("rule_type") or ""
+        if not rt:
+            continue
+        rules[rt] = {
+            "retailer_ids": doc.get("retailer_ids") or [],
+            "updated_at": doc.get("updated_at"),
+            "updated_by": doc.get("updated_by"),
+        }
+    # Always expose the known rule types so the admin UI can render even
+    # when no doc exists yet.
+    rules.setdefault("exact_as_indent", {"retailer_ids": [], "updated_at": None, "updated_by": None})
+    return {"rules": rules}
+
+
+@router.put("/dispatch-planning/exception-rules")
+async def set_exception_rule(payload: ExceptionRuleUpdate, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") not in ("admin", "staff"):
+        raise HTTPException(status_code=403, detail="Admin/staff only")
+    if payload.rule_type not in {"exact_as_indent"}:
+        raise HTTPException(status_code=400, detail=f"Unknown rule_type: {payload.rule_type}")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    retailer_ids = [rid for rid in (payload.retailer_ids or []) if rid]
+    # Keep only retailer_ids that still exist as users to avoid stale refs.
+    if retailer_ids:
+        valid = set()
+        async for u in db.users.find(
+            {"id": {"$in": retailer_ids}, "role": "retailer"},
+            {"_id": 0, "id": 1},
+        ):
+            valid.add(u["id"])
+        retailer_ids = [rid for rid in retailer_ids if rid in valid]
+    await db.dispatch_exception_rules.update_one(
+        {"rule_type": payload.rule_type},
+        {"$set": {
+            "rule_type": payload.rule_type,
+            "retailer_ids": retailer_ids,
+            "updated_at": now_iso,
+            "updated_by": current_user.get("user_id"),
+        }},
+        upsert=True,
+    )
+    return {"ok": True, "rule_type": payload.rule_type, "retailer_ids": retailer_ids}

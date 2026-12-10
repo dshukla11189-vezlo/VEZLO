@@ -1,5 +1,33 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 10, 2026) — Rate modal languages + Dispatch Planning exception rules
+- **User ask (A)**: the Today's Rate Changes modal needs an English / Hindi / Marathi toggle (default Hindi) and an S.No. column.
+- **User ask (B)**: Dispatch Planning needs an "Exception Rules" button before the search bar. First rule = "Assign Exactly as per Indent. No Extra Quantity"; admin can search/add/remove retailers, save, and from then on every auto-allocate run (line-item, all-products, or save-triggered) must serve those retailers first with exactly their indent qty, then auto-allocate the leftover to everyone else.
+
+### Rate Changes modal (retailer side)
+- **Backend `backend/routes/rate_changes.py :: get_todays_rate_changes`**: enriches each row with `product_name_hi` / `product_name_mr` from `products.name_hi` / `products.name_mr`, so the modal can render in any of the 3 languages without a second API call.
+- **Frontend `frontend/src/pages/retailer/Dashboard.js`**: new state `rateChangesLang` (default `'hi'`), a `rateChangesCopy` dict with EN/HI/MR translations for header + empty state + button, a 3-pill language toggle in the modal header (EN / हि / म), and S.No. circles at the start of every row (numbered 1-based). Product name falls back to English when a Hindi/Marathi translation is missing so no row ever renders blank.
+- **Verified in preview** (Jameel, 2026-12-10, 3 published rate changes): header shows "आज के रेट में बदलाव" by default with Hindi product names "करेला / हल्की हरी मिर्च / खीरा"; switching to Marathi gives "आजचे दर बदल" / "कारले / मिरची हलकी हिरवी / काकडी"; switching to English gives the originals. S.No. "1 / 2 / 3" visible on each row; "Got it" button localises accordingly.
+
+### Dispatch Planning Exception Rules
+- **Backend `backend/routes/dispatch_planning.py`**:
+  - New collection `dispatch_exception_rules` (one doc per `rule_type`). Today supports `exact_as_indent` with a `retailer_ids` list.
+  - New endpoints: `GET /api/dispatch-planning/exception-rules` and `PUT /api/dispatch-planning/exception-rules` (admin/staff only; PUT filters to retailer_ids that still exist as role=retailer).
+  - `_run_auto_allocation` now accepts `exact_retailer_ids: set | None`. Exact retailers are sorted FIRST in `by_rej` (so they claim their indent before anyone else), then skipped by Step 3 round-robin extras and both Pass 2 phases. Net: they get exactly `min(indent_qty, stock)` and no more.
+  - `auto_allocate_dispatch_plan` loads the rule once per call and passes it to `_run_auto_allocation`, so every trigger path — line-item auto-allocate, top-level "Auto-Allocate All", or Save-triggered re-allocate — honours the rule automatically.
+- **Frontend `frontend/src/components/DispatchPlanning.jsx`**:
+  - New "Exception Rules" button before the search bar (testid `exception-rules-btn`) with a live amber badge showing how many retailers are currently in the rule.
+  - Two-panel modal: rule list (clickable card describing each rule) → rule editor (chips of current retailers with × remove, retailer search by shop / area / zone, checkbox list, Save).
+  - Retailer picker now reads `company_name` as the display label (shop name) with `name` / `email` as fallbacks, and filters by `role === 'retailer'` client-side.
+- **Verified in preview**:
+  - API: `PUT /exception-rules` with retailer_ids=[Jameel] → `GET /exception-rules` returns it ✓; `GET` after `PUT [] ` is back to empty ✓.
+  - End-to-end allocation test (`/dispatch-plans/auto-allocate`, 3 retailers, indents 10 / 5 / 5, stock pool 40, Jameel flagged exact):
+    - Bagwan (exact): indent 10 → planned **10** (no extras ✓).
+    - R2 (normal): indent 5 → planned **15** (5 indent + 10 extra ✓).
+    - R3 (normal): indent 5 → planned **15** (5 indent + 10 extra ✓).
+    - total_allocated 40 / pool 40 / unallocated 0 ✓.
+  - UI: ticked Jameel in the modal, Save → "Exception rules saved" toast; the toolbar button now shows a "1" amber badge; after cleanup the badge disappears. No live data left in a modified state.
+
 ## Recent (Dec 10, 2026) — Rate Changes: 15-day supply window, Select All, flicker alert
 - **User ask**:
   1. Rate Changes tab was listing products last supplied many days ago (e.g. Sweet Lime last sold 26 days back still showing on 11-Dec). Only show products supplied in the last **15 days**.

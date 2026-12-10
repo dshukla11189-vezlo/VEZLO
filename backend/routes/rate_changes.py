@@ -335,11 +335,29 @@ async def get_todays_rate_changes(
     current_user: dict = Depends(get_current_user),
 ):
     """Returns published rate changes for today (IST). Retailers/staff/admins
-    can call this. Empty list => 'No Rate Changes today'."""
+    can call this. Empty list => 'No Rate Changes today'.
+
+    Enriches each row with Hindi/Marathi product names from
+    `products.name_hi` / `products.name_mr` so the retailer-side modal can
+    render the same list in English, Hindi or Marathi (user ask, Dec 2026).
+    """
     from server import db
     ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
     today_ist = ist_now.strftime("%Y-%m-%d")
     rows = await db.rate_change_publications.find(
         {"date": today_ist}, {"_id": 0}
     ).sort([("category", 1), ("product_name", 1)]).to_list(1000)
+    if rows:
+        pids = list({r["product_id"] for r in rows if r.get("product_id")})
+        name_map = {}
+        async for p in db.products.find(
+            {"id": {"$in": pids}},
+            {"_id": 0, "id": 1, "name_hi": 1, "name_mr": 1},
+        ):
+            name_map[p["id"]] = {
+                "product_name_hi": p.get("name_hi") or "",
+                "product_name_mr": p.get("name_mr") or "",
+            }
+        for r in rows:
+            r.update(name_map.get(r.get("product_id"), {"product_name_hi": "", "product_name_mr": ""}))
     return {"date": today_ist, "count": len(rows), "changes": rows}

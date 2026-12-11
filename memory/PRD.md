@@ -1218,3 +1218,45 @@ Consistency test over 2026-11-15 → 2026-11-25 (11 days, 238 retailer
 headers) passes within ₹1 across every column.
 
 No rejection recording, invoicing or credit-note logic was touched.
+
+## Changelog — Dec 2026 (invoice print: restored "Credit Notes Adjusted" details table)
+`frontend/src/pages/admin/RetailerOrders.js → buildInvoiceBodyHtml`
+- Restores the Credit Notes Adjusted in this Invoice details table that
+  commit cad604a (2026-11-15) dropped.  Reference block mirrored from
+  `frontend/src/pages/retailer/Dashboard.js` ~line 2576 (which still
+  rendered the same table on the retailer-side invoice print).
+- Inserted immediately after the totals / FINAL PAYABLE section, before
+  the `amount-words-section`.  Only renders when
+  `invoice.credit_note_adjustments.length > 0 &&
+   invoice.total_credit_adjusted > 0`.
+- Reads **only** from the invoice document itself
+  (`credit_note_adjustments`, `total_credit_adjusted`).  No cross-lookup
+  into the `creditNotes` state — the old path left the block blank
+  whenever an adjustment pre-dated the current CN cache.
+- Groups by `original_invoice_number`, sorted ascending by
+  `rejection_date`.  Each group header shows rejection date + original
+  invoice number + group total; each row inside shows
+  `credit_note_number`, credit note date, source label
+  (`source === 'excess_payment'` → **Excess Payment**, else **Rejection**),
+  the adjustment amount, and the rejection_details mini-table
+  (product / qty / variant / reason / value).
+- The `<table class="print-page-wrapper">` wrapper with the per-page
+  `<thead>` / `<tfoot>` still carries the retailer + date + invoice
+  number on every printed page.  The Hindi / Marathi language
+  switch still flows through `getItemDisplayName` for product rows;
+  the CN labels stay in English (matches the retailer-side block).
+- Backend, DB and credit-note logic — unchanged.  No invoice is
+  regenerated or modified.
+
+Verified in preview (admin login, 29 Nov 2026):
+- **Single print** of `LAX-INV-29NOV2026-001` (16 CN adjustments across 5
+  original invoices) → print window write 47 KB, block present, footer
+  "Total Credit Adjusted: −₹525.30" present, all 16 CN numbers rendered,
+  grouped under the 5 original invoices (19/21/23/25/29 Nov).
+- **Bulk print** of all 19 invoices for Pune East 1 (Hadapsar) on 29 Nov
+  → single print window (262 KB), 19 `invoice-page` entries + 19 per-page
+  headers, **exactly 7** CN blocks rendered — one for each invoice that
+  has `total_credit_adjusted > 0` (OMX / NAM / MAY-002 / MAH-004 / ISH /
+  MAY-001 / JAY).  Each matches the DB counts (adj_count 2–10) and
+  amounts (₹96.90 – ₹374.00).  The other 12 invoices correctly skip
+  the block.

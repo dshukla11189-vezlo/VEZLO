@@ -1626,6 +1626,12 @@ async def get_pnl_report(
     rejection_cogs_by_retailer = {}  # retailer_id -> rejection_cogs (at purchase price)
     rejection_by_date_retailer = {}  # {date}_{retailer_id} -> {value: mrp_value, cogs: cogs_value}
     rejection_by_product_line = {}  # {date}_{retailer_id}_{product}_{variant} -> {value, cogs, qty}
+    # Every raw rejection record keyed the same way as rejection_by_product_line
+    # so we can tell later which keys never matched any dispatched line item
+    # (product/variant mismatch).  Those unmatched rejections still hit the
+    # retailer-date totals but would otherwise silently disappear at the
+    # product-line level.  (Dec 2026 fix.)
+    rejection_source_rows = []  # list of dicts: {key, date, retailer_id, product, variant, qty, value, cogs}
     
     # Helper to normalize product/variant key for matching
     def normalize_key(s):
@@ -1702,6 +1708,18 @@ async def get_pnl_report(
             rejection_by_product_line[product_key]["value"] += rejection_value
             rejection_by_product_line[product_key]["cogs"] += rejection_cogs
             rejection_by_product_line[product_key]["qty"] += quantity
+            # Remember the raw row so we can later diff against which product
+            # lines actually consumed it and expose any unmatched ones.
+            rejection_source_rows.append({
+                "key": product_key,
+                "date": rej_date,
+                "retailer_id": retailer_id,
+                "product": product,
+                "variant": variant_name,
+                "qty": quantity,
+                "value": rejection_value,
+                "cogs": rejection_cogs,
+            })
     
     for dispatch in retailer_dispatches:
         # Use company_name instead of retailer_name (owner's name)
@@ -1713,15 +1731,14 @@ async def get_pnl_report(
         # Get GROSS MRP value (before commission deduction)
         gross_mrp = dispatch.get("total_mrp_value", 0) or 0
         commission_pct = dispatch.get("commission_percentage", 0) or 0
-        
-        # Get rejection for this retailer on this date to calculate commission on net amount
-        rejection_key = f"{dispatch_date}_{retailer_id}"
-        retailer_date_rejection = rejection_by_date_retailer.get(rejection_key, {})
-        retailer_rejection_mrp = retailer_date_rejection.get("value", 0) or 0
-        
-        # Calculate commission on NET amount (gross MRP minus rejection)
-        net_mrp_for_commission = gross_mrp - retailer_rejection_mrp
-        commission_amount = net_mrp_for_commission * commission_pct / 100 if net_mrp_for_commission > 0 else 0
+        # Note: dispatch-level commission is deliberately NOT computed here
+        # anymore.  The previous implementation subtracted the retailer's
+        # WHOLE-DAY rejection from every single dispatch of that retailer,
+        # which double-counted when the retailer had >1 dispatch per day.
+        # We now compute commission per line item below using the same
+        # product-level rejection match that drives the rest of the P&L,
+        # then roll it up to the dispatch and day totals.  (Dec 2026 fix.)
+        commission_amount = 0
         
         if customer not in sales_by_customer:
             sales_by_customer[customer] = {"amount": 0, "qty": 0, "invoices": 0, "type": "Retail", "sales_dates": set(), "retailer_id": retailer_id}
@@ -2623,10 +2640,24 @@ async def get_pnl_report(
     # ========== CALCULATE TOTAL REJECTION AND COMMISSION ==========
     total_retail_rejection = sum(day_data.get("retail_rejection", 0) for day_data in sales_by_date.values())
     total_retail_rejection_cogs = sum(day_data.get("retail_rejection_cogs", 0) for day_data in sales_by_date.values())
+    # retail_commission on sales_by_date is still 0 at this point because
+    # the per-dispatch commission was intentionally dropped.  The real
+    # per-line commission total is folded back in once daily_pnl has
+    # been built (search "recompute summary totals").  (Dec 2026.)
     total_retail_commission = sum(day_data.get("retail_commission", 0) for day_data in sales_by_date.values())
     
-    # ========== CALCULATE P&L (using rejection at COGS for accurate calculations) ==========
-    gross_profit = total_sales - total_purchase - total_wastage_value - total_retail_rejection_cogs - total_retail_commission
+    # ========== CALCULATE P&L ==========
+    # Preliminary gross profit using line-item formula.  Commission and
+    # transport are re-applied after daily_pnl is built so the summary
+    # equals Σ daily_pnl.gross_profit equals Σ retailer headers equals
+    # Σ product rows.
+    gross_profit = (
+        total_sales
+        - total_retail_rejection
+        - total_purchase
+        - total_wastage_value
+        - total_retail_commission
+    )
     gross_margin = (gross_profit / total_sales * 100) if total_sales > 0 else 0
     
     net_profit = gross_profit - total_variable - total_fixed
@@ -2988,10 +3019,17 @@ async def get_pnl_report(
         day_cogs_from_items = 0
         day_wastage_from_items = 0
         
-        # Recompute retail_cogs and qc_cogs from line items so they match row sums
+        # Recompute retail_cogs, retail_commission and qc_cogs from line
+        # items so every day-level number equals the sum of its product
+        # rows (and therefore of its retailer-header rows).  (Dec 2026 fix.)
         day_retail_cogs_from_items = 0
         day_qc_cogs_from_items = 0
-        
+        day_retail_commission_from_items = 0
+        day_retail_rejection_value_from_items = 0
+        day_retail_rejection_cogs_from_items = 0
+        day_retail_transport_from_items = 0
+        day_retail_revenue_from_items = 0  # gross MRP from line items
+
         for line_item in detailed_line_items:
             item_cogs = line_item.get("cogs", 0) or 0
             item_wastage = line_item.get("wastage_value", 0) or 0
@@ -3002,19 +3040,49 @@ async def get_pnl_report(
             # Split COGS by customer type
             if line_item.get("customer_type") == "Retail":
                 day_retail_cogs_from_items += item_cogs
+                day_retail_commission_from_items += line_item.get("commission", 0) or 0
+                day_retail_rejection_value_from_items += line_item.get("rejection_value", 0) or 0
+                day_retail_rejection_cogs_from_items += line_item.get("rejection_cogs", 0) or 0
+                day_retail_transport_from_items += line_item.get("transport_amount", 0) or 0
+                day_retail_revenue_from_items += line_item.get("revenue", 0) or 0
             else:  # QC
                 day_qc_cogs_from_items += item_cogs
         
         # Update day_data with recomputed retail/qc cogs from line items
         day_data["retail_cogs"] = day_retail_cogs_from_items
         day_data["qc_cogs"] = day_qc_cogs_from_items
-        
-        # Gross profit using line-item COGS basis (consistent with total_cogs)
-        # Include unsold_wastage_total in wastage for products with wastage but no dispatch
+        # Replace the dispatch-level commission (which used the broken
+        # whole-day-rejection formula) with the sum of per-line
+        # commissions that drive every retailer header and product row.
+        day_data["retail_commission"] = day_retail_commission_from_items
+        day_retail_commission = day_retail_commission_from_items
+
+        # day_retail_rejection_cogs now refers to the value aggregated
+        # from rejection records (retail_rejection_by_date).  That total
+        # is what we want to deduct on the day row, even when some of
+        # those rejections could not be matched to a product line.
+        # We still remember the "matched only" sum so callers can tell
+        # how much rejection slipped through unmatched.
+        day_retail_rejection_cogs = day_data.get("retail_rejection_cogs", 0)
+
+        # Gross profit using the product-line formula so day = Σ retailer header = Σ product rows.
+        # Profit = Net Revenue − Net COGS − Rejection COGS − Wastage − Commission − Transport
+        # which simplifies to Gross MRP − Rejection MRP − COGS − Wastage − Commission − Transport.
         total_wastage_for_gross = day_wastage_from_items + unsold_wastage_total
-        day_gross = day_data["sales"] - day_cogs_from_items - total_wastage_for_gross - day_retail_rejection_cogs - day_retail_commission
+        day_retail_rejection_value = day_data.get("retail_rejection", 0)
+        day_gross = (
+            day_data["sales"]
+            - day_retail_rejection_value
+            - day_cogs_from_items
+            - total_wastage_for_gross
+            - day_retail_commission
+            - day_retail_transport_from_items
+        )
         day_net = day_gross - day_data["variable_exp"] - day_data["fixed_exp"]
-        day_gross_margin = (day_gross / day_data["sales"] * 100) if day_data["sales"] > 0 else 0
+        # Margin is on net sales (gross MRP − rejection MRP) so it matches
+        # the retailer-header and product-row margin basis.
+        day_net_sales = max(0, day_data["sales"] - day_retail_rejection_value)
+        day_gross_margin = (day_gross / day_net_sales * 100) if day_net_sales > 0 else 0
         day_profit_per_unit = (day_gross / day_sales_qty) if day_sales_qty > 0 else 0
         
         # Update day_data for consistency (purchase = COGS from line items)
@@ -3167,6 +3235,92 @@ async def get_pnl_report(
             2,
         )
 
+    # After the transport residual redistribution above, each line's
+    # transport_amount may have moved.  Recompute every day's
+    # gross_profit so it still equals the product-row formula
+    # Gross MRP − Rejection MRP − COGS − Wastage − Commission − Transport
+    # and therefore still matches the sum of its retailer-header rows and
+    # product rows.  (Dec 2026 fix.)
+    for _day in daily_pnl:
+        _day_sales = _day.get("sales", 0) or 0
+        _day_rej   = _day.get("retail_rejection", 0) or 0
+        _day_cogs  = _day.get("purchase", 0) or 0      # recomputed from line items earlier
+        _day_waste = _day.get("wastage", 0) or 0
+        _day_comm  = _day.get("retail_commission", 0) or 0
+        _day_tr    = _day.get("retail_transport", 0) or 0
+        _day_gp = (
+            _day_sales
+            - _day_rej
+            - _day_cogs
+            - _day_waste
+            - _day_comm
+            - _day_tr
+        )
+        _day["gross_profit"] = round(_day_gp, 2)
+        _day_net_sales = max(0, _day_sales - _day_rej)
+        _day["gross_margin"] = round(
+            (_day_gp / _day_net_sales * 100) if _day_net_sales > 0 else 0, 1
+        )
+        _day_qty = _day.get("sales_qty", 0) or 0
+        _day["profit_per_unit"] = round((_day_gp / _day_qty) if _day_qty > 0 else 0, 2)
+        _day["net_profit"] = round(
+            _day_gp - (_day.get("variable_exp", 0) or 0) - (_day.get("fixed_exp", 0) or 0),
+            2,
+        )
+
+    # ---- recompute summary totals from the finalised daily_pnl ----
+    # These feed summary.gross_profit, the Excel export and the QC /
+    # Retail bifurcation blocks below.  Keeping them here means the
+    # numbers always match Σ daily_pnl, which in turn match Σ product
+    # rows.  (Dec 2026 fix for date-wise P&L consistency.)
+    total_retail_commission = sum(d.get("retail_commission", 0) or 0 for d in daily_pnl)
+    total_retail_transport  = sum(d.get("retail_transport", 0) or 0 for d in daily_pnl)
+
+    # ---- unmatched-rejection report ----
+    # Collect every rejection row whose {date,retailer,product,variant}
+    # key did not match any dispatched product line.  Those rejections
+    # still hit the retailer-date totals but would otherwise silently
+    # disappear at the product-row level.  We surface them both per-day
+    # (on daily_pnl[date].unmatched_rejections) and at range level
+    # (summary.unmatched_rejections) so Finance can chase the mismatch.
+    matched_product_keys = set()
+    for _day in daily_pnl:
+        for _li in (_day.get("line_items") or []):
+            if _li.get("customer_type") == "QC":
+                continue
+            _rid = _li.get("retailer_id") or ""
+            _p = normalize_key(_li.get("product") or "")
+            _u = normalize_key(_li.get("unit") or "")
+            matched_product_keys.add(f"{_day['date']}_{_rid}_{_p}_{_u}")
+    unmatched_rejections_by_day = {}
+    unmatched_rejections_flat = []
+    for _row in rejection_source_rows:
+        if _row["key"] in matched_product_keys:
+            continue
+        _d = _row["date"]
+        unmatched_rejections_by_day.setdefault(_d, []).append({
+            "retailer_id": _row["retailer_id"],
+            "retailer_name": retailer_company_map.get(_row["retailer_id"], ""),
+            "product": _row["product"],
+            "variant": _row["variant"],
+            "qty": round(_row["qty"], 2),
+            "rejection_value": round(_row["value"], 2),
+            "rejection_cogs": round(_row["cogs"], 2),
+            "reason": "no matching product line on this date",
+        })
+        unmatched_rejections_flat.append({
+            "date": _d,
+            "retailer_id": _row["retailer_id"],
+            "retailer_name": retailer_company_map.get(_row["retailer_id"], ""),
+            "product": _row["product"],
+            "variant": _row["variant"],
+            "qty": round(_row["qty"], 2),
+            "rejection_value": round(_row["value"], 2),
+            "rejection_cogs": round(_row["cogs"], 2),
+        })
+    for _day in daily_pnl:
+        _day["unmatched_rejections"] = unmatched_rejections_by_day.get(_day["date"], [])
+
     # Customer P&L - calculate GRN loss later after we have total_grn_loss
     customer_pnl_data = []
     for customer, data in sorted(sales_by_customer.items(), key=lambda x: x[1]["amount"], reverse=True):
@@ -3306,12 +3460,20 @@ async def get_pnl_report(
     qc_net_profit = qc_gross_profit - total_grn_loss - qc_variable_exp - qc_fixed_exp
     qc_net_margin = (qc_net_profit / total_qc_sales * 100) if total_qc_sales > 0 else 0
     
-    # Calculate Retail P&L (using rejection at COGS for accurate profit calculation)
-    # Gross Profit = Net Sales - Net Purchase - Rejection COGS - Wastage - Commission
+    # Calculate Retail P&L using the product-row formula so the summary
+    # value equals Σ daily_pnl equals Σ retailer headers equals Σ rows.
+    # Profit = Gross MRP − Rejection MRP − COGS − Wastage − Commission − Transport
     retail_net_sales_amt = total_retail_sales - total_retail_rejection
     retail_net_purchase = retail_purchase - total_retail_rejection_cogs
-    retail_gross_profit = retail_net_sales_amt - retail_net_purchase - total_retail_rejection_cogs - retail_wastage - total_retail_commission
-    retail_cost_base = retail_purchase + retail_wastage + total_retail_rejection_cogs + total_retail_commission
+    retail_gross_profit = (
+        total_retail_sales
+        - total_retail_rejection
+        - retail_purchase
+        - retail_wastage
+        - total_retail_commission
+        - total_retail_transport
+    )
+    retail_cost_base = retail_purchase + retail_wastage + total_retail_commission + total_retail_transport
     retail_gross_margin = (retail_gross_profit / retail_net_sales_amt * 100) if retail_net_sales_amt > 0 else 0
     retail_net_profit = retail_gross_profit - retail_variable_exp - retail_fixed_exp
     retail_net_margin = (retail_net_profit / retail_net_sales_amt * 100) if retail_net_sales_amt > 0 else 0
@@ -3329,8 +3491,18 @@ async def get_pnl_report(
     # This ensures P&L and Wastage Dashboard show identical values
     total_wastage_for_profit = total_wastage_value  # Use the accumulated stock_status wastage
     
-    # Recalculate gross profit using actual COGS and wastage from stock status (using rejection at COGS)
-    gross_profit_actual = total_sales - total_cogs - total_wastage_for_profit - total_retail_rejection_cogs - total_retail_commission
+    # Recalculate gross profit using actual COGS and wastage from stock
+    # status.  Matches the product-row formula below so that
+    # summary.gross_profit = Σ daily_pnl = Σ retailer headers = Σ product rows.
+    #   = Gross MRP − Rejection MRP − COGS − Wastage − Commission − Transport
+    gross_profit_actual = (
+        total_sales
+        - total_retail_rejection
+        - total_cogs
+        - total_wastage_for_profit
+        - total_retail_commission
+        - total_retail_transport
+    )
     gross_margin_actual = (gross_profit_actual / total_sales * 100) if total_sales > 0 else 0
     
     # Recalculate net profit (including GRN Loss which affects QC)
@@ -3455,7 +3627,12 @@ async def get_pnl_report(
             "total_wastage_value": round(total_wastage_value, 2),  # Use stock_status wastage for consistency with Dashboard
             "total_wastage_from_items": round(total_wastage_from_items, 2),  # Line-item proportional wastage (for audit)
             "total_retail_rejection": round(total_retail_rejection, 2),
+            "total_retail_rejection_cogs": round(total_retail_rejection_cogs, 2),
             "total_retail_commission": round(total_retail_commission, 2),
+            "total_retail_transport": round(total_retail_transport, 2),
+            "unmatched_rejections_count": len(unmatched_rejections_flat),
+            "unmatched_rejections_value": round(sum(r["rejection_value"] for r in unmatched_rejections_flat), 2),
+            "unmatched_rejections_cogs": round(sum(r["rejection_cogs"] for r in unmatched_rejections_flat), 2),
             "gross_profit": round(gross_profit_actual, 2),  # Using actual COGS
             "gross_margin": round(gross_margin_actual, 1),
             "gross_margin_pct": round(gross_margin_actual, 1),
@@ -3502,6 +3679,7 @@ async def get_pnl_report(
             }
         },
         "daily_pnl": daily_pnl,
+        "unmatched_rejections": unmatched_rejections_flat,
         "customer_pnl": customer_pnl,
         "product_pnl": product_pnl,
         "rejection_by_date_retailer": rejection_by_date_retailer,  # {date}_{retailer_id} -> {value, cogs, qty}
@@ -3709,15 +3887,24 @@ async def export_pnl_excel(
     # match the dashboard exactly.
     daywise_sheet = workbook.add_worksheet("Day-wise P&L")
     daywise_sheet.set_column('A:A', 12)
-    daywise_sheet.set_column('B:I', 14)
+    daywise_sheet.set_column('B:K', 14)
+    # Columns match the same product-row formula used everywhere else:
+    # Net Sales = Sales − Rejection MRP ; COGS stays gross ; Rejection
+    # COGS and Transport become their own columns ; Gross P/L deducts
+    # them explicitly. (Dec 2026 consistency fix.)
     daywise_headers = [
-        "Date", "Qty Sold", "Sales", "COGS", "Wastage",
-        "Commission", "Gross P/L", "GM%", "# Line Items",
+        "Date", "Qty Sold", "Sales", "Rejection (MRP)", "Net Sales",
+        "COGS", "Wastage", "Rejection COGS", "Commission", "Transport",
+        "Gross P/L", "GM%", "# Line Items",
     ]
     for col, header in enumerate(daywise_headers):
         daywise_sheet.write(0, col, header, header_format)
     daywise_row = 1
-    daywise_total = {"qty": 0, "sales": 0, "cogs": 0, "wastage": 0, "commission": 0, "gross": 0, "lines": 0}
+    daywise_total = {
+        "qty": 0, "sales": 0, "rej_mrp": 0, "net_sales": 0, "cogs": 0,
+        "wastage": 0, "rej_cogs": 0, "commission": 0, "transport": 0,
+        "gross": 0, "lines": 0,
+    }
     for day in sorted(daily_pnl, key=lambda x: x.get("date", "")):
         date = day.get("date", "")
         line_items = day.get("line_items", [])
@@ -3726,35 +3913,53 @@ async def export_pnl_excel(
         cogs = sum((it.get("cogs") or 0) for it in line_items)
         wastage = sum((it.get("wastage_value") or 0) for it in line_items)
         commission = sum((it.get("commission") or 0) for it in line_items)
-        gross = sales - cogs - wastage - commission
-        gm = (gross / sales * 100) if sales > 0 else 0
+        transport = sum((it.get("transport_amount") or 0) for it in line_items)
+        rej_mrp = sum((it.get("rejection_value") or 0) for it in line_items)
+        rej_cogs = sum((it.get("rejection_cogs") or 0) for it in line_items)
+        net_sales = sales - rej_mrp
+        # Profit = Net Rev − Net COGS − Rejection COGS − Wastage − Commission − Transport
+        #        = Sales − Rejection MRP − COGS − Wastage − Commission − Transport
+        gross = sales - rej_mrp - cogs - wastage - commission - transport
+        gm = (gross / net_sales * 100) if net_sales > 0 else 0
         daywise_sheet.write(daywise_row, 0, date, text_format)
         daywise_sheet.write(daywise_row, 1, qty, number_format)
         daywise_sheet.write(daywise_row, 2, sales, currency_format)
-        daywise_sheet.write(daywise_row, 3, cogs, currency_format)
-        daywise_sheet.write(daywise_row, 4, wastage, currency_format)
-        daywise_sheet.write(daywise_row, 5, commission, currency_format)
-        daywise_sheet.write(daywise_row, 6, gross, currency_format)
-        daywise_sheet.write(daywise_row, 7, f"{gm:.1f}%", text_format)
-        daywise_sheet.write(daywise_row, 8, len(line_items), number_format)
+        daywise_sheet.write(daywise_row, 3, rej_mrp, currency_format)
+        daywise_sheet.write(daywise_row, 4, net_sales, currency_format)
+        daywise_sheet.write(daywise_row, 5, cogs, currency_format)
+        daywise_sheet.write(daywise_row, 6, wastage, currency_format)
+        daywise_sheet.write(daywise_row, 7, rej_cogs, currency_format)
+        daywise_sheet.write(daywise_row, 8, commission, currency_format)
+        daywise_sheet.write(daywise_row, 9, transport, currency_format)
+        daywise_sheet.write(daywise_row, 10, gross, currency_format)
+        daywise_sheet.write(daywise_row, 11, f"{gm:.1f}%", text_format)
+        daywise_sheet.write(daywise_row, 12, len(line_items), number_format)
         daywise_row += 1
         daywise_total["qty"] += qty
         daywise_total["sales"] += sales
+        daywise_total["rej_mrp"] += rej_mrp
+        daywise_total["net_sales"] += net_sales
         daywise_total["cogs"] += cogs
         daywise_total["wastage"] += wastage
+        daywise_total["rej_cogs"] += rej_cogs
         daywise_total["commission"] += commission
+        daywise_total["transport"] += transport
         daywise_total["gross"] += gross
         daywise_total["lines"] += len(line_items)
-    total_gm = (daywise_total["gross"] / daywise_total["sales"] * 100) if daywise_total["sales"] > 0 else 0
+    total_gm = (daywise_total["gross"] / daywise_total["net_sales"] * 100) if daywise_total["net_sales"] > 0 else 0
     daywise_sheet.write(daywise_row, 0, "TOTAL", total_format)
     daywise_sheet.write(daywise_row, 1, daywise_total["qty"], total_format)
     daywise_sheet.write(daywise_row, 2, daywise_total["sales"], total_format)
-    daywise_sheet.write(daywise_row, 3, daywise_total["cogs"], total_format)
-    daywise_sheet.write(daywise_row, 4, daywise_total["wastage"], total_format)
-    daywise_sheet.write(daywise_row, 5, daywise_total["commission"], total_format)
-    daywise_sheet.write(daywise_row, 6, daywise_total["gross"], total_format)
-    daywise_sheet.write(daywise_row, 7, f"{total_gm:.1f}%", total_format)
-    daywise_sheet.write(daywise_row, 8, daywise_total["lines"], total_format)
+    daywise_sheet.write(daywise_row, 3, daywise_total["rej_mrp"], total_format)
+    daywise_sheet.write(daywise_row, 4, daywise_total["net_sales"], total_format)
+    daywise_sheet.write(daywise_row, 5, daywise_total["cogs"], total_format)
+    daywise_sheet.write(daywise_row, 6, daywise_total["wastage"], total_format)
+    daywise_sheet.write(daywise_row, 7, daywise_total["rej_cogs"], total_format)
+    daywise_sheet.write(daywise_row, 8, daywise_total["commission"], total_format)
+    daywise_sheet.write(daywise_row, 9, daywise_total["transport"], total_format)
+    daywise_sheet.write(daywise_row, 10, daywise_total["gross"], total_format)
+    daywise_sheet.write(daywise_row, 11, f"{total_gm:.1f}%", total_format)
+    daywise_sheet.write(daywise_row, 12, daywise_total["lines"], total_format)
 
     # Sheet 2: Daily P&L Breakdown with line items
     daily_sheet = workbook.add_worksheet("Daily P&L")

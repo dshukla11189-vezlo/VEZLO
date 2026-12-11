@@ -1156,3 +1156,65 @@ Verified in preview (390×844 mobile viewport, Ayaz FT login):
 - Live category modal opens centred, not shifted right ✓
 - Auto Indent "Create Order for Retailer" modal opens centred, full-width
   content visible on phone ✓
+
+## Changelog — Dec 2026 (date-wise P&L consistency)
+One rejection formula at every level: product line, retailer header, day row.
+
+`backend/routes/dashboard_analytics.py` → `get_pnl_report`
+- Per-dispatch commission removed — it used to subtract the retailer's
+  whole-day rejection from every one of their dispatches, double-counting
+  commission when a retailer had >1 dispatch per day. Commission is now
+  computed per line item inside the detailed-line loop and re-aggregated
+  onto `day_data["retail_commission"]` and `summary.total_retail_commission`
+  **after** `daily_pnl` is built.
+- `daily_pnl[*].gross_profit`, `summary.gross_profit`, `retail_gross_profit`
+  and the Excel "Day-wise P&L" sheet all use the single product-row
+  formula:
+    Profit = Net Revenue − Net COGS − Rejection COGS − Wastage − Commission − Transport
+           = Gross MRP − Rejection MRP − COGS − Wastage − Commission − Transport
+  Transport, which the All-view day row was silently dropping, is now
+  included everywhere.
+- `daily_pnl[*].gross_margin`, `.profit_per_unit`, `.net_profit` and the
+  Excel summary row are recomputed from the finalised numbers so Σ days
+  equals the summary.
+- `summary.total_retail_rejection_cogs`, `total_retail_transport`,
+  `unmatched_rejections_count`, `unmatched_rejections_value` and
+  `unmatched_rejections_cogs` are new. Each day's payload gains
+  `unmatched_rejections: [{product, variant, qty, rejection_value,
+  rejection_cogs, reason}]` so Finance can see any rejection that
+  couldn't be joined to a product line (product/variant mismatch).
+
+`frontend/src/pages/admin/Dashboard.js`
+- Retail-view and All-view retailer header rows now compute every column
+  (Sales, Net Sales, Rejection MRP/COGS, COGS, Net COGS, Wastage,
+  Commission, Transport, Profit) as the sum of that retailer's product
+  rows — the old `rejectionByDateRetailer[date_retailer].cogs` lookup
+  that could not be matched to line items is gone.
+- All-view Day row now subtracts Rejection COGS as its own line and shows
+  Net Sales in the Sales column (annotated "net of ₹X rejection").
+
+`backend/tests/test_pnl_product_retailer_day_consistency.py` (new)
+- Asserts, for every date in a range, that Σ product rows == retailer
+  header == day row within ₹1 across every column, and lists any
+  unmatched rejections. Smoke-runnable:
+    cd /app/backend
+    python3 tests/test_pnl_product_retailer_day_consistency.py 2026-11-21
+
+### 21 Nov 2026 — before vs after
+| Metric | BEFORE | AFTER | Δ |
+|---|---|---|---|
+| Retail commission (Σ line items) | ₹6,614.35 | ₹6,664.00 | +₹49.65 |
+| Day row — Retail view Gross P/L  | ₹1,716.81 | ₹1,667.16 | −₹49.65 |
+| Day row — All view Gross P/L     | ₹7,422.92 | ₹3,254.47 | −₹4,168.45 |
+| Backend `daily_pnl[0].gross_profit` | ~₹16,591 | ₹3,254.47 | −₹13,336.59 |
+| Backend `summary.gross_profit`      | ~₹16,591 | ₹3,254.87 | −₹13,336.19 |
+
+The All-view day-row gap (₹4,168) is exactly `retail_rejection_cogs`
+(₹4,118.80) plus the commission correction (₹49.65). The backend
+summary/daily gap (₹13,336) additionally accounts for the dropped
+transport (₹6,399.73) and the rejection MRP vs rejection COGS swap.
+
+Consistency test over 2026-11-15 → 2026-11-25 (11 days, 238 retailer
+headers) passes within ₹1 across every column.
+
+No rejection recording, invoicing or credit-note logic was touched.

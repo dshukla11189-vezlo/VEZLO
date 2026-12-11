@@ -2431,7 +2431,14 @@ export default function AdminDashboard() {
                           const dayNetSales = Math.round(qcSales + retailNetSales);
                           const dayCommission = retailCommission;
                           const dayTransport = retailTransport;
-                          const dayGrossWithDeductions = Math.round(dayNetSales - dayPurchase - dayWastage - dayCommission - dayTransport);
+                          // All-view Day row = Σ retailer headers + QC (user ask, Dec 2026).
+                          // Profit = Day Net Sales − Day Net COGS − Rejection COGS − Wastage − Commission − Transport
+                          // The Rejection COGS deduction was previously missing here, which is
+                          // what made the All view appear to over-count profit by the day's
+                          // retail rejection COGS value.
+                          const dayGrossWithDeductions = Math.round(
+                            dayNetSales - dayPurchase - retailRejectionCOGS - dayWastage - dayCommission - dayTransport
+                          );
                           const dayMarginWithDeductions = dayNetSales > 0 ? (dayGrossWithDeductions / dayNetSales * 100) : 0;
                           
                           // Group by customer within each vertical
@@ -2702,20 +2709,30 @@ export default function AdminDashboard() {
                                 {expandedDates[day.date] && (
                                   <>
                                     {Object.entries(retailByCustomer).map(([customer, items]) => {
-                                      const custSales = items.reduce((sum, i) => sum + (i.revenue || 0), 0);
-                                      const custQty = items.reduce((sum, i) => sum + (i.supplied_qty || 0), 0);
-                                      const custPurchase = items.reduce((sum, i) => sum + (i.cogs || 0), 0);
-                                      const custWastage = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
-                                      const custCommission = items.reduce((sum, i) => sum + (i.commission || 0), 0);
-                                      // Per-customer transport = sum of items' transport_amount
-                                      // (populated by backend proportional-to-revenue allocation).
-                                      const custTransport = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
-                                      const custRetailerId = customerToRetailerId[customer] || '';
-                                      const rejectionKey = `${day.date}_${custRetailerId}`;
-                                      const custRejectionData = rejectionByDateRetailer[rejectionKey] || { cogs: 0, value: 0, qty: 0 };
-                                      const custRejection = Math.round(custRejectionData.cogs || 0);
-                                      const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission - custTransport);
-                                      const custMargin = custSales > 0 ? (custGross / custSales * 100) : 0;
+                                      // Retailer header rows now sum the retailer's product rows for
+                                      // every column (user ask, Dec 2026). Previously the rejection
+                                      // COGS came from rejection_by_date_retailer and was combined
+                                      // with gross revenue, which stopped the header from equalling
+                                      // Σ product rows whenever a rejection could not be matched to
+                                      // a dispatched line.
+                                      const custGrossSales   = items.reduce((sum, i) => sum + (i.revenue || 0), 0);
+                                      const custQty          = items.reduce((sum, i) => sum + (i.supplied_qty || 0), 0);
+                                      const custGrossCogs    = items.reduce((sum, i) => sum + (i.cogs || 0), 0);
+                                      const custWastage      = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
+                                      const custCommission   = items.reduce((sum, i) => sum + (i.commission || 0), 0);
+                                      const custTransport    = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
+                                      const custRejectionMRP = items.reduce((sum, i) => sum + (i.rejection_value || 0), 0);
+                                      const custRejectionCogs= items.reduce((sum, i) => sum + (i.rejection_cogs || 0), 0);
+                                      const custNetSales     = Math.max(0, custGrossSales - custRejectionMRP);
+                                      const custNetCogs      = Math.max(0, custGrossCogs - custRejectionCogs);
+                                      // Profit = Net Rev − Net COGS − Rejection COGS − Wastage − Commission − Transport
+                                      const custGross = Math.round(
+                                        custNetSales - custNetCogs - custRejectionCogs - custWastage - custCommission - custTransport
+                                      );
+                                      const custSales = custNetSales;      // alias so existing cells below stay compact
+                                      const custPurchase = custNetCogs;
+                                      const custRejection = Math.round(custRejectionCogs);
+                                      const custMargin = custNetSales > 0 ? (custGross / custNetSales * 100) : 0;
                                       const custProfitPerUnit = custQty > 0 ? (custGross / custQty) : 0;
                                       const custKey = `${day.date}_Retail_${customer}`;
                                       const sortedItems = [...items].sort((a, b) => (b.gross_margin || 0) - (a.gross_margin || 0));
@@ -2898,7 +2915,14 @@ export default function AdminDashboard() {
                                   {expandedDates[day.date] ? <ChevronDown size={14} className="text-gray-500" /> : <ChevronRight size={14} className="text-gray-500" />}
                                 </td>
                                 <td className="p-2 font-semibold text-gray-800">{formatDate(day.date)}</td>
-                                <td className="p-2 text-right text-green-600 font-medium">₹{day.sales.toLocaleString()}</td>
+                                <td className="p-2 text-right text-green-600 font-medium">
+                                  ₹{dayNetSales.toLocaleString()}
+                                  {retailRejectionMRP > 0 && (
+                                    <span className="ml-1 text-[9px] font-medium text-red-400">
+                                      net of ₹{retailRejectionMRP.toLocaleString()}
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="p-2 text-right text-gray-600">{day.sales_qty?.toLocaleString() || 0}</td>
                                 <td className="p-2 text-right text-gray-400">-</td>
                                 <td className="p-2 text-right text-orange-600">
@@ -3187,25 +3211,30 @@ export default function AdminDashboard() {
                                       
                                       {/* Level 3: Retail Customer Rows */}
                                       {expandedVerticals[`${day.date}_Retail`] && Object.entries(retailByCustomer).map(([customer, items]) => {
-                                        const custSales = items.reduce((sum, i) => sum + (i.revenue || 0), 0);
-                                        const custQty = items.reduce((sum, i) => sum + (i.supplied_qty || 0), 0);
-                                        const custPurchase = items.reduce((sum, i) => sum + (i.cogs || 0), 0);
-                                        const custWastage = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
-                                        // Commission is now tracked per item from backend - sum up item commissions
-                                        const custCommission = items.reduce((sum, i) => sum + (i.commission || 0), 0);
-                                        // Per-customer transport = sum of items' transport_amount (ALL view).
-                                        const custTransport = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
-                                        
-                                        // Get retailer_id from customerToRetailerId mapping (line_items don't have retailer_id)
-                                        const custRetailerId = customerToRetailerId[customer] || '';
-                                        // Look up EXACT rejection at COGS from the P&L API (already calculated at purchase price)
-                                        const rejectionKey = `${day.date}_${custRetailerId}`;
-                                        const custRejectionData = rejectionByDateRetailer[rejectionKey] || { cogs: 0, value: 0, qty: 0 };
-                                        // Use COGS value directly from backend (no conversion needed)
-                                        const custRejection = Math.round(custRejectionData.cogs || 0);
-                                        
-                                        const custGross = Math.round(custSales - custPurchase - custWastage - custRejection - custCommission - custTransport);
-                                        const custMargin = custSales > 0 ? (custGross / custSales * 100) : 0;
+                                        // Retailer header rows now sum the retailer's product rows for
+                                        // every column (user ask, Dec 2026). Previously the rejection
+                                        // COGS came from rejection_by_date_retailer and was combined
+                                        // with gross revenue, which stopped the header from equalling
+                                        // Σ product rows whenever a rejection could not be matched to
+                                        // a dispatched line.
+                                        const custGrossSales    = items.reduce((sum, i) => sum + (i.revenue || 0), 0);
+                                        const custQty           = items.reduce((sum, i) => sum + (i.supplied_qty || 0), 0);
+                                        const custGrossCogs     = items.reduce((sum, i) => sum + (i.cogs || 0), 0);
+                                        const custWastage       = items.reduce((sum, i) => sum + (i.wastage_value || 0), 0);
+                                        const custCommission    = items.reduce((sum, i) => sum + (i.commission || 0), 0);
+                                        const custTransport     = items.reduce((sum, i) => sum + (i.transport_amount || 0), 0);
+                                        const custRejectionMRP  = items.reduce((sum, i) => sum + (i.rejection_value || 0), 0);
+                                        const custRejectionCogs = items.reduce((sum, i) => sum + (i.rejection_cogs || 0), 0);
+                                        const custNetSales      = Math.max(0, custGrossSales - custRejectionMRP);
+                                        const custNetCogs       = Math.max(0, custGrossCogs - custRejectionCogs);
+                                        // Profit = Net Rev − Net COGS − Rejection COGS − Wastage − Commission − Transport
+                                        const custGross = Math.round(
+                                          custNetSales - custNetCogs - custRejectionCogs - custWastage - custCommission - custTransport
+                                        );
+                                        const custSales = custNetSales;     // aliases so the rendering cells below stay compact
+                                        const custPurchase = custNetCogs;
+                                        const custRejection = Math.round(custRejectionCogs);
+                                        const custMargin = custNetSales > 0 ? (custGross / custNetSales * 100) : 0;
                                         const custProfitPerUnit = custQty > 0 ? (custGross / custQty) : 0;
                                         const custKey = `${day.date}_Retail_${customer}`;
                                         

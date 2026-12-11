@@ -1622,3 +1622,106 @@ async def record_field_team_closing(
         "variant_rows_written": len(saved_items),
         "skipped": skipped,
     }
+
+
+@router.get("/field-team/org-indents-summary")
+async def get_org_indents_summary(
+    date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+):
+    """Org-wide indents for the field-team dashboard "All Zones" cards
+    (user ask, Dec 2026). A field-team user's own top-3 cards still only
+    include their assigned retailers; these new cards need to span every
+    zone, so this endpoint is role-gated to field_team / staff / admin and
+    returns rows pre-enriched with the retailer's zone, area and the
+    "created by" badge the admin panel shows.
+
+    Query: `date` (single day, IST) OR `start_date` + `end_date`.
+    """
+    if current_user.get("role") not in ("admin", "staff", "field_team"):
+        raise HTTPException(status_code=403, detail="Field team / staff / admin only")
+
+    if date and not (start_date or end_date):
+        start_date = date
+        end_date = date
+    if not start_date or not end_date:
+        raise HTTPException(status_code=400, detail="date or (start_date & end_date) required")
+
+    query = {
+        "indent_date": {
+            "$gte": start_date[:10],
+            "$lte": end_date[:10] + "T23:59:59.999999",
+        }
+    }
+    indents = await db.retailer_indents.find(query, {"_id": 0}).sort("indent_date", -1).to_list(5000)
+
+    # Enrich each indent with zone / area / shop name and a compact
+    # qty total. One users lookup for all retailer_ids in the result.
+    retailer_ids = list({i.get("retailer_id") for i in indents if i.get("retailer_id")})
+    users_map = {}
+    if retailer_ids:
+        async for u in db.users.find(
+            {"id": {"$in": retailer_ids}},
+            {"_id": 0, "id": 1, "name": 1, "company_name": 1, "zone": 1, "area": 1},
+        ):
+            users_map[u["id"]] = u
+
+    rows = []
+    for ind in indents:
+        rid = ind.get("retailer_id")
+        u = users_map.get(rid, {}) or {}
+        items = ind.get("items") or []
+        total_qty = sum(float(it.get("quantity") or it.get("indent_qty") or 0) for it in items)
+        rows.append({
+            "id": ind.get("id"),
+            "retailer_id": rid,
+            "retailer_name": u.get("company_name") or ind.get("retailer_name") or u.get("name") or "",
+            "zone": (u.get("zone") or "").strip() or "Unassigned",
+            "area": u.get("area") or "",
+            "indent_date": ind.get("indent_date"),
+            "status": ind.get("status"),
+            "items_count": len(items),
+            "total_qty": round(total_qty, 2),
+            # Same shape the admin panel uses so the frontend can reuse the
+            # existing badge rendering without a second schema.
+            "created_by_role": ind.get("created_by_role"),
+            "created_by_retailer": bool(ind.get("created_by_retailer")),
+            "created_by_field_team": bool(ind.get("created_by_field_team")),
+            "is_auto_generated": bool(ind.get("is_auto_generated")),
+            "generated_by": ind.get("generated_by"),
+            "generated_by_name": ind.get("generated_by_name"),
+            "generation_basis": ind.get("generation_basis"),
+        })
+
+    # Group by zone for a quick summary header in the response, retailers
+    # count inside each zone (unique retailer_id), qty total.
+    by_zone: dict[str, dict] = {}
+    for r in rows:
+        z = r["zone"]
+        g = by_zone.setdefault(z, {"zone": z, "indent_count": 0, "total_qty": 0.0, "retailer_ids": set()})
+        g["indent_count"] += 1
+        g["total_qty"] += r["total_qty"]
+        g["retailer_ids"].add(r["retailer_id"])
+    zone_summary = []
+    for g in by_zone.values():
+        n_ret = len(g["retailer_ids"]) or 1
+        zone_summary.append({
+            "zone": g["zone"],
+            "indent_count": g["indent_count"],
+            "total_qty": round(g["total_qty"], 2),
+            "retailer_count": len(g["retailer_ids"]),
+            "avg_qty_per_retailer": round(g["total_qty"] / n_ret, 2),
+        })
+    zone_summary.sort(key=lambda x: (x["zone"] == "Unassigned", x["zone"]))
+
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "total_indents": len(rows),
+        "total_qty": round(sum(r["total_qty"] for r in rows), 2),
+        "unique_retailers": len({r["retailer_id"] for r in rows}),
+        "zone_summary": zone_summary,
+        "indents": rows,
+    }

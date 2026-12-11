@@ -1,5 +1,25 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 11, 2026) — Field team: "All Zones" indent cards + zone-split modal
+- **User ask**:
+  1. Any field-team agent should be able to see indent status across other zones.
+  2. Below the existing Yesterday / Today / Tomorrow cards, add 3 more cards whose click opens the complete data split zone-wise with the "created by" badge (like the admin panel).
+  3. Make the pop-up mobile-compact (fit a phone, no horizontal scroll) and show who generated each order (Retailer / Field Team / Admin / Auto) using the same badge pattern used elsewhere.
+  4. Zones collapsed by default.
+  5. The zone header carries indent count, qty total, and avg/retailer.
+- **Backend `backend/routes/field_team.py`**: new `GET /api/field-team/org-indents-summary` (admin / staff / field_team only). Accepts either `date` or `start_date` + `end_date`. Returns org-wide `retailer_indents` enriched with the retailer's zone / area / shop name, per-row `total_qty` + `items_count`, and the admin-shape "created by" fields (`created_by_role`, `created_by_retailer`, `created_by_field_team`, `is_auto_generated`, `generated_by`, `generated_by_name`, `generation_basis`). Also returns a pre-computed `zone_summary` (indent_count / total_qty / retailer_count / avg_qty_per_retailer per zone) so the modal renders instantly.
+- **Frontend `frontend/src/pages/field_team/Dashboard.js`**:
+  - New state `orgIndents` / `orgZoneSummary` / `orgIndentsLoading` and a single `loadOrgIndents()` call on mount that pulls yesterday → tomorrow in one shot.
+  - Derived `orgIndentStats` (per-day totals) and `orgZonesForModal` (collapsed-safe zone grouping with count / qty / unique retailers / avg qty per retailer).
+  - 3 new cards below the existing top-3 (testids `ft-allzones-card-yesterday|today|tomorrow`), each showing "N indents · X qty" and a "Zone split" button (testid `view-allzones-{k}-btn`).
+  - Mobile-first modal (testid `allzones-indents-modal`): fills the bottom on phones, caps at `sm:max-w-xl` on tablet+, header with emerald bar + mode tabs (Yes/Tod/Tom) + close. Zone headers are collapsible (chevron right → chevron down), collapsed by default. Each zone header carries "N indents · X qty · avg Y/ret". Expanded rows show shop + area + the same badge palette the admin panel uses (Retailer blue, Field Team teal, Auto purple, Admin rose).
+- **Verified in preview** (mobile viewport 390×844, field-team login `gauravkangiri@gmail.com`, 4 seeded test indents across 2 zones + 4 creator types):
+  - "All Zones · Today" card: 4 indents · 70 qty ✓.
+  - Modal header: "All Zones · Today — 4 indents · 70 qty · 2 zones".
+  - Collapsed state: 2 zone rows "Pune East 1 (Hadapsar) — 1 indents · 10 qty · avg 10/ret", "Pune West (Baner) — 3 indents · 60 qty · avg 20/ret" ✓.
+  - Expanded state: Sham SM → **Retailer**, MG Mart → **Auto (Gaurav Kangiri)**, Bagwan → **Admin**, Welcome Supermart → **Field Team (Gaurav Kangiri)** — all 4 badges render in their admin-matching colours ✓.
+  - Seed data deleted post-verification; no live data left modified.
+
 ## Recent (Dec 10, 2026) — Rate modal languages + Dispatch Planning exception rules
 - **User ask (A)**: the Today's Rate Changes modal needs an English / Hindi / Marathi toggle (default Hindi) and an S.No. column.
 - **User ask (B)**: Dispatch Planning needs an "Exception Rules" button before the search bar. First rule = "Assign Exactly as per Indent. No Extra Quantity"; admin can search/add/remove retailers, save, and from then on every auto-allocate run (line-item, all-products, or save-triggered) must serve those retailers first with exactly their indent qty, then auto-allocate the leftover to everyone else.

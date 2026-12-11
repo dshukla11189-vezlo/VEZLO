@@ -9,7 +9,7 @@ import { Input } from '../../components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { 
   Users, TrendingUp, AlertTriangle, IndianRupee, 
-  ChevronDown, ChevronUp, RefreshCw, Eye, Plus, 
+  ChevronDown, ChevronUp, ChevronRight, RefreshCw, Eye, Plus, 
   ShoppingCart, Calendar, X, Search, Menu, LogOut, User,
   DollarSign, Home, Truck, FileText, CreditCard, ClipboardList,
   ChevronLeft, Pencil, Trash2, Check, Package, UserPlus, UserCheck, Activity, UserX, Clock, Zap, Ticket, History
@@ -54,6 +54,17 @@ export default function FieldTeamDashboard() {
   
   // All indents for stats
   const [allIndents, setAllIndents] = useState([]);
+
+  // Org-wide indents (all zones) for the "All Zones" Yesterday / Today /
+  // Tomorrow cards and their zone-wise split modal (user ask, Dec 2026).
+  // Separate state from `allIndents` because that is scoped to the field
+  // team's own assigned retailers and drives the top-3 cards.
+  const [orgIndents, setOrgIndents] = useState([]);           // flat array
+  const [orgZoneSummary, setOrgZoneSummary] = useState([]);   // precomputed
+  const [orgIndentsLoading, setOrgIndentsLoading] = useState(false);
+  const [showOrgIndentsModal, setShowOrgIndentsModal] = useState(false);
+  const [orgIndentsModalMode, setOrgIndentsModalMode] = useState('today'); // 'yesterday' | 'today' | 'tomorrow'
+  const [orgZoneExpanded, setOrgZoneExpanded] = useState({});
   
   // Cumulative data for graphs
   const [allDispatches, setAllDispatches] = useState([]);
@@ -925,6 +936,89 @@ export default function FieldTeamDashboard() {
       rejectionPct: totalGross > 0 ? (totalRejections / totalGross * 100) : 0
     };
   }, [chartData, allDispatches]);
+
+  // Load org-wide indents spanning yesterday → tomorrow in a single call.
+  // The response is already enriched with zone/area/retailer_name + the
+  // "created by" badge fields, so the modal renders without further fetches.
+  const loadOrgIndents = useCallback(async () => {
+    const today = getISTDate();
+    const tomorrow = getISTTomorrow();
+    const yesterday = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      return d.toISOString().split('T')[0];
+    })();
+    setOrgIndentsLoading(true);
+    try {
+      const res = await api.get('/api/field-team/org-indents-summary', {
+        params: { start_date: yesterday, end_date: tomorrow },
+      });
+      setOrgIndents(res.data?.indents || []);
+      setOrgZoneSummary(res.data?.zone_summary || []);
+    } catch (err) {
+      console.error('Failed to load org indents', err);
+    } finally {
+      setOrgIndentsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadOrgIndents(); }, [loadOrgIndents]);
+
+  // Totals per date for the three "All Zones" cards. Derived from
+  // `orgIndents` so the cards stay in sync with the modal without an
+  // extra round-trip.
+  const orgIndentStats = useMemo(() => {
+    const today = getISTDate();
+    const tomorrow = getISTTomorrow();
+    const yesterday = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 1);
+      return d.toISOString().split('T')[0];
+    })();
+    const bucket = (dateStr) => {
+      const rows = orgIndents.filter(r => (r.indent_date || '').split('T')[0] === dateStr);
+      return {
+        count: rows.length,
+        qty: rows.reduce((s, r) => s + (r.total_qty || 0), 0),
+        rows,
+      };
+    };
+    return {
+      yesterday: { date: yesterday, ...bucket(yesterday) },
+      today:     { date: today,     ...bucket(today) },
+      tomorrow:  { date: tomorrow,  ...bucket(tomorrow) },
+    };
+  }, [orgIndents]);
+
+  // Zone grouping for the currently-selected day in the "All Zones" modal.
+  // Each zone carries: indent_count / total_qty / unique retailers / avg
+  // qty per retailer — this is what the collapsed zone header shows.
+  const orgZonesForModal = useMemo(() => {
+    const day = orgIndentStats[orgIndentsModalMode];
+    if (!day) return [];
+    const map = new Map();
+    for (const r of day.rows) {
+      const z = r.zone || 'Unassigned';
+      if (!map.has(z)) map.set(z, { zone: z, rows: [], retailerIds: new Set() });
+      const g = map.get(z);
+      g.rows.push(r);
+      if (r.retailer_id) g.retailerIds.add(r.retailer_id);
+    }
+    return Array.from(map.values())
+      .map(g => ({
+        zone: g.zone,
+        rows: g.rows.sort((a, b) => (b.total_qty || 0) - (a.total_qty || 0)),
+        indent_count: g.rows.length,
+        total_qty: g.rows.reduce((s, r) => s + (r.total_qty || 0), 0),
+        retailer_count: g.retailerIds.size,
+        avg_qty_per_retailer: g.retailerIds.size ? (g.rows.reduce((s, r) => s + (r.total_qty || 0), 0) / g.retailerIds.size) : 0,
+      }))
+      .sort((a, b) => {
+        if (a.zone === 'Unassigned') return 1;
+        if (b.zone === 'Unassigned') return -1;
+        return a.zone.localeCompare(b.zone);
+      });
+  }, [orgIndentStats, orgIndentsModalMode]);
 
   // Indent stats for Today and Tomorrow
   const indentStats = useMemo(() => {
@@ -1821,6 +1915,48 @@ export default function FieldTeamDashboard() {
                 </Button>
               </div>
             </div>
+          </div>
+
+          {/* All-Zones Indent Cards (user ask, Dec 2026) — same 3 dates but
+              org-wide. Clicking any opens a zone-grouped, collapsed-by-
+              default modal mirroring the admin "Indents by Zone" view. */}
+          <div className="grid grid-cols-3 gap-2 mb-4">
+            {[
+              { k: 'yesterday', label: `All Zones · Yesterday (${(() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); })()})`, border: 'border-slate-200', bg: 'bg-slate-50', text: 'text-slate-600' },
+              { k: 'today',     label: `All Zones · Today (${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})`,                                                                              border: 'border-emerald-200', bg: 'bg-emerald-50', text: 'text-emerald-700' },
+              { k: 'tomorrow',  label: `All Zones · Tomorrow (${(() => { const d = new Date(); d.setDate(d.getDate() + 1); return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }); })()})`,         border: 'border-indigo-200', bg: 'bg-indigo-50', text: 'text-indigo-700' },
+            ].map(c => {
+              const s = orgIndentStats[c.k] || { count: 0, qty: 0 };
+              return (
+                <div
+                  key={c.k}
+                  className={`rounded-lg border p-2 ${c.border} ${c.bg}`}
+                  data-testid={`ft-allzones-card-${c.k}`}
+                >
+                  <div className={`flex items-center gap-1 text-[10px] font-semibold ${c.text} leading-tight`}>
+                    <Package size={11} />
+                    <span className="truncate">{c.label}</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-gray-700">
+                    <div><span className="font-semibold">{s.count}</span> indents · <span className="font-semibold">{Math.round(s.qty)}</span> qty</div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setOrgIndentsModalMode(c.k);
+                      setOrgZoneExpanded({});          // collapsed by default
+                      setShowOrgIndentsModal(true);
+                    }}
+                    className={`h-6 text-[10px] mt-2 w-full ${c.border} ${c.text} hover:opacity-90`}
+                    data-testid={`view-allzones-${c.k}-btn`}
+                  >
+                    <Eye size={11} className="mr-1" />
+                    Zone split
+                  </Button>
+                </div>
+              );
+            })}
           </div>
 
           {/* Summary Cards Row */}
@@ -3877,6 +4013,119 @@ export default function FieldTeamDashboard() {
             )}
           </DialogContent>
         </Dialog>
+
+        {/* All-Zones Indents Modal (user ask, Dec 2026) — mobile-compact:
+            fills the screen on phones, zones collapsed by default, each
+            zone header carries indent count + qty + avg/retailer, and
+            every row shows who generated it (retailer / field team /
+            auto / admin). */}
+        {showOrgIndentsModal && (
+          <div
+            className="fixed inset-0 z-[80] bg-black/60 flex items-end sm:items-center justify-center"
+            onClick={() => setShowOrgIndentsModal(false)}
+            data-testid="allzones-indents-modal"
+          >
+            <div
+              className="bg-white w-full sm:max-w-xl rounded-t-xl sm:rounded-xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-emerald-600 px-4 py-2.5 flex items-center justify-between">
+                <div className="min-w-0">
+                  <div className="text-white text-xs font-semibold capitalize">
+                    All Zones · {orgIndentsModalMode}
+                  </div>
+                  <div className="text-white/80 text-[10px]">
+                    {(() => {
+                      const s = orgIndentStats[orgIndentsModalMode] || { count: 0, qty: 0 };
+                      return `${s.count} indents · ${Math.round(s.qty)} qty · ${orgZonesForModal.length} zone${orgZonesForModal.length === 1 ? '' : 's'}`;
+                    })()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {['yesterday', 'today', 'tomorrow'].map(m => (
+                    <button
+                      key={m}
+                      onClick={() => { setOrgIndentsModalMode(m); setOrgZoneExpanded({}); }}
+                      className={`px-2 py-0.5 text-[10px] font-semibold rounded capitalize ${orgIndentsModalMode === m ? 'bg-white text-emerald-700' : 'text-white/80 hover:text-white'}`}
+                      data-testid={`allzones-modal-tab-${m}`}
+                    >
+                      {m.slice(0, 3)}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => setShowOrgIndentsModal(false)}
+                    className="ml-2 text-white/90 hover:text-white text-lg leading-none"
+                    data-testid="allzones-modal-close"
+                  >×</button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto">
+                {orgIndentsLoading && <p className="p-5 text-center text-xs text-gray-500">Loading…</p>}
+                {!orgIndentsLoading && orgZonesForModal.length === 0 && (
+                  <p className="p-6 text-center text-xs text-gray-500">No indents on this date.</p>
+                )}
+                {!orgIndentsLoading && orgZonesForModal.map(z => {
+                  const open = !!orgZoneExpanded[z.zone];
+                  return (
+                    <div key={z.zone} className="border-b last:border-b-0" data-testid={`allzones-zone-${z.zone}`}>
+                      <button
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 bg-gray-50 hover:bg-gray-100 text-left"
+                        onClick={() => setOrgZoneExpanded(p => ({ ...p, [z.zone]: !p[z.zone] }))}
+                        data-testid={`allzones-zone-toggle-${z.zone}`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          <span className="text-xs font-semibold text-gray-900 truncate">{z.zone}</span>
+                        </div>
+                        <div className="text-[10px] text-gray-700 shrink-0 text-right">
+                          <span className="font-semibold">{z.indent_count}</span> indents ·{' '}
+                          <span className="font-semibold">{Math.round(z.total_qty)}</span> qty ·{' '}
+                          avg <span className="font-semibold">{Math.round(z.avg_qty_per_retailer)}</span>/ret
+                        </div>
+                      </button>
+                      {open && (
+                        <div className="divide-y">
+                          {z.rows.map(r => {
+                            // Match admin panel "generated by" badges
+                            let badge = null;
+                            if (r.created_by_retailer) {
+                              badge = { cls: 'bg-blue-100 text-blue-700', label: 'Retailer' };
+                            } else if (r.is_auto_generated) {
+                              badge = { cls: 'bg-purple-100 text-purple-700', label: `Auto${r.generated_by === 'Field Team' ? ` (${r.generated_by_name || 'FT'})` : ''}` };
+                            } else if (r.created_by_field_team || r.generated_by === 'Field Team') {
+                              badge = { cls: 'bg-teal-100 text-teal-700', label: `Field Team${r.generated_by_name ? ` (${r.generated_by_name})` : ''}` };
+                            } else if (r.created_by_role === 'admin' || r.created_by_role === 'staff') {
+                              badge = { cls: 'bg-rose-100 text-rose-700', label: 'Admin' };
+                            }
+                            return (
+                              <div key={r.id} className="px-3 py-2" data-testid={`allzones-indent-row-${r.id}`}>
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-[11px] font-medium text-gray-900 truncate">{r.retailer_name}</p>
+                                    {r.area && <p className="text-[10px] text-gray-500 truncate">{r.area}</p>}
+                                    {badge && (
+                                      <span className={`inline-block mt-0.5 px-1.5 py-0 rounded text-[9px] font-medium ${badge.cls}`}>
+                                        {badge.label}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <p className="text-[11px] font-semibold text-gray-900">{Math.round(r.total_qty)} qty</p>
+                                    <p className="text-[10px] text-gray-500">{r.items_count} item{r.items_count === 1 ? '' : 's'}</p>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </Layout>
   );

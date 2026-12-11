@@ -3,6 +3,16 @@
   background-color: #F9FAFB;
 }
 
+/* Horizontal scrollable rows (e.g. field-team mobile action bar) without
+   showing a scrollbar strip under the buttons. */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .login-container {
   min-height: 100vh;
   display: flex;
@@ -242,6 +252,10 @@
   .main-content {
     margin-left: 0;
     margin-top: 48px;
+    /* Prevent any wide inner block from forcing horizontal scroll on the
+       body, which used to pull Radix dialogs off-centre on phones. */
+    max-width: 100vw;
+    overflow-x: hidden;
   }
   
   .mobile-header {

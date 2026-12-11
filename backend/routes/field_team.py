@@ -210,6 +210,11 @@ async def get_field_team_portfolio_summary(
         retailer_outstanding = 0
         retailer_immediately_payable = 0
         retailer_overdue = 0
+        # Collect per-invoice pending so we can compute the new
+        # "Payable Now (excluding latest)" + "Total Overdue" numbers that
+        # the field-team cards on mobile now show (user ask, Dec 2026).
+        # Each entry: (date_obj, pending_amount).
+        pending_invoice_rows = []
         
         for inv in invoices_by_retailer.get(rid, []):
             # Parse invoice date
@@ -239,6 +244,7 @@ async def get_field_team_portfolio_summary(
                 continue
             
             retailer_outstanding += pending_amount
+            pending_invoice_rows.append((inv_date_obj, pending_amount))
             
             # Calculate days since invoice
             days_since = (today - inv_date_obj).days
@@ -268,6 +274,23 @@ async def get_field_team_portfolio_summary(
         total_outstanding += retailer_outstanding
         total_immediately_payable += retailer_immediately_payable
         total_overdue += retailer_overdue
+
+        # New card-level numbers for the field-team retailer card:
+        #   Total Overdue = sum + count of ALL pending invoices
+        #   Payable Now   = sum + count of all pending invoices EXCEPT the
+        #                   most recent one (latest invoice is still "fresh"
+        #                   and should not be chased yet).
+        total_overdue_amount = round(sum(p for _, p in pending_invoice_rows), 2)
+        total_overdue_count = len(pending_invoice_rows)
+        if total_overdue_count > 0:
+            # Sort by date desc; the first row is the "latest" invoice.
+            pending_invoice_rows.sort(key=lambda r: r[0], reverse=True)
+            payable_rows = pending_invoice_rows[1:]
+            payable_now_amount = round(sum(p for _, p in payable_rows), 2)
+            payable_now_count = len(payable_rows)
+        else:
+            payable_now_amount = 0.0
+            payable_now_count = 0
         
         retailer_summaries.append({
             "retailer_id": rid,
@@ -278,6 +301,11 @@ async def get_field_team_portfolio_summary(
             "outstanding": round(retailer_outstanding, 2),
             "immediately_payable": round(retailer_immediately_payable, 2),
             "overdue": round(retailer_overdue, 2),
+            # New per-card fields (sum + count).
+            "payable_now_amount": payable_now_amount,
+            "payable_now_count": payable_now_count,
+            "total_overdue_amount": total_overdue_amount,
+            "total_overdue_count": total_overdue_count,
             "pending_indents": indents_by_retailer.get(rid, 0),
             "today_dispatches": dispatches_by_retailer.get(rid, {}).get("count", 0),
             "today_dispatch_value": round(dispatches_by_retailer.get(rid, {}).get("value", 0), 2),

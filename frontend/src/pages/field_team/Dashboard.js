@@ -1758,35 +1758,41 @@ export default function FieldTeamDashboard() {
         </div>
 
         {/* Main Content */}
-        <div className="min-h-screen">
-          {/* Header */}
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-4">
+        <div className="min-h-screen overflow-x-hidden">
+          {/* Header
+              Mobile layout (user ask, Dec 2026): the 5 action buttons used
+              to overflow the right edge, so we now stack Welcome on row 1
+              and all buttons on row 2 (full-width). On sm+ we fall back to
+              a single row with Welcome left / buttons right, like before. */}
+          <div className="mb-4 sm:mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2 sm:gap-4 min-w-0">
               <Button 
                 variant="outline" 
                 size="sm" 
                 onClick={() => setSideMenuOpen(true)}
-                className="p-2"
+                className="p-2 flex-shrink-0"
                 data-testid="hamburger-menu-btn"
               >
-                <Menu size={24} />
+                <Menu size={20} />
               </Button>
-              <h1 className="text-xl md:text-2xl font-bold text-gray-900">
+              <h1 className="text-base sm:text-xl md:text-2xl font-bold text-gray-900 truncate">
                 Welcome, {currentUser?.name || 'Field Team'}
               </h1>
             </div>
-            <div className="flex items-center gap-2">
+            {/* On mobile these sit on their own row, scrolling horizontally
+                if needed so every action stays reachable without scroll. */}
+            <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:overflow-visible -mx-1 px-1 sm:mx-0 sm:px-0 sm:justify-end flex-shrink-0">
               <Button
                 size="sm"
                 variant="outline"
-                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50 px-2 sm:px-3 flex-shrink-0"
                 onClick={() => setShowTodayClosingsModal(true)}
                 data-testid="view-today-closings-btn"
               >
-                <ClipboardList className="w-4 h-4 mr-1" />
-                Today's Closings
+                <ClipboardList className="w-4 h-4 sm:mr-1" />
+                <span className="hidden sm:inline">Today's Closings</span>
                 <span
-                  className="ml-1.5 inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold"
+                  className="ml-1 sm:ml-1.5 inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold"
                   data-testid="today-closings-count"
                 >
                   {closingsDoneIds.length}/{assignedRetailers.length}
@@ -1795,31 +1801,31 @@ export default function FieldTeamDashboard() {
               <Button
                 size="sm"
                 variant="outline"
-                className="border-red-300 text-red-700 hover:bg-red-50"
+                className="border-red-300 text-red-700 hover:bg-red-50 px-2 sm:px-3 flex-shrink-0"
                 onClick={() => setShowTodayRejectionsModal(true)}
                 data-testid="view-today-rejections-btn"
               >
-                <Eye className="w-4 h-4 mr-1" />
-                Today's Rejections
+                <Eye className="w-4 h-4 sm:mr-1" />
+                <span className="hidden sm:inline">Today's Rejections</span>
               </Button>
               <Button
                 size="sm"
-                className="bg-red-600 hover:bg-red-700 text-white"
+                className="bg-red-600 hover:bg-red-700 text-white px-2 sm:px-3 flex-shrink-0"
                 onClick={() => setShowRejectionModal(true)}
                 data-testid="record-rejection-btn"
               >
-                <AlertTriangle className="w-4 h-4 mr-1" />
-                Record Rejection
+                <AlertTriangle className="w-4 h-4 sm:mr-1" />
+                <span className="hidden sm:inline">Record Rejection</span>
               </Button>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => navigate('/tickets')}
                 data-testid="field-header-my-tasks-btn"
-                className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 relative"
+                className="border-emerald-300 text-emerald-800 hover:bg-emerald-50 relative px-2 sm:px-3 flex-shrink-0"
               >
-                <Ticket className="w-4 h-4 mr-1" />
-                My Tasks
+                <Ticket className="w-4 h-4 sm:mr-1" />
+                <span className="hidden sm:inline">My Tasks</span>
                 {pendingTicketCount > 0 && (
                   <span
                     className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center"
@@ -1835,9 +1841,10 @@ export default function FieldTeamDashboard() {
                 onClick={handleRefresh}
                 disabled={refreshing}
                 data-testid="refresh-btn"
+                className="px-2 sm:px-3 flex-shrink-0"
               >
-                <RefreshCw className={`w-4 h-4 mr-1 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh
+                <RefreshCw className={`w-4 h-4 sm:mr-1 ${refreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Refresh</span>
               </Button>
             </div>
           </div>
@@ -2380,55 +2387,92 @@ export default function FieldTeamDashboard() {
                 >
                   {/* Main Row */}
                   <div 
-                    className="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-50"
+                    className="p-3 sm:p-4 cursor-pointer hover:bg-gray-50"
                     onClick={() => toggleCardExpand(retailer.retailer_id)}
                   >
-                    <div className="flex items-center gap-3">
-                      <div 
-                        className={`w-2 h-2 rounded-full ${
-                          retailer.status === 'active' ? 'bg-green-500' : 'bg-gray-400'
-                        }`}
-                      />
-                      <div>
-                        <h3 className="font-semibold text-gray-800 flex items-center gap-2">
-                          <span>{retailer.retailer_name}</span>
-                          {retailer.has_tomorrow_indent && (
-                            <span
-                              className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold"
-                              title="Indent placed for tomorrow"
-                              data-testid={`ft-retailer-tomorrow-${retailer.retailer_id}`}
-                            >
-                              Tmrw indent
-                            </span>
-                          )}
-                        </h3>
-                        <div className="flex items-center gap-4 text-xs text-gray-500 mt-1">
-                          <span>{retailer.upfront_percentage}% Upfront</span>
-                          <span>{retailer.commission_percentage}% Comm.</span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 sm:gap-3 min-w-0 flex-1">
+                        <div 
+                          className={`w-2 h-2 rounded-full flex-shrink-0 mt-2 ${
+                            retailer.status === 'active' ? 'bg-green-500' : 'bg-gray-400'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <h3 className="font-semibold text-gray-800 text-sm sm:text-base flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-tight">
+                            <span className="break-words">{retailer.retailer_name}</span>
+                            {retailer.has_tomorrow_indent && (
+                              <span
+                                className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold whitespace-nowrap"
+                                title="Indent placed for tomorrow"
+                                data-testid={`ft-retailer-tomorrow-${retailer.retailer_id}`}
+                              >
+                                Tmrw indent
+                              </span>
+                            )}
+                          </h3>
+                          <div className="flex items-center gap-3 text-[11px] sm:text-xs text-gray-500 mt-0.5">
+                            <span>{retailer.upfront_percentage}% Upfront</span>
+                            <span>{retailer.commission_percentage}% Comm.</span>
+                          </div>
                         </div>
+                      </div>
+                      <div className="flex items-start gap-2 flex-shrink-0">
+                        {expandedCards[retailer.retailer_id] ? (
+                          <ChevronUp className="w-5 h-5 text-gray-400 mt-1" />
+                        ) : (
+                          <ChevronDown className="w-5 h-5 text-gray-400 mt-1" />
+                        )}
                       </div>
                     </div>
-                    
-                    <div className="flex items-center gap-4">
-                      <div className="text-right">
-                        <p className="text-sm font-bold text-green-600">
-                          {formatCurrency(retailer.immediately_payable)}
-                        </p>
-                        <p className="text-xs text-gray-400">Payable Now</p>
-                      </div>
-                      {retailer.overdue > 0 && (
-                        <div className="text-right">
-                          <p className="text-sm font-bold text-red-600">
-                            {formatCurrency(retailer.overdue)}
+
+                    {/* Payment summary row: compact + count badges.
+                        Logic (Dec 2026):
+                          Payable Now   = pending total + count excluding
+                                          the most recent pending invoice.
+                          Total Overdue = pending total + count of all
+                                          pending invoices. */}
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <div className="rounded-md bg-emerald-50 border border-emerald-100 px-2.5 py-1.5" data-testid={`ft-card-payable-now-${retailer.retailer_id}`}>
+                        <div className="flex items-baseline justify-between gap-1">
+                          <p className="text-[10px] uppercase tracking-wide text-emerald-700 font-medium">
+                            Payable Now
                           </p>
-                          <p className="text-xs text-gray-400">Overdue</p>
+                          <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-100 rounded-full px-1.5 py-0.5">
+                            {retailer.payable_now_count ?? 0} inv
+                          </span>
                         </div>
-                      )}
-                      {expandedCards[retailer.retailer_id] ? (
-                        <ChevronUp className="w-5 h-5 text-gray-400" />
-                      ) : (
-                        <ChevronDown className="w-5 h-5 text-gray-400" />
-                      )}
+                        <p className="text-sm sm:text-base font-bold text-emerald-700 mt-0.5 leading-tight">
+                          {formatCurrency(retailer.payable_now_amount ?? 0)}
+                        </p>
+                      </div>
+                      <div
+                        className={`rounded-md border px-2.5 py-1.5 ${
+                          (retailer.total_overdue_amount ?? 0) > 0
+                            ? 'bg-red-50 border-red-100'
+                            : 'bg-gray-50 border-gray-100'
+                        }`}
+                        data-testid={`ft-card-overdue-${retailer.retailer_id}`}
+                      >
+                        <div className="flex items-baseline justify-between gap-1">
+                          <p className={`text-[10px] uppercase tracking-wide font-medium ${
+                            (retailer.total_overdue_amount ?? 0) > 0 ? 'text-red-700' : 'text-gray-500'
+                          }`}>
+                            Total Overdue
+                          </p>
+                          <span className={`text-[10px] font-semibold rounded-full px-1.5 py-0.5 ${
+                            (retailer.total_overdue_amount ?? 0) > 0
+                              ? 'text-red-800 bg-red-100'
+                              : 'text-gray-600 bg-gray-100'
+                          }`}>
+                            {retailer.total_overdue_count ?? 0} inv
+                          </span>
+                        </div>
+                        <p className={`text-sm sm:text-base font-bold mt-0.5 leading-tight ${
+                          (retailer.total_overdue_amount ?? 0) > 0 ? 'text-red-700' : 'text-gray-600'
+                        }`}>
+                          {formatCurrency(retailer.total_overdue_amount ?? 0)}
+                        </p>
+                      </div>
                     </div>
                   </div>
                   
@@ -3489,7 +3533,7 @@ export default function FieldTeamDashboard() {
             flat list filtered to their assigned retailers. Row design is kept
             compact so more shops fit on screen (user ask, Nov 2026). */}
         <Dialog open={showCategoryModal} onOpenChange={setShowCategoryModal}>
-          <DialogContent className="max-w-lg max-h-[85vh] overflow-hidden flex flex-col p-4">
+          <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-lg max-h-[85vh] overflow-hidden flex flex-col p-3 sm:p-4">
             <DialogHeader className="pb-2">
               {(() => {
                 const cat = LIFECYCLE_CATEGORIES.find(c => c.key === categoryModalKey);
@@ -3574,7 +3618,7 @@ export default function FieldTeamDashboard() {
                     )}
                   </div>
                   <div className="text-right ml-2 flex-shrink-0 leading-tight">
-                    <p className="text-[11px] text-green-700 font-semibold">{formatCurrency(r.immediately_payable || 0)}</p>
+                    <p className="text-[11px] text-green-700 font-semibold">{formatCurrency(r.payable_now_amount || 0)}</p>
                   </div>
                 </button>
               );
@@ -3621,7 +3665,7 @@ export default function FieldTeamDashboard() {
 
         {/* Pending to Go Live Modal */}
         <Dialog open={showPendingToGoLiveModal} onOpenChange={setShowPendingToGoLiveModal}>
-          <DialogContent className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
+          <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-lg max-h-[85vh] overflow-hidden flex flex-col p-3 sm:p-6">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-orange-700">
                 <Clock size={20} />
@@ -3684,7 +3728,7 @@ export default function FieldTeamDashboard() {
 
         {/* ==================== ZERO INDENTS YESTERDAY MODAL ==================== */}
         <Dialog open={showZeroOrdersModal} onOpenChange={setShowZeroOrdersModal}>
-          <DialogContent className="max-w-xl max-h-[80vh] overflow-hidden flex flex-col">
+          <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-xl max-h-[85vh] overflow-hidden flex flex-col p-3 sm:p-6">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-red-700">
                 <AlertTriangle size={20} />
@@ -3738,7 +3782,9 @@ export default function FieldTeamDashboard() {
 
         {/* ==================== AUTO INDENT MODAL (2-step: Date -> Review) ==================== */}
         <Dialog open={showAutoIndentModal} onOpenChange={setShowAutoIndentModal}>
-          <DialogContent className={autoIndentStep === 'review' ? "max-w-3xl max-h-[90vh] flex flex-col" : "max-w-md"}>
+          <DialogContent className={autoIndentStep === 'review'
+            ? "w-[96vw] max-w-[96vw] sm:max-w-3xl max-h-[90vh] flex flex-col p-3 sm:p-6"
+            : "w-[96vw] max-w-[96vw] sm:max-w-md p-4 sm:p-6"}>
             <DialogHeader className="flex-shrink-0">
               <DialogTitle className="flex items-center gap-2 text-orange-700">
                 <Zap size={20} />
@@ -3952,7 +3998,7 @@ export default function FieldTeamDashboard() {
 
         {/* ==================== PENDING PAYMENTS MODAL (>2 pending invoices) ==================== */}
         <Dialog open={showPendingPaymentsModal} onOpenChange={setShowPendingPaymentsModal}>
-          <DialogContent className="max-w-xl max-h-[80vh] overflow-hidden flex flex-col">
+          <DialogContent className="w-[96vw] max-w-[96vw] sm:max-w-xl max-h-[85vh] overflow-hidden flex flex-col p-3 sm:p-6">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-red-700">
                 <AlertTriangle size={20} />

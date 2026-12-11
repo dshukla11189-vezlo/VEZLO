@@ -1103,3 +1103,56 @@ Test indents cleaned up after screenshots.
 - `/app/frontend/src/pages/admin/RetailerOrders.js` - massive admin file, holds Dispatch Planning tab and modal.
 - `/app/backend/routes/retailer_portal.py` - retailer + earnings endpoints.
 - `/app/backend/routes/dispatch_planning.py` - dispatch plan endpoints.
+
+## Changelog — Dec 2026 (Field Team mobile view polish)
+User reported several mobile-only pain points on the Field Team portal.
+All fixes are mobile-first; desktop behaviour is unchanged.
+
+`backend/routes/field_team.py` → `/api/field-team/portfolio-summary`
+- Each `retailer_summaries` row now carries four new fields:
+  - `payable_now_amount` — sum of pending across all pending invoices
+    **except the most recent one** (the latest invoice is still "fresh"
+    and should not be chased yet).
+  - `payable_now_count`  — count of those invoices.
+  - `total_overdue_amount` — sum of pending across **all** pending invoices.
+  - `total_overdue_count`  — count of all pending invoices.
+- Backward-compat: existing `immediately_payable` and `overdue` kept so
+  the top portfolio-level cards don't break.
+
+`frontend/src/pages/field_team/Dashboard.js`
+- Header: Welcome and the five action buttons (Today's Closings,
+  Today's Rejections, Record Rejection, My Tasks, Refresh) now stack on
+  mobile. The buttons live in their own horizontal-scroll row below
+  Welcome and show as icon-only on `< sm` so every control is reachable
+  without a right-scroll.
+- Retailer card (bottom list): the right-side `Payable Now` / `Overdue`
+  numbers were redesigned as a compact two-column tile below the shop
+  name. Each tile shows an uppercase caption, a right-aligned count pill
+  (e.g. `27 inv`) and the amount. Overdue tile goes grey when 0.
+- Retailer card now reads `payable_now_amount` / `payable_now_count` /
+  `total_overdue_amount` / `total_overdue_count` from the new fields.
+- Category modal (`Live / New / …` drill-down) now uses `w-[96vw]` on
+  mobile with `sm:max-w-lg` on tablet+, so it stops looking off-centre on
+  phones. Row amount also switched to the new `payable_now_amount`.
+- Auto Indent modal, Pending-to-Go-Live modal, Zero-Indents-Yesterday
+  modal and Pending-Payments modal all got the same
+  `w-[96vw] max-w-[96vw] sm:max-w-…` treatment + tighter mobile padding.
+- Outer dashboard container gets `overflow-x-hidden` so any stray wide
+  child never again forces body horizontal scroll.
+
+`frontend/src/App.css`
+- Added `.main-content { max-width:100vw; overflow-x:hidden }` under the
+  mobile breakpoint so any wide child in any dashboard stops pulling
+  Radix dialogs off-centre on phones.
+- Added `.no-scrollbar` helper used by the action-bar row.
+
+Verified in preview (390×844 mobile viewport, Ayaz FT login):
+- Header: Welcome row + 5 icon-only buttons all visible on-screen without
+  horizontal scroll ✓
+- Jai Bhawani Traders Mundhwa card → Payable Now ₹42,680 (27 inv) and
+  Total Overdue ₹44,596 (28 inv) ✓  (API: same numbers.)
+- Namo Balaji card → Payable Now ₹27,393 (12 inv), Total Overdue
+  ₹29,860 (13 inv) ✓
+- Live category modal opens centred, not shifted right ✓
+- Auto Indent "Create Order for Retailer" modal opens centred, full-width
+  content visible on phone ✓

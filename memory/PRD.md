@@ -1260,3 +1260,30 @@ Verified in preview (admin login, 29 Nov 2026):
   MAY-001 / JAY).  Each matches the DB counts (adj_count 2–10) and
   amounts (₹96.90 – ₹374.00).  The other 12 invoices correctly skip
   the block.
+
+## Changelog — Dec 2026 (Field Team top cards: align + unify logic with retailer cards)
+`frontend/src/pages/field_team/Dashboard.js`
+- The three top portfolio cards used to show `summary.immediately_payable`
+  / `summary.overdue` / `summary.total_outstanding`, whose "whole-day
+  rejection on every dispatch" derivation never matched Σ of the
+  retailer-level cards the user actually tracks against.
+- New `portfolioPayable` memo rolls every retailer into one bag:
+  - Payable Now   = Σ `retailer.payable_now_amount`   / Σ `payable_now_count`
+  - Total Overdue = Σ `retailer.total_overdue_amount` / Σ `total_overdue_count`
+  - Outstanding   = Σ `retailer.outstanding`
+  So the top cards are now literally Σ of the retailer cards shown below.
+- Mobile layout re-authored: caption on top-left, icon chip on top-right,
+  amount on its own line with `break-words`, and a pill badge
+  (`119 inv` / `185 inv`) under the amount — same visual language as the
+  retailer-level cards. No clipping of ₹1,00,000+ values inside a 390px
+  3-column grid. Desktop (`sm:`) keeps the larger paddings and type.
+- The "Avg Net Sales (15D)" / "Rejection % (15D)" row got the same
+  caption-top, icon-top-right treatment so the "View" link no longer
+  overlaps the value on narrow phones.
+
+Verified on preview (390x844, Ayaz FT login):
+- Payable Now card → ₹1,27,297 · **119 inv** (matches Σ retailer cards).
+- Total Overdue card → ₹1,67,878 · **185 inv** (matches Σ retailer cards).
+- Outstanding card  → ₹1,67,878 + "24 retailers · 2+ pending" link.
+- All three fit in one row with no horizontal scroll, values fully
+  visible, screenshot cross-checked.

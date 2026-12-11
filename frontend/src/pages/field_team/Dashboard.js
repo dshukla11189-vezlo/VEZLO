@@ -245,6 +245,21 @@ export default function FieldTeamDashboard() {
     }
   }, [location.search]);
 
+  // Portfolio-level Payable-Now / Total-Overdue aggregates (user ask,
+  // Dec 2026).  Top cards must match the retailer-card logic below:
+  //   Payable Now   = Σ retailer.payable_now_amount   / count Σ payable_now_count
+  //   Total Overdue = Σ retailer.total_overdue_amount / count Σ total_overdue_count
+  const portfolioPayable = useMemo(() => {
+    const rs = assignedRetailers || [];
+    return {
+      payableAmount: rs.reduce((s, r) => s + (r.payable_now_amount || 0), 0),
+      payableCount:  rs.reduce((s, r) => s + (r.payable_now_count || 0), 0),
+      overdueAmount: rs.reduce((s, r) => s + (r.total_overdue_amount || 0), 0),
+      overdueCount:  rs.reduce((s, r) => s + (r.total_overdue_count || 0), 0),
+      outstandingAmount: rs.reduce((s, r) => s + (r.outstanding || 0), 0),
+    };
+  }, [assignedRetailers]);
+
   // Fetch portfolio summary and all dispatches/rejections for graphs
   const fetchPortfolioData = useCallback(async () => {
     try {
@@ -2052,110 +2067,113 @@ export default function FieldTeamDashboard() {
             )}
           </div>
 
-          {/* Financial Summary Cards */}
-          <div className="grid grid-cols-3 gap-3 mb-4">
+          {/* Financial Summary Cards
+              Logic: Payable Now and Total Overdue mirror the retailer-card
+              computation so top totals = Σ retailer cards (user ask, Dec 2026).
+              Mobile layout: icon as a corner chip, caption on its own line
+              and a stacked value+count row so long amounts (₹1,33,350 · 27 inv)
+              never clip inside the 3-column grid on a 390px viewport. */}
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 mb-4">
             <Card className="bg-white" data-testid="immediately-payable-card">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-green-100 rounded-lg">
-                    <IndianRupee className="w-4 h-4 text-green-600" />
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500 uppercase">Immediately Payable</p>
-                    <p className="text-lg font-bold text-green-600">
-                      {formatCurrency(portfolioSummary?.summary?.immediately_payable)}
-                    </p>
+              <CardContent className="p-2 sm:p-3">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <p className="text-[9px] sm:text-xs text-gray-500 uppercase leading-tight">
+                    Payable<br className="sm:hidden" /> Now
+                  </p>
+                  <div className="p-1 sm:p-1.5 bg-green-100 rounded-md flex-shrink-0">
+                    <IndianRupee className="w-3 h-3 sm:w-4 sm:h-4 text-green-600" />
                   </div>
                 </div>
+                <p className="text-sm sm:text-lg font-bold text-green-600 leading-tight break-words" data-testid="immediately-payable-amount">
+                  {formatCurrency(portfolioPayable.payableAmount)}
+                </p>
+                <p className="text-[9px] sm:text-[11px] text-green-700 bg-green-50 rounded-full inline-block px-1.5 py-0.5 mt-1 font-semibold">
+                  {portfolioPayable.payableCount} inv
+                </p>
               </CardContent>
             </Card>
             
             <Card className="bg-white" data-testid="overdue-card">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-red-100 rounded-lg">
-                    <AlertTriangle className="w-4 h-4 text-red-600" />
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500 uppercase">Overdue</p>
-                    <p className="text-lg font-bold text-red-600">
-                      {formatCurrency(portfolioSummary?.summary?.overdue)}
-                    </p>
+              <CardContent className="p-2 sm:p-3">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <p className="text-[9px] sm:text-xs text-gray-500 uppercase leading-tight">
+                    Total<br className="sm:hidden" /> Overdue
+                  </p>
+                  <div className="p-1 sm:p-1.5 bg-red-100 rounded-md flex-shrink-0">
+                    <AlertTriangle className="w-3 h-3 sm:w-4 sm:h-4 text-red-600" />
                   </div>
                 </div>
+                <p className="text-sm sm:text-lg font-bold text-red-600 leading-tight break-words" data-testid="overdue-amount">
+                  {formatCurrency(portfolioPayable.overdueAmount)}
+                </p>
+                <p className="text-[9px] sm:text-[11px] text-red-700 bg-red-50 rounded-full inline-block px-1.5 py-0.5 mt-1 font-semibold">
+                  {portfolioPayable.overdueCount} inv
+                </p>
               </CardContent>
             </Card>
             
             <Card className="bg-white" data-testid="total-outstanding-card">
-              <CardContent className="p-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-orange-100 rounded-lg">
-                    <TrendingUp className="w-4 h-4 text-orange-600" />
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-500 uppercase">Outstanding</p>
-                    <p className="text-lg font-bold text-orange-600">
-                      {formatCurrency(portfolioSummary?.summary?.total_outstanding)}
-                    </p>
-                    {pendingPaymentsCount > 0 && (
-                      <button 
-                        onClick={() => setShowPendingPaymentsModal(true)}
-                        className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer"
-                      >
-                        {pendingPaymentsCount} Retailers - More than 2 Pending Payments →
-                      </button>
-                    )}
+              <CardContent className="p-2 sm:p-3">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <p className="text-[9px] sm:text-xs text-gray-500 uppercase leading-tight">
+                    Outstanding
+                  </p>
+                  <div className="p-1 sm:p-1.5 bg-orange-100 rounded-md flex-shrink-0">
+                    <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-orange-600" />
                   </div>
                 </div>
+                <p className="text-sm sm:text-lg font-bold text-orange-600 leading-tight break-words" data-testid="total-outstanding-amount">
+                  {formatCurrency(portfolioPayable.outstandingAmount || portfolioSummary?.summary?.total_outstanding)}
+                </p>
+                {pendingPaymentsCount > 0 && (
+                  <button 
+                    onClick={() => setShowPendingPaymentsModal(true)}
+                    className="text-[9px] text-red-600 hover:text-red-800 hover:underline cursor-pointer text-left leading-tight mt-1 block"
+                  >
+                    {pendingPaymentsCount} retailers · 2+ pending →
+                  </button>
+                )}
               </CardContent>
             </Card>
           </div>
 
           {/* Avg Net Sales (15D) and Rejection % (15D) Cards */}
-          <div className="grid grid-cols-2 gap-3 mb-4">
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 mb-4">
             {/* Avg Net Sales (15D) Card */}
             <Card className="bg-gradient-to-br from-blue-50 to-white border-blue-200 cursor-pointer hover:shadow-md transition-shadow" data-testid="avg-net-sales-card" onClick={() => setShowNetSalesModal(true)}>
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 bg-blue-100 rounded-lg">
-                      <TrendingUp className="w-5 h-5 text-blue-600" />
-                    </div>
-                    <div>
-                      <p className="text-xs text-blue-600 font-semibold uppercase">Avg Net Sales (15D)</p>
-                      <p className="text-xl font-bold text-blue-800">{formatCurrency(netSalesAndRejection15d.avgNetSales)}</p>
-                      {netSalesAndRejection15d.deliveredDaysCount > 0 && (
-                        <p className="text-[10px] text-gray-500 mt-1">avg over 15 oldest of last {netSalesAndRejection15d.windowSize || 21} delivered days</p>
-                      )}
-                    </div>
+              <CardContent className="p-2 sm:p-4">
+                <div className="flex items-start justify-between gap-1 mb-1">
+                  <p className="text-[10px] sm:text-xs text-blue-600 font-semibold uppercase leading-tight">Avg Net Sales (15D)</p>
+                  <div className="p-1 sm:p-1.5 bg-blue-100 rounded-md flex-shrink-0">
+                    <TrendingUp className="w-3.5 h-3.5 sm:w-5 sm:h-5 text-blue-600" />
                   </div>
-                  <button className="text-blue-600 text-xs font-semibold hover:underline">View</button>
                 </div>
+                <p className="text-base sm:text-xl font-bold text-blue-800 leading-tight break-words">{formatCurrency(netSalesAndRejection15d.avgNetSales)}</p>
+                {netSalesAndRejection15d.deliveredDaysCount > 0 && (
+                  <p className="text-[9px] sm:text-[10px] text-gray-500 mt-1 leading-tight">avg over 15 oldest of last {netSalesAndRejection15d.windowSize || 21}d</p>
+                )}
+                <button className="text-blue-600 text-[10px] sm:text-xs font-semibold hover:underline mt-1">View →</button>
               </CardContent>
             </Card>
             
             {/* Rejection % (15D) Card */}
             <Card className="bg-gradient-to-br from-red-50 to-white border-red-200 cursor-pointer hover:shadow-md transition-shadow" data-testid="rejection-pct-card" onClick={() => setShowRejectionPctModal(true)}>
-              <CardContent className="p-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2 bg-red-100 rounded-lg">
-                      <AlertTriangle className="w-5 h-5 text-red-600" />
-                    </div>
-                    <div>
-                      <p className="text-xs text-red-600 font-semibold uppercase">Rejection % (15D)</p>
-                      <p className="text-xl font-bold text-red-700">
-                        {netSalesAndRejection15d.rejectionPct !== null ? `${netSalesAndRejection15d.rejectionPct.toFixed(1)}%` : '—'}
-                      </p>
-                      <p className="text-[10px] text-gray-500 mt-1">
-                        {netSalesAndRejection15d.deliveredDaysCount > 0
-                          ? `based on 15 oldest of last ${netSalesAndRejection15d.windowSize || 21} delivered days`
-                          : 'No delivered days'}
-                      </p>
-                    </div>
+              <CardContent className="p-2 sm:p-4">
+                <div className="flex items-start justify-between gap-1 mb-1">
+                  <p className="text-[10px] sm:text-xs text-red-600 font-semibold uppercase leading-tight">Rejection % (15D)</p>
+                  <div className="p-1 sm:p-1.5 bg-red-100 rounded-md flex-shrink-0">
+                    <AlertTriangle className="w-3.5 h-3.5 sm:w-5 sm:h-5 text-red-600" />
                   </div>
-                  <button className="text-red-600 text-xs font-semibold hover:underline">View</button>
                 </div>
+                <p className="text-base sm:text-xl font-bold text-red-700 leading-tight">
+                  {netSalesAndRejection15d.rejectionPct !== null ? `${netSalesAndRejection15d.rejectionPct.toFixed(1)}%` : '—'}
+                </p>
+                <p className="text-[9px] sm:text-[10px] text-gray-500 mt-1 leading-tight">
+                  {netSalesAndRejection15d.deliveredDaysCount > 0
+                    ? `15 oldest of last ${netSalesAndRejection15d.windowSize || 21}d`
+                    : 'No delivered days'}
+                </p>
+                <button className="text-red-600 text-[10px] sm:text-xs font-semibold hover:underline mt-1">View →</button>
               </CardContent>
             </Card>
           </div>

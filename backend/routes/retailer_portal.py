@@ -65,7 +65,11 @@ router = APIRouter(tags=["retailer_portal"])
 # specific staff users can be granted the same permission by adding their
 # email here. Keep the list tight - it bypasses the same-day restriction
 # that otherwise applies to non-admin roles.
-BACKDATED_INVOICE_STAFF_EMAILS = {"samrathsalunke2@gmail.com"}
+BACKDATED_INVOICE_STAFF_EMAILS = {
+    "samrathsalunke2@gmail.com",
+    "vanitachopade99@gmail.com",
+    "usha@gmail.com",
+}
 
 
 def _can_edit_backdated_invoice(current_user: dict) -> bool:

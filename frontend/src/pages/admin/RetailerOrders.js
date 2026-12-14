@@ -3926,7 +3926,88 @@ export default function RetailerOrders() {
     });
     return map;
   }, [products]);
-  
+
+  // -------------------------------------------------------------------------
+  // Rejection issue classification: Product Quality vs Sales
+  // -------------------------------------------------------------------------
+  // For every rejection we compute "Days to Rejection" =
+  //     (rejection.created_at — rejection.rejection_date) in whole days.
+  //     rejection_date = original dispatch date; created_at = when recorded.
+  // If days_to_rejection < lifecycle_days of the product -> "Product Quality Issue"
+  // If days_to_rejection >= lifecycle_days of the product -> "Sales Issue"
+  //   low -> 3 days, medium -> 5 days, high -> 7 days (defaults to medium).
+  const LIFECYCLE_DAYS = useMemo(() => ({ low: 3, medium: 5, high: 7 }), []);
+  const classifyRejection = useCallback((rej) => {
+    if (!rej) return { bucket: 'quality', days: null, lifecycle_days: 5 };
+    const prod = productMap.get(rej.product_id) || productMap.get(rej.product_name);
+    const lifecycle = (prod && prod.lifecycle_duration) || 'medium';
+    const lifecycle_days = LIFECYCLE_DAYS[lifecycle] ?? 5;
+    const dispatchRaw = rej.rejection_date;
+    const recordedRaw = rej.created_at;
+    let days = null;
+    if (dispatchRaw && recordedRaw) {
+      const d = new Date(dispatchRaw);
+      const r = new Date(recordedRaw);
+      if (!isNaN(d.getTime()) && !isNaN(r.getTime())) {
+        days = Math.max(0, Math.floor((r.getTime() - d.getTime()) / 86400000));
+      }
+    }
+    // Unknown days -> treat as Quality (conservative: flag any unknown as
+    // quality so admins notice rather than silently bucket into sales).
+    const bucket = (days !== null && days >= lifecycle_days) ? 'sales' : 'quality';
+    return { bucket, days, lifecycle_days };
+  }, [productMap, LIFECYCLE_DAYS]);
+
+  // Compact two-chip renderer for Quality-vs-Sales issue split used across
+  // the Rejection Loss drilldown and the Admin Rejection Details modal.
+  // Accepts a row with {quality_qty, sales_qty, quality_value, sales_value}.
+  // `showValue=false` -> chip only shows qty (smaller rows). `size='sm'|'md'`.
+  const IssueSplit = useCallback(({ row, showValue = true, size = 'sm', align = 'end' }) => {
+    if (!row) return null;
+    const qq = Number(row.quality_qty || 0);
+    const sq = Number(row.sales_qty || 0);
+    const total = qq + sq;
+    if (total <= 0) {
+      return <span className="text-[10px] text-gray-400">—</span>;
+    }
+    const qPct = (qq / total) * 100;
+    const sPct = (sq / total) * 100;
+    const txt = size === 'md' ? 'text-[11px]' : 'text-[10px]';
+    const padCls = size === 'md' ? 'px-1.5 py-0.5' : 'px-1 py-[1px]';
+    const alignCls = align === 'start' ? 'items-start' : (align === 'center' ? 'items-center' : 'items-end');
+    return (
+      <div className={`inline-flex flex-col gap-0.5 ${alignCls}`} data-testid="issue-split">
+        <span
+          className={`inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 text-amber-800 font-medium ${padCls} ${txt}`}
+          title={`Product Quality Issue — rejected before shelf-life expiry\nQty: ${qq.toFixed(0)} • Value: ${formatCurrency(row.quality_value || 0)} • ${qPct.toFixed(0)}% of rejections`}
+          data-testid="issue-split-quality"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+          Quality&nbsp;
+          <span className="tabular-nums font-semibold">{qq.toFixed(0)}</span>
+          {showValue && row.quality_value > 0 && (
+            <span className="text-amber-700/70 font-normal">· {formatCurrency(row.quality_value)}</span>
+          )}
+          <span className="text-amber-700/70 font-normal">({qPct.toFixed(0)}%)</span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 text-slate-700 font-medium ${padCls} ${txt}`}
+          title={`Sales Issue — rejected after shelf-life expired\nQty: ${sq.toFixed(0)} • Value: ${formatCurrency(row.sales_value || 0)} • ${sPct.toFixed(0)}% of rejections`}
+          data-testid="issue-split-sales"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+          Sales&nbsp;
+          <span className="tabular-nums font-semibold">{sq.toFixed(0)}</span>
+          {showValue && row.sales_value > 0 && (
+            <span className="text-slate-600/80 font-normal">· {formatCurrency(row.sales_value)}</span>
+          )}
+          <span className="text-slate-600/80 font-normal">({sPct.toFixed(0)}%)</span>
+        </span>
+      </div>
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Helper to get translated product name based on current language
   const getProductName = useCallback((item) => {
     if (!item) return '';
@@ -4711,10 +4792,18 @@ export default function RetailerOrders() {
       if (!inRange(rej.rejection_date)) return;
       if (selectedRetailer && rej.retailer_id !== selectedRetailer) return;
       const pid = rej.product_id || 'unknown';
-      if (!rejectedByProduct[pid]) rejectedByProduct[pid] = { name: rej.product_name || 'Unknown', rejection_qty: 0, rejection_value: 0, records: [] };
+      if (!rejectedByProduct[pid]) rejectedByProduct[pid] = { name: rej.product_name || 'Unknown', rejection_qty: 0, rejection_value: 0, records: [], quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0 };
       rejectedByProduct[pid].rejection_qty += (rej.quantity || 0);
       rejectedByProduct[pid].rejection_value += (rej.rejection_value || 0);
       rejectedByProduct[pid].records.push(rej);
+      const { bucket: ib } = classifyRejection(rej);
+      if (ib === 'sales') {
+        rejectedByProduct[pid].sales_qty   += (rej.quantity || 0);
+        rejectedByProduct[pid].sales_value += (rej.rejection_value || 0);
+      } else {
+        rejectedByProduct[pid].quality_qty   += (rej.quantity || 0);
+        rejectedByProduct[pid].quality_value += (rej.rejection_value || 0);
+      }
     });
 
     // Product ID -> {category, product_type} lookup for grouping in the modal.
@@ -4743,11 +4832,15 @@ export default function RetailerOrders() {
         rejection_pct: pct,
         rejection_value: rej.rejection_value,
         records: rej.records,
+        quality_qty: rej.quality_qty,
+        sales_qty: rej.sales_qty,
+        quality_value: rej.quality_value,
+        sales_value: rej.sales_value,
       };
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
 
     return { productRows };
-  }, [rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, products]);
+  }, [rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, products, classifyRejection]);
 
   // Group L1 product rows by category then product_type for the collapsible
   // sectioned view. Matches admin request: Fruits / Exotic / Vegetables etc.,
@@ -4761,15 +4854,23 @@ export default function RetailerOrders() {
     rows.forEach(row => {
       const c = row.category || 'Uncategorized';
       const t = row.product_type || 'Other';
-      if (!cats[c]) cats[c] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, product_count: 0, subtypes: {} };
-      if (!cats[c].subtypes[t]) cats[c].subtypes[t] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, rows: [] };
+      if (!cats[c]) cats[c] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, product_count: 0, quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0, subtypes: {} };
+      if (!cats[c].subtypes[t]) cats[c].subtypes[t] = { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0, rows: [] };
       cats[c].subtypes[t].rows.push(row);
       cats[c].subtypes[t].rejection_qty += row.rejection_qty;
       cats[c].subtypes[t].supplied_qty += row.supplied_qty;
       cats[c].subtypes[t].rejection_value += row.rejection_value;
+      cats[c].subtypes[t].quality_qty   += (row.quality_qty   || 0);
+      cats[c].subtypes[t].sales_qty     += (row.sales_qty     || 0);
+      cats[c].subtypes[t].quality_value += (row.quality_value || 0);
+      cats[c].subtypes[t].sales_value   += (row.sales_value   || 0);
       cats[c].rejection_qty += row.rejection_qty;
       cats[c].supplied_qty += row.supplied_qty;
       cats[c].rejection_value += row.rejection_value;
+      cats[c].quality_qty   += (row.quality_qty   || 0);
+      cats[c].sales_qty     += (row.sales_qty     || 0);
+      cats[c].quality_value += (row.quality_value || 0);
+      cats[c].sales_value   += (row.sales_value   || 0);
       cats[c].product_count += 1;
     });
     // Stable, business-priority order for common categories; unknowns sink to the bottom.
@@ -4865,10 +4966,18 @@ export default function RetailerOrders() {
         // Prioritize company_name from retailers list over rej.retailer_name (which is often owner name)
         const retailer = retailers.find(r => r.id === rid);
         const rName = retailer?.company_name || retailer?.name || rej.retailer_name || 'Unknown';
-        rejByRetailer[rid] = { retailer_id: rid, retailer_name: rName, rejection_qty: 0, rejection_value: 0 };
+        rejByRetailer[rid] = { retailer_id: rid, retailer_name: rName, rejection_qty: 0, rejection_value: 0, quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0 };
       }
       rejByRetailer[rid].rejection_qty += (rej.quantity || 0);
       rejByRetailer[rid].rejection_value += (rej.rejection_value || 0);
+      const { bucket: ib } = classifyRejection(rej);
+      if (ib === 'sales') {
+        rejByRetailer[rid].sales_qty   += (rej.quantity || 0);
+        rejByRetailer[rid].sales_value += (rej.rejection_value || 0);
+      } else {
+        rejByRetailer[rid].quality_qty   += (rej.quantity || 0);
+        rejByRetailer[rid].quality_value += (rej.rejection_value || 0);
+      }
     });
 
     return Object.values(rejByRetailer).map(r => {
@@ -4876,7 +4985,7 @@ export default function RetailerOrders() {
       const pct = sq > 0 ? (r.rejection_qty / sq) * 100 : (r.rejection_qty > 0 ? 100 : 0);
       return { ...r, supplied_qty: sq, rejection_pct: pct };
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
-  }, [adminRejectionDrilldownProduct, adminRejectionDrilldownRetailer, selectedRetailer, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, retailers]);
+  }, [adminRejectionDrilldownProduct, adminRejectionDrilldownRetailer, selectedRetailer, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, retailers, classifyRejection]);
 
   // ===== P3 - Rejection Loss 3-Level Drilldown useMemos =====
   // Shared helper for date range filtering
@@ -4988,12 +5097,36 @@ export default function RetailerOrders() {
       acc.rejection_cogs += r.rejection_cogs || 0;
       return acc;
     };
+
+    // Pre-compute per-retailer quality/sales split so each retailer row carries
+    // issue_split, and we can roll it up to zone + bucket.
+    const splitByRetailer = {};
+    (rejections || []).forEach(rej => {
+      if (!rejLossInRange(rej.rejection_date)) return;
+      if (selectedRetailer && rej.retailer_id !== selectedRetailer) return;
+      const rid = rej.retailer_id || 'unknown';
+      const { bucket: ib } = classifyRejection(rej);
+      if (!splitByRetailer[rid]) {
+        splitByRetailer[rid] = { quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0 };
+      }
+      const q = rej.quantity || 0;
+      const v = rej.rejection_value || 0;
+      if (ib === 'sales') {
+        splitByRetailer[rid].sales_qty += q;
+        splitByRetailer[rid].sales_value += v;
+      } else {
+        splitByRetailer[rid].quality_qty += q;
+        splitByRetailer[rid].quality_value += v;
+      }
+    });
+
     const groups = [];
     for (const bucketKey of BUCKET_ORDER) {
       const zoneMap = byBucket[bucketKey];
       if (!zoneMap) continue;
       const zones = [];
       let bRej = 0, bSup = 0, bVal = 0, bCog = 0, bCount = 0;
+      let bQQ = 0, bSQ = 0, bQV = 0, bSV = 0;
       // Unassigned goes last; otherwise sort zones alphabetically.
       const zoneKeys = Object.keys(zoneMap).sort((a, b) => {
         if (a === 'Unassigned') return 1;
@@ -5001,23 +5134,33 @@ export default function RetailerOrders() {
         return a.localeCompare(b);
       });
       for (const zoneKey of zoneKeys) {
-        const retailers = zoneMap[zoneKey]
+        const retailersInZone = zoneMap[zoneKey]
           .slice()
-          .sort((a, b) => b.rejection_pct - a.rejection_pct);
-        const agg = retailers.reduce(sumRow, { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, rejection_cogs: 0 });
+          .sort((a, b) => b.rejection_pct - a.rejection_pct)
+          .map(row => {
+            const sp = splitByRetailer[row.retailer_id] || { quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0 };
+            return { ...row, ...sp };
+          });
+        const agg = retailersInZone.reduce(sumRow, { rejection_qty: 0, supplied_qty: 0, rejection_value: 0, rejection_cogs: 0 });
+        const zQQ = retailersInZone.reduce((s, r) => s + (r.quality_qty || 0), 0);
+        const zSQ = retailersInZone.reduce((s, r) => s + (r.sales_qty   || 0), 0);
+        const zQV = retailersInZone.reduce((s, r) => s + (r.quality_value || 0), 0);
+        const zSV = retailersInZone.reduce((s, r) => s + (r.sales_value   || 0), 0);
         const zPct = agg.supplied_qty > 0 ? (agg.rejection_qty / agg.supplied_qty) * 100 : (agg.rejection_qty > 0 ? 100 : 0);
         zones.push({
           zone: zoneKey,
-          retailers,
-          count: retailers.length,
+          retailers: retailersInZone,
+          count: retailersInZone.length,
           ...agg,
           rejection_pct: zPct,
+          quality_qty: zQQ, sales_qty: zSQ, quality_value: zQV, sales_value: zSV,
         });
         bRej += agg.rejection_qty;
         bSup += agg.supplied_qty;
         bVal += agg.rejection_value;
         bCog += agg.rejection_cogs;
-        bCount += retailers.length;
+        bCount += retailersInZone.length;
+        bQQ += zQQ; bSQ += zSQ; bQV += zQV; bSV += zSV;
       }
       const bPct = bSup > 0 ? (bRej / bSup) * 100 : (bRej > 0 ? 100 : 0);
       groups.push({
@@ -5029,11 +5172,12 @@ export default function RetailerOrders() {
         rejection_value: bVal,
         rejection_cogs: bCog,
         rejection_pct: bPct,
+        quality_qty: bQQ, sales_qty: bSQ, quality_value: bQV, sales_value: bSV,
         zones,
       });
     }
     return groups;
-  }, [rejLossModalOpen, rejLossRetailerRows, rejLossSearch, rejLossExcludeChurned, retailerLifecycleMap, BUCKET_ORDER, BUCKET_LABELS]);
+  }, [rejLossModalOpen, rejLossRetailerRows, rejLossSearch, rejLossExcludeChurned, retailerLifecycleMap, BUCKET_ORDER, BUCKET_LABELS, rejections, rejectionLossDateFrom, rejectionLossDateTo, selectedRetailer, classifyRejection]);
 
 
   // L2 — product rows for the selected retailer
@@ -5056,17 +5200,25 @@ export default function RetailerOrders() {
       if (rej.retailer_id !== rid) return;
       if (!rejLossInRange(rej.rejection_date)) return;
       const pid = rej.product_id || 'unknown';
-      if (!rejectedByProduct[pid]) rejectedByProduct[pid] = { product_id: pid, product_name: rej.product_name || 'Unknown', rejection_qty: 0, rejection_value: 0, rejection_cogs: 0 };
+      if (!rejectedByProduct[pid]) rejectedByProduct[pid] = { product_id: pid, product_name: rej.product_name || 'Unknown', rejection_qty: 0, rejection_value: 0, rejection_cogs: 0, quality_qty: 0, sales_qty: 0, quality_value: 0, sales_value: 0 };
       rejectedByProduct[pid].rejection_qty   += (rej.quantity || 0);
       rejectedByProduct[pid].rejection_value += (rej.rejection_value || 0);
       rejectedByProduct[pid].rejection_cogs  += (rej.rejection_cogs  || 0);
+      const { bucket: ib } = classifyRejection(rej);
+      if (ib === 'sales') {
+        rejectedByProduct[pid].sales_qty   += (rej.quantity || 0);
+        rejectedByProduct[pid].sales_value += (rej.rejection_value || 0);
+      } else {
+        rejectedByProduct[pid].quality_qty   += (rej.quantity || 0);
+        rejectedByProduct[pid].quality_value += (rej.rejection_value || 0);
+      }
     });
     return Object.values(rejectedByProduct).map(p => {
       const sq  = suppliedByProduct[p.product_id]?.supplied_qty || 0;
       const pct = sq > 0 ? (p.rejection_qty / sq) * 100 : (p.rejection_qty > 0 ? 100 : 0);
       return { ...p, supplied_qty: sq, rejection_pct: pct };
     }).sort((a, b) => b.rejection_pct - a.rejection_pct);
-  }, [rejLossModalOpen, rejLossDrilldownRetailer, rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo]);
+  }, [rejLossModalOpen, rejLossDrilldownRetailer, rejections, allDispatchesForRejection, rejectionLossDateFrom, rejectionLossDateTo, classifyRejection]);
 
   // L3 — date rows for retailer + product
   const rejLossDateRows = useMemo(() => {
@@ -21828,6 +21980,7 @@ export default function RetailerOrders() {
                                 <span className="text-gray-500 hidden sm:inline">/ {Number(g.supplied_qty).toFixed(0)} sup</span>
                                 <span className="font-bold text-red-700 w-12 text-right">{g.rejection_pct.toFixed(1)}%</span>
                                 <span className="text-red-600 font-semibold w-20 text-right">{formatCurrency(g.rejection_value)}</span>
+                                <IssueSplit row={g} size="sm" showValue={false} />
                               </div>
                             </button>
                             {catOpen && (
@@ -21856,6 +22009,7 @@ export default function RetailerOrders() {
                                             <span className="text-red-600 font-medium">{Number(s.rejection_qty).toFixed(0)} rej</span>
                                             <span className="font-semibold text-red-700 w-12 text-right">{s.rejection_pct.toFixed(1)}%</span>
                                             <span className="text-red-600 font-medium w-20 text-right">{formatCurrency(s.rejection_value)}</span>
+                                            <IssueSplit row={s} size="sm" showValue={false} />
                                           </div>
                                         </button>
                                       )}
@@ -21868,6 +22022,7 @@ export default function RetailerOrders() {
                                               <th className="p-2 text-right font-medium text-gray-500 text-xs">Supplied</th>
                                               <th className="p-2 text-right font-medium text-gray-500 text-xs">Rej %</th>
                                               <th className="p-2 text-right font-medium text-gray-500 text-xs">Value</th>
+                                              <th className="p-2 text-right font-medium text-gray-500 text-xs whitespace-nowrap" title="Days to Rejection < product lifecycle = Product Quality Issue; otherwise Sales Issue">Issue Split</th>
                                             </tr>
                                           </thead>
                                           <tbody>
@@ -21885,6 +22040,9 @@ export default function RetailerOrders() {
                                                   {row.supplied_qty === 0 && row.rejection_qty === 0 ? '—' : `${row.rejection_pct.toFixed(1)}%`}
                                                 </td>
                                                 <td className="p-2 text-right text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</td>
+                                                <td className="p-2 text-right">
+                                                  <IssueSplit row={row} size="sm" />
+                                                </td>
                                               </tr>
                                             ))}
                                           </tbody>
@@ -21916,11 +22074,12 @@ export default function RetailerOrders() {
                           <th className="p-2 text-right font-medium text-gray-600">Supplied Qty</th>
                           <th className="p-2 text-right font-medium text-gray-600">Rejection %</th>
                           <th className="p-2 text-right font-medium text-gray-600">Rejection Value</th>
+                          <th className="p-2 text-right font-medium text-gray-600 whitespace-nowrap" title="Days to Rejection < product lifecycle = Product Quality Issue; otherwise Sales Issue">Issue Split</th>
                         </tr>
                       </thead>
                       <tbody>
                         {adminRejectionDrilldownRetailers.length === 0 ? (
-                          <tr><td colSpan={5} className="p-4 text-center text-gray-500">No retailer breakdown for this product in the selected range.</td></tr>
+                          <tr><td colSpan={6} className="p-4 text-center text-gray-500">No retailer breakdown for this product in the selected range.</td></tr>
                         ) : adminRejectionDrilldownRetailers.map(row => (
                           <tr
                             key={row.retailer_id}
@@ -21934,6 +22093,9 @@ export default function RetailerOrders() {
                               {row.supplied_qty === 0 && row.rejection_qty === 0 ? '—' : `${row.rejection_pct.toFixed(1)}%`}
                             </td>
                             <td className="p-2 text-right text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</td>
+                            <td className="p-2 text-right">
+                              <IssueSplit row={row} size="sm" />
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -22311,6 +22473,9 @@ export default function RetailerOrders() {
                               <th className="p-2 text-right font-medium text-red-800">Supplied Qty</th>
                               <th className="p-2 text-right font-medium text-red-800">Rejection %</th>
                               <th className="p-2 text-right font-medium text-red-800">Rejection Value</th>
+                              <th className="p-2 text-right font-medium text-red-800 whitespace-nowrap" title="Days to Rejection < product lifecycle = Product Quality Issue; otherwise Sales Issue">
+                                Issue Split
+                              </th>
                             </tr>
                           </thead>
                           <tbody>
@@ -22346,6 +22511,9 @@ export default function RetailerOrders() {
                                     <td className="p-2 text-right">
                                       <span className="text-red-700 font-bold">{formatCurrency(bg.rejection_value)}</span>
                                     </td>
+                                    <td className="p-2 text-right">
+                                      <IssueSplit row={bg} size="sm" />
+                                    </td>
                                   </tr>
                                   {/* Zones inside this bucket */}
                                   {!bucketCollapsed && bg.zones.map(zg => {
@@ -22377,6 +22545,9 @@ export default function RetailerOrders() {
                                           <td className="p-2 text-right">
                                             <span className="text-red-600 font-semibold">{formatCurrency(zg.rejection_value)}</span>
                                           </td>
+                                          <td className="p-2 text-right">
+                                            <IssueSplit row={zg} size="sm" />
+                                          </td>
                                         </tr>
                                         {!zoneCollapsed && zg.retailers.map((row, retailerIdx) => (
                                           <tr
@@ -22403,6 +22574,9 @@ export default function RetailerOrders() {
                                             <td className="p-2 text-right">
                                               <span className="text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</span>
                                               <span className="ml-1 text-xs text-gray-400">(COGS: {formatCurrency(row.rejection_cogs)})</span>
+                                            </td>
+                                            <td className="p-2 text-right">
+                                              <IssueSplit row={row} size="sm" />
                                             </td>
                                           </tr>
                                         ))}
@@ -22431,12 +22605,15 @@ export default function RetailerOrders() {
                           <th className="p-2 text-right font-medium text-red-800">Supplied Qty</th>
                           <th className="p-2 text-right font-medium text-red-800">Rejection %</th>
                           <th className="p-2 text-right font-medium text-red-800">Rejection Value</th>
+                          <th className="p-2 text-right font-medium text-red-800 whitespace-nowrap" title="Days to Rejection < product lifecycle = Product Quality Issue; otherwise Sales Issue">
+                            Issue Split
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
                         {rejLossProductRows.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="p-4 text-center text-gray-400">No rejections for this retailer in the selected date range.</td>
+                            <td colSpan={7} className="p-4 text-center text-gray-400">No rejections for this retailer in the selected date range.</td>
                           </tr>
                         ) : (
                           rejLossProductRows.map((row, idx) => (
@@ -22457,6 +22634,9 @@ export default function RetailerOrders() {
                               <td className="p-2 text-right">
                                 <span className="text-red-600 font-semibold">{formatCurrency(row.rejection_value)}</span>
                                 <span className="ml-1 text-xs text-gray-400">(COGS: {formatCurrency(row.rejection_cogs)})</span>
+                              </td>
+                              <td className="p-2 text-right">
+                                <IssueSplit row={row} size="sm" />
                               </td>
                             </tr>
                           ))

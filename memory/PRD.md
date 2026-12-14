@@ -1,5 +1,19 @@
 # VEZLO - PRD (Feb 2026)
 
+## Recent (Dec 14, 2026) — Rejection "Issue Split" (Quality vs Sales) across all drilldowns
+- **User ask**: for every rejection, compute `Days to Rejection = created_at − rejection_date`. If the gap is `<` the product's lifecycle days → "Product Quality Issue"; if `>=` → "Sales Issue". Lifecycle mapping: `low=3`, `medium=5`, `high=7`. Surface the split (a) under Rejection Loss → View Details at zone-level header (for both "All Retailers" / "All Retailers Except Churned" tabs) and at the product-level drill, and (b) on the Weekly Rejections chart "View Details".
+- **Frontend `frontend/src/pages/admin/RetailerOrders.js`** — pure frontend change, no API touch.
+  - New constant `LIFECYCLE_DAYS = {low:3, medium:5, high:7}` + `classifyRejection(rej)` useCallback that reads `productMap.get(rej.product_id).lifecycle_duration` (defaults to `medium`) and computes `days_to_rejection = floor((created_at − rejection_date)/86400000)` (unknown → bucket as Quality so admins see it).
+  - New `IssueSplit` component (testids `issue-split`, `issue-split-quality`, `issue-split-sales`) — compact 2-chip renderer: amber dot "Quality  <qty> · <value> (<%>%)" + slate dot "Sales  <qty> · <value> (<%>%)" with full tooltip explaining the rule.
+  - Aggregates `quality_qty / sales_qty / quality_value / sales_value` added to 4 useMemos: `rejLossGroupedRows` (bucket + zone + retailer), `rejLossProductRows` (L2), `adminRejectionDetailsData.productRows` + `adminRejectionDetailsGrouped` (category + subtype + product), and `adminRejectionDrilldownRetailers` (retailer breakdown inside chart's View Details).
+  - New "Issue Split" column rendered on: Rejection Loss modal (grouped view bucket row, zone row, retailer row) and L2 product table; Admin Rejection Details modal (category header, subtype header, product table, retailer breakdown table).
+- **Verified in preview** (admin login, full 2026-03-18 → 2026-12-14 window, 18,329 rejections):
+  - Rejection Loss modal · Live bucket (40 retailers, 5 zones): Quality 3,126 (22%) ₹1,08,515 | Sales 10,816 (78%) ₹3,44,415 ✓
+  - Zone row Pune East 1 (Hadapsar, 15 retailers): Quality 704 ₹21,801 (23%) | Sales 2,348 ₹63,672 (77%) ✓
+  - Retailer rows + L2 product rows (Anjali Supermarket): Soaked Green Peas 100% Quality, Ivy Gourd 96% Sales — matches business intuition for lifecycle=low vs lifecycle=high ✓
+  - Admin Rejection Details (chart's View Details): Fruits 16%/84%, Exotic 43%/57%, Vegetables 23%/77%, Sprouts 61%/39%, Flowers 6%/94%, Uncategorized 17%/83% ✓
+  - 148 chip pairs rendered in the grouped Rejection Loss modal; 53 in a single-retailer L2 view — no regressions elsewhere.
+
 ## Recent (Dec 11, 2026) — Field team: "All Zones" indent cards + zone-split modal
 - **User ask**:
   1. Any field-team agent should be able to see indent status across other zones.

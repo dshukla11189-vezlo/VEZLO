@@ -10,6 +10,8 @@ Rollback path:
     original weekday-average logic (preserved verbatim in forecasting/legacy_v1.py).
 """
 from fastapi import APIRouter, HTTPException, Depends
+from fastapi.responses import FileResponse
+import os
 from dependencies import db, get_current_user, HINDI_PRODUCT_NAMES
 from datetime import datetime, timezone, timedelta
 import uuid
@@ -25,6 +27,27 @@ from forecasting import (
 from forecasting.config import FORECAST_HORIZON_DAYS, COLLECTION_FORECAST_META
 
 router = APIRouter(prefix="/api", tags=["admin"])
+
+
+# -----------------------------------------------------------------------------
+# Admin-only: downloadable Markdown document explaining the retailer demand-
+# forecasting engine (/app/backend/docs/forecasting.md).  No business logic,
+# just serves the file as an attachment so users can read it offline / share
+# it with stakeholders.  (Dec 2026, requested by product.)
+# -----------------------------------------------------------------------------
+@router.get("/admin/download/forecasting-doc")
+async def download_forecasting_doc(current_user: dict = Depends(get_current_user)):
+    if (current_user or {}).get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    doc_path = os.path.join(os.path.dirname(__file__), "..", "docs", "forecasting.md")
+    doc_path = os.path.abspath(doc_path)
+    if not os.path.exists(doc_path):
+        raise HTTPException(status_code=404, detail="Forecasting doc not found on server")
+    return FileResponse(
+        doc_path,
+        media_type="text/markdown",
+        filename="vezlo-forecasting.md",
+    )
 
 
 @router.post("/admin/generate-auto-indent")

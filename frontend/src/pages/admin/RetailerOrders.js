@@ -24,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/pop
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '../../components/ui/command';
 import { 
   Plus, Package, Truck, AlertTriangle, AlertCircle, DollarSign, 
-  Edit, Edit2, Trash2, X, ChevronDown, ChevronRight, ChevronLeft, FileText, Download, Check,
+  Edit, Edit2, Trash2, X, ChevronDown, ChevronRight, ChevronLeft, FileText, Download, FileDown, Check,
   Search, IndianRupee, ShoppingCart, CreditCard, TrendingUp, FileSpreadsheet, Clock, Zap, ClipboardList, Pencil, CheckCircle, Save, Eye, RefreshCw, Tag, Printer, Calendar, Info, ChevronsUpDown, Wrench,
   UserPlus, UserCheck, Activity, UserX, Users, RotateCcw, MapPin,
   Sparkles, Moon, History, HelpCircle
@@ -12656,31 +12656,141 @@ export default function RetailerOrders() {
               </div>
               <span className="text-sm font-semibold text-red-800">Rejection Loss</span>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                if (selectedRetailer) {
-                  // Shortcut: skip L1 retailer list, land directly on L2 product list for the selected retailer
-                  setRejLossDrilldownRetailer({
-                    retailer_id: selectedRetailer,
-                    retailer_name: getRetailerNameById(selectedRetailer),
-                  });
-                  setRejLossDrilldownProduct(null);
-                  setRejLossOpenedWithShortcut(true);
-                } else {
-                  setRejLossDrilldownRetailer(null);
-                  setRejLossDrilldownProduct(null);
-                  setRejLossOpenedWithShortcut(false);
-                }
-                setRejLossModalOpen(true);
-              }}
-              className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-100"
-              data-testid="view-rejection-details-btn"
-            >
-              <Eye size={14} className="mr-1" />
-              View Details
-            </Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {isAdmin && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      // Admin-only CSV of every rejection currently in view,
+                      // joined with retailer zone/area for ops reporting.
+                      // Pulls from the already-loaded `rejections` state so no
+                      // extra API round-trip is needed.  (Dec 2026 user ask.)
+                      try {
+                        const rMap = {};
+                        for (const r of retailers) {
+                          rMap[r.id] = r;
+                        }
+                        const header = [
+                          'Rejection Date', 'Retailer', 'Shop / Company',
+                          'Zone', 'Area / Locality',
+                          'Product', 'Variant', 'Qty',
+                          'MRP (₹)', 'COGS (₹)',
+                          'Reason', 'Remarks',
+                          'Recorded By', 'Credit Note', 'CN Status',
+                        ];
+                        const csvEscape = (v) => {
+                          if (v === null || v === undefined) return '';
+                          const s = String(v);
+                          return (s.includes(',') || s.includes('"') || s.includes('\n'))
+                            ? '"' + s.replace(/"/g, '""') + '"'
+                            : s;
+                        };
+                        const rows = [header.join(',')];
+                        for (const rej of rejections) {
+                          const retailer = rMap[rej.retailer_id] || {};
+                          const dt = (rej.rejection_date || '').slice(0, 10);
+                          rows.push([
+                            dt,
+                            rej.retailer_name || retailer.name || '',
+                            retailer.company_name || '',
+                            retailer.zone || '',
+                            retailer.area || '',
+                            rej.product_name || '',
+                            rej.variant_name || '',
+                            rej.quantity ?? '',
+                            (rej.rejection_value ?? 0),
+                            (rej.rejection_cogs ?? 0),
+                            rej.reason || '',
+                            rej.remarks || '',
+                            rej.recorded_by_role || (rej.recorded_by ? 'user' : ''),
+                            rej.credit_note_number || '',
+                            rej.credit_note_status || '',
+                          ].map(csvEscape).join(','));
+                        }
+                        const csv = '\uFEFF' + rows.join('\n'); // BOM so Excel reads UTF-8 ₹ correctly
+                        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `rejections-${rejectionLossDateFrom}-to-${rejectionLossDateTo}.csv`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                        toast.success(`Exported ${rejections.length} rejection${rejections.length === 1 ? '' : 's'}`);
+                      } catch (e) {
+                        console.error('Rejection CSV export failed', e);
+                        toast.error('Failed to export rejections');
+                      }
+                    }}
+                    disabled={!rejections || rejections.length === 0}
+                    className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-100"
+                    data-testid="export-rejections-csv-btn"
+                    title="Download all rejections in the selected period as CSV"
+                  >
+                    <Download size={14} className="mr-1" />
+                    Export CSV
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      // Admin-only: download the demand-forecasting doc.
+                      // We fetch via the authenticated axios client so the
+                      // JWT travels along, then trigger a browser download.
+                      try {
+                        const res = await api.get('/api/admin/download/forecasting-doc', { responseType: 'blob' });
+                        const blob = new Blob([res.data], { type: 'text/markdown;charset=utf-8;' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'vezlo-forecasting.md';
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                      } catch (e) {
+                        console.error('Forecasting doc download failed', e);
+                        toast.error('Failed to download forecasting doc');
+                      }
+                    }}
+                    className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-100"
+                    data-testid="download-forecasting-doc-btn"
+                    title="Download the demand-forecasting code & logic document"
+                  >
+                    <FileDown size={14} className="mr-1" />
+                    Forecasting Doc
+                  </Button>
+                </>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (selectedRetailer) {
+                    // Shortcut: skip L1 retailer list, land directly on L2 product list for the selected retailer
+                    setRejLossDrilldownRetailer({
+                      retailer_id: selectedRetailer,
+                      retailer_name: getRetailerNameById(selectedRetailer),
+                    });
+                    setRejLossDrilldownProduct(null);
+                    setRejLossOpenedWithShortcut(true);
+                  } else {
+                    setRejLossDrilldownRetailer(null);
+                    setRejLossDrilldownProduct(null);
+                    setRejLossOpenedWithShortcut(false);
+                  }
+                  setRejLossModalOpen(true);
+                }}
+                className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-100"
+                data-testid="view-rejection-details-btn"
+              >
+                <Eye size={14} className="mr-1" />
+                View Details
+              </Button>
+            </div>
           </div>
           
           {/* Date Filters Row */}

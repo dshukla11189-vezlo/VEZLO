@@ -1287,3 +1287,44 @@ Verified on preview (390x844, Ayaz FT login):
 - Outstanding card  → ₹1,67,878 + "24 retailers · 2+ pending" link.
 - All three fit in one row with no horizontal scroll, values fully
   visible, screenshot cross-checked.
+
+## Changelog — Dec 2026 (Rejection Export CSV + Forecasting Doc)
+**Backend** `backend/routes/admin.py`
+- New route `GET /api/admin/download/forecasting-doc` returns
+  `/app/backend/docs/forecasting.md` as an attachment named
+  `vezlo-forecasting.md`. Admin-role only (403 for others, verified
+  with field-team JWT).
+
+**Backend** `backend/docs/forecasting.md` (new)
+- Living document of the retailer demand-forecasting engine:
+  one-line summary, the four maturity tiers (New/Growing/Established/
+  Mature), the target variable + settlement window, the nightly
+  pipeline, every feature the LightGBM model sees, the three
+  post-processing guard-rails (rejection dampener, lifecycle bias,
+  zone sanity cap), the auto-indent split-back, which Mongo
+  collections are touched, the rollback env var, where each file
+  lives in the repo and the Nov/Sep 2026 changelog entries.
+
+**Frontend** `frontend/src/pages/admin/RetailerOrders.js`
+- Rejection Loss card header now carries two admin-only buttons
+  before the existing "View Details":
+  1. **Export CSV** — client-side generates a BOM-prefixed UTF-8 CSV
+     from the already-loaded `rejections` state, joined with the
+     `retailers` state for zone + area. Columns: date, retailer, shop,
+     zone, area, product, variant, qty, MRP, COGS, reason, remarks,
+     recorded by, credit note no., CN status. Filename uses the card's
+     current period, e.g. `rejections-2026-03-18-to-2026-12-14.csv`.
+     Disabled while rejections are still loading.
+  2. **Forecasting Doc** — downloads `vezlo-forecasting.md` via the
+     admin endpoint above.
+- Both buttons gated by the existing `isAdmin` flag
+  (`getUser()?.role === 'admin'`).
+
+Verified in preview:
+- `GET /api/admin/download/forecasting-doc` → 200 OK, 14 KB markdown,
+  correct `Content-Disposition` attachment header.
+- Same endpoint with a staff JWT → 403.
+- Admin UI click on Export CSV → downloaded 18 330-line CSV in a
+  clean toast ("Exported 18329 rejections"). Sample row carries
+  zone (`Pune East 2 (Keshavnagar)`) and area (`Manjari`) correctly
+  joined from the retailers state.

@@ -1328,3 +1328,36 @@ Verified in preview:
   clean toast ("Exported 18329 rejections"). Sample row carries
   zone (`Pune East 2 (Keshavnagar)`) and area (`Manjari`) correctly
   joined from the retailers state.
+
+## Changelog — Dec 2026 (Forecast vs Dispatch XLSX export)
+**Backend** `backend/routes/admin.py`
+- New admin-only endpoint `GET /api/admin/download/forecast-vs-dispatch-xlsx[?from_date=&to_date=]`
+  streams an Excel workbook of every `vf_forecasts` row joined with the
+  actual `retailer_dispatches` + `retailer_rejections`.
+- Keys used for the join: exact `(retailer_id, product_id, variant_id, date)`
+  with a product-level fallback `(retailer_id, product_id, date)` for
+  forecasts that aggregate variants (`variant_id == ""`).
+- Workbook uses `xlsxwriter` with `constant_memory=True` so 200 K rows
+  don't balloon pod memory.  Numeric cells are NaN/Inf-guarded so brand-
+  new (retailer × product) combos don't 500 the stream.
+- Columns: Forecast Date, Retailer, Shop/Company, Zone, Area, Retailer
+  Tier, Product, Variant, Forecast Qty, Lower, Upper, Model Used, Alert,
+  Zone Median, Days Dispatched (7), Dispatch Frequency, Rejection Rate
+  7d, Pending Exposure, Actual Dispatched Qty, Rejected Qty, Net
+  Delivered Qty, Qty Delta, Last Dispatch Id, Generated At.
+- 403 for every non-admin role (verified with field-team JWT).
+
+**Frontend** `frontend/src/pages/admin/RetailerOrders.js`
+- Added the third admin-only button in the Rejection Loss card header:
+  **Forecast vs Dispatch** (icon: `FileSpreadsheet`). Downloads the
+  workbook as `vezlo-forecast-vs-dispatch-YYYY-MM-DD.xlsx` with a
+  loading toast (full export ~30 s / ~17 MB).
+
+Verified in preview:
+- 1-day slice `2026-11-29` → 3 330 rows, 362 with matching actual
+  dispatches. Zones/areas joined correctly. Delta column populated
+  (Chunilal Chodhri · Jayshree Market · Green Chilli: forecast 3 →
+  actual 5 → delta +2).
+- Full history (no date filter) → 219 054 rows, 17 MB xlsx, 37 s on
+  pod.
+- Staff JWT hitting the endpoint → 403.

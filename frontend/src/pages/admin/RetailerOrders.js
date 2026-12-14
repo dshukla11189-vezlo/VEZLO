@@ -12763,6 +12763,48 @@ export default function RetailerOrders() {
                     <FileDown size={14} className="mr-1" />
                     Forecasting Doc
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      // Admin-only: full export of vf_forecasts joined with
+                      // actual dispatches + rejections. Can be large (~17 MB
+                      // / 220k rows at full history), so we toast an
+                      // "exporting…" message, request as blob and let the
+                      // browser download the stream.  (Dec 2026 user ask.)
+                      const toastId = toast.loading(
+                        'Preparing forecast vs dispatch export… this can take ~30s for full history.'
+                      );
+                      try {
+                        const res = await api.get(
+                          '/api/admin/download/forecast-vs-dispatch-xlsx',
+                          { responseType: 'blob', timeout: 300000 }  // 5 min for a big workbook
+                        );
+                        const blob = new Blob([res.data], {
+                          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        const today = new Date().toISOString().slice(0, 10);
+                        a.download = `vezlo-forecast-vs-dispatch-${today}.xlsx`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                        toast.success('Forecast vs dispatch workbook downloaded', { id: toastId });
+                      } catch (e) {
+                        console.error('Forecast export failed', e);
+                        toast.error('Forecast export failed — check backend logs', { id: toastId });
+                      }
+                    }}
+                    className="h-7 text-xs border-red-300 text-red-700 hover:bg-red-100"
+                    data-testid="download-forecast-xlsx-btn"
+                    title="Download every forecast row joined with the actual retailer dispatch — Excel"
+                  >
+                    <FileSpreadsheet size={14} className="mr-1" />
+                    Forecast vs Dispatch
+                  </Button>
                 </>
               )}
               <Button

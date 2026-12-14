@@ -10,7 +10,8 @@ Rollback path:
     original weekday-average logic (preserved verbatim in forecasting/legacy_v1.py).
 """
 from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
+import io
 import os
 from dependencies import db, get_current_user, HINDI_PRODUCT_NAMES
 from datetime import datetime, timezone, timedelta
@@ -47,6 +48,210 @@ async def download_forecasting_doc(current_user: dict = Depends(get_current_user
         doc_path,
         media_type="text/markdown",
         filename="vezlo-forecasting.md",
+    )
+
+
+# -----------------------------------------------------------------------------
+# Admin-only: full export of vf_forecasts joined with actual retailer
+# dispatches (and rejections) for every (retailer × product × variant × day).
+# Streams an .xlsx file so the response starts immediately and a 20 MB
+# workbook doesn't balloon pod memory.  (Dec 2026, requested by product.)
+# -----------------------------------------------------------------------------
+@router.get("/admin/download/forecast-vs-dispatch-xlsx")
+async def download_forecast_vs_dispatch_xlsx(
+    from_date: str = "",
+    to_date: str = "",
+    current_user: dict = Depends(get_current_user),
+):
+    if (current_user or {}).get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    # --- 1. retailer master lookup (zone / area / shop name) ---
+    retailer_map = {}
+    async for r in db.users.find(
+        {"role": "retailer"},
+        {"id": 1, "name": 1, "company_name": 1, "zone": 1, "area": 1, "_id": 0},
+    ):
+        retailer_map[r.get("id")] = r
+
+    # --- 2. flatten every dispatch into a (retailer, product, variant, date) key ---
+    # Product-level fallback key (no variant) is needed because some forecast
+    # rows aggregate variants (variant_id == "").
+    dispatch_map = {}             # exact variant match
+    dispatch_product_map = {}     # product-level fallback
+    dispatch_inv_map = {}         # for storing dispatch id so we can also expose it
+    async for d in db.retailer_dispatches.find(
+        {}, {"_id": 0, "retailer_id": 1, "dispatch_date": 1, "items": 1, "id": 1}
+    ):
+        rid = d.get("retailer_id") or ""
+        dd_raw = d.get("dispatch_date") or ""
+        dd = dd_raw[:10] if isinstance(dd_raw, str) else dd_raw.strftime("%Y-%m-%d")
+        disp_id = d.get("id") or ""
+        for it in (d.get("items") or []):
+            pid = it.get("product_id") or ""
+            vid = it.get("variant_id") or ""
+            qty = float(it.get("supplied_qty") or 0)
+            if qty <= 0:
+                continue
+            key_variant = (rid, pid, vid, dd)
+            dispatch_map[key_variant] = dispatch_map.get(key_variant, 0.0) + qty
+            key_prod = (rid, pid, dd)
+            dispatch_product_map[key_prod] = dispatch_product_map.get(key_prod, 0.0) + qty
+            # Keep the first dispatch id as a reference per key (one is enough; multiple
+            # dispatches on the same day for the same product are rare).
+            dispatch_inv_map.setdefault(key_variant, disp_id)
+            dispatch_inv_map.setdefault(key_prod, disp_id)
+
+    # --- 3. flatten rejections the same way ---
+    rejection_map = {}             # variant-level qty
+    rejection_prod_map = {}        # product-level fallback qty
+    async for r in db.retailer_rejections.find(
+        {},
+        {
+            "_id": 0,
+            "retailer_id": 1,
+            "rejection_date": 1,
+            "product_id": 1,
+            "variant_id": 1,
+            "quantity": 1,
+        },
+    ):
+        rid = r.get("retailer_id") or ""
+        rd_raw = r.get("rejection_date") or ""
+        rd = rd_raw[:10] if isinstance(rd_raw, str) else rd_raw.strftime("%Y-%m-%d")
+        pid = r.get("product_id") or ""
+        vid = r.get("variant_id") or ""
+        qty = float(r.get("quantity") or 0)
+        if qty <= 0:
+            continue
+        key_v = (rid, pid, vid, rd)
+        rejection_map[key_v] = rejection_map.get(key_v, 0.0) + qty
+        key_p = (rid, pid, rd)
+        rejection_prod_map[key_p] = rejection_prod_map.get(key_p, 0.0) + qty
+
+    # --- 4. build the workbook (xlsxwriter, constant_memory streaming) ---
+    import xlsxwriter
+
+    buf = io.BytesIO()
+    # `nan_inf_to_errors` keeps NaN/Inf from blowing up the stream — the
+    # forecast engine occasionally writes them for brand-new (retailer,
+    # product) combos with zero history. (Dec 2026.)
+    workbook = xlsxwriter.Workbook(buf, {
+        "constant_memory": True,
+        "in_memory": True,
+        "nan_inf_to_errors": True,
+    })
+    header_fmt = workbook.add_format({"bold": True, "bg_color": "#059669", "font_color": "white", "border": 1})
+    num_fmt    = workbook.add_format({"num_format": "0.00"})
+    int_fmt    = workbook.add_format({"num_format": "0"})
+    date_fmt   = workbook.add_format({"num_format": "yyyy-mm-dd"})
+    text_fmt   = workbook.add_format({})
+
+    sheet = workbook.add_worksheet("Forecast vs Dispatch")
+    sheet.freeze_panes(1, 0)
+
+    headers = [
+        "Forecast Date", "Retailer", "Shop / Company", "Zone", "Area / Locality",
+        "Retailer Tier", "Product", "Variant",
+        "Forecast Qty", "Forecast Lower", "Forecast Upper",
+        "Model Used", "Alert", "Zone Median",
+        "Days Dispatched (last 7)", "Dispatch Frequency",
+        "Rejection Rate 7d", "Pending Exposure",
+        "Actual Dispatched Qty", "Rejected Qty", "Net Delivered Qty",
+        "Qty Delta (Actual − Forecast)", "Last Dispatch Id",
+        "Generated At",
+    ]
+    for col_idx, h in enumerate(headers):
+        sheet.write(0, col_idx, h, header_fmt)
+    col_widths = [12, 32, 32, 22, 22, 11, 28, 14, 10, 10, 10, 12, 20, 11, 20, 14, 14, 12, 16, 10, 14, 20, 32, 20]
+    for col_idx, w in enumerate(col_widths):
+        sheet.set_column(col_idx, col_idx, w)
+
+    # --- 5. stream the forecast collection and write rows ---
+    def _safe_float(v):
+        """Coerce v to a finite float, defaulting to 0 for None/NaN/Inf."""
+        try:
+            f = float(v) if v is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+        if f != f or f in (float("inf"), float("-inf")):
+            return 0.0
+        return f
+
+    query = {}
+    if from_date:
+        query.setdefault("forecast_date", {})["$gte"] = from_date
+    if to_date:
+        query.setdefault("forecast_date", {})["$lte"] = to_date
+    cursor = db.vf_forecasts.find(query, {"_id": 0}).sort([("forecast_date", -1), ("retailer_id", 1)])
+    row_idx = 1
+    async for f in cursor:
+        rid = f.get("retailer_id") or ""
+        pid = f.get("product_id") or ""
+        vid = f.get("variant_id") or ""
+        fdate = f.get("forecast_date") or ""
+        retailer_doc = retailer_map.get(rid) or {}
+
+        # Actual dispatch — prefer exact variant; fall back to product-level sum
+        # when the forecast row aggregates variants (variant_id == "").
+        actual = dispatch_map.get((rid, pid, vid, fdate))
+        if actual is None and not vid:
+            actual = dispatch_product_map.get((rid, pid, fdate))
+        rejected = rejection_map.get((rid, pid, vid, fdate))
+        if rejected is None and not vid:
+            rejected = rejection_prod_map.get((rid, pid, fdate))
+        disp_id = dispatch_inv_map.get((rid, pid, vid, fdate)) or dispatch_inv_map.get((rid, pid, fdate)) or ""
+
+        forecast_qty = _safe_float(f.get("forecast_qty"))
+        actual_qty_display = actual if actual is not None else None
+        rejected_qty_display = rejected if rejected is not None else None
+        net_delivered = None
+        delta = None
+        if actual_qty_display is not None:
+            net_delivered = actual_qty_display - (rejected_qty_display or 0)
+            delta = actual_qty_display - forecast_qty
+
+        row = [
+            (0, fdate, text_fmt),
+            (1, retailer_doc.get("name") or f.get("retailer_name", ""), text_fmt),
+            (2, retailer_doc.get("company_name") or "", text_fmt),
+            (3, retailer_doc.get("zone") or f.get("zone", ""), text_fmt),
+            (4, retailer_doc.get("area") or "", text_fmt),
+            (5, f.get("retailer_tier") or "", text_fmt),
+            (6, f.get("product_name") or "", text_fmt),
+            (7, f.get("variant_name") or "", text_fmt),
+            (8, forecast_qty, num_fmt),
+            (9, _safe_float(f.get("forecast_lower")), num_fmt),
+            (10, _safe_float(f.get("forecast_upper")), num_fmt),
+            (11, f.get("model_used") or "", text_fmt),
+            (12, f.get("alert_flag") or "", text_fmt),
+            (13, _safe_float(f.get("zone_median")), num_fmt),
+            (14, int(_safe_float(f.get("days_dispatched_last_7"))), int_fmt),
+            (15, _safe_float(f.get("dispatch_frequency")), num_fmt),
+            (16, _safe_float(f.get("rejection_rate_7d")), num_fmt),
+            (17, _safe_float(f.get("pending_exposure")), num_fmt),
+            (18, actual_qty_display if actual_qty_display is not None else "", num_fmt if actual_qty_display is not None else text_fmt),
+            (19, rejected_qty_display if rejected_qty_display is not None else "", num_fmt if rejected_qty_display is not None else text_fmt),
+            (20, net_delivered if net_delivered is not None else "", num_fmt if net_delivered is not None else text_fmt),
+            (21, delta if delta is not None else "", num_fmt if delta is not None else text_fmt),
+            (22, disp_id, text_fmt),
+            (23, f.get("generated_at") or "", text_fmt),
+        ]
+        for col_idx, val, fmt in row:
+            if val == "" or val is None:
+                sheet.write_blank(row_idx, col_idx, None)
+            else:
+                sheet.write(row_idx, col_idx, val, fmt)
+        row_idx += 1
+
+    workbook.close()
+    buf.seek(0)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    filename = f"vezlo-forecast-vs-dispatch-{today_str}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

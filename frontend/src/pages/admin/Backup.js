@@ -23,8 +23,8 @@ export default function BackupPage() {
   // Production sync state
   const [prodSyncLoading, setProdSyncLoading] = useState(false);
   const [prodUrl, setProdUrl] = useState('https://harvest-hub-384.emergent.host');
-  const [prodEmail, setProdEmail] = useState('admin@freshflow.com');
-  const [prodPassword, setProdPassword] = useState('admin123');
+  const [prodEmail, setProdEmail] = useState('');
+  const [prodPassword, setProdPassword] = useState('');
   const [syncStatus, setSyncStatus] = useState(null);
   
   // Full sync state
@@ -542,7 +542,8 @@ export default function BackupPage() {
           </CardContent>
         </Card>
 
-        {/* Sync from Production Card */}
+        {/* Sync from Production Card: shown only in Preview. The backend reports sync_allowed=false in the live app. */}
+        {status?.sync_allowed === true && (
         <Card className="border-purple-200">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-purple-700">
@@ -848,11 +849,12 @@ export default function BackupPage() {
                 <li>Logs into your Production app</li>
                 <li>Downloads the backup Excel file</li>
                 <li>Imports all data into Preview</li>
-                <li>Resets passwords to "admin123"</li>
+                <li>Resets user passwords to the default password</li>
               </ol>
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* Collections List */}
         <Card>

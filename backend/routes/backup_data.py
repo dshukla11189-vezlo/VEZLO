@@ -13,12 +13,14 @@ import io
 import os
 import httpx
 import bcrypt
+from urllib.parse import urlsplit
 
 from dependencies import (
     db,
     get_current_user,
     hash_password,
     logger,
+    mongo_url as _app_mongo_url,
 )
 from backup_system import trigger_manual_backup, generate_backup_excel
 from company_settings import FILE_SLUG
@@ -26,6 +28,32 @@ from company_settings import FILE_SLUG
 # Note: backup_scheduler is a global variable managed in server.py
 
 router = APIRouter(tags=["backup_data"])
+
+
+def _is_live_database(url: Optional[str] = None) -> bool:
+    """Return True unless this backend uses the pod-local MongoDB (Preview).
+
+    Preview connects to mongodb://localhost. The published (live) app connects to
+    the managed cluster. Sync and Reset delete collections in THIS app's own
+    database, so they must never run in the live app. Fails closed: an empty or
+    unreadable Mongo URL counts as live.
+    """
+    raw = _app_mongo_url if url is None else url
+    try:
+        netloc = urlsplit(raw or "").netloc.rsplit("@", 1)[-1]
+    except ValueError:
+        return True
+    first_host = netloc.split(",")[0].split(":")[0].strip().lower()
+    return first_host not in ("localhost", "127.0.0.1")
+
+
+async def block_in_live_app():
+    """Refuse Sync and Reset in the live app. Runs before login checks and body parsing."""
+    if _is_live_database():
+        raise HTTPException(
+            status_code=403,
+            detail="Sync and Reset are disabled in the live app. Use them only in Preview.",
+        )
 
 # Global reference to backup scheduler (set from server.py)
 backup_scheduler = None
@@ -69,6 +97,7 @@ async def get_backup_status(current_user: dict = Depends(get_current_user)):
     
     return {
         "scheduler_running": backup_scheduler is not None and backup_scheduler.running if backup_scheduler else False,
+        "sync_allowed": not _is_live_database(),
         "next_backup_time": "11:59 PM IST (18:29 UTC)",
         "recipients": ["dshukla11189@gmail.com"],
         "collections_backed_up": [
@@ -93,7 +122,7 @@ async def get_backup_status(current_user: dict = Depends(get_current_user)):
         ]
     }
 
-@router.post("/admin/reset-data")
+@router.post("/admin/reset-data", dependencies=[Depends(block_in_live_app)])
 async def reset_all_data(current_user: dict = Depends(get_current_user)):
     """
     Reset all data for production - keeps only admin user.
@@ -147,7 +176,7 @@ class SyncFromProductionRequest(BaseModel):
     default_password: str = Field(default="admin123", description="Default password for users after sync")
 
 
-@router.post("/sync-from-production")
+@router.post("/sync-from-production", dependencies=[Depends(block_in_live_app)])
 async def sync_from_production(
     request: SyncFromProductionRequest,
     current_user: dict = Depends(get_current_user)
@@ -405,7 +434,7 @@ async def sync_from_production(
         )
 
 
-@router.post("/sync-from-production-direct")
+@router.post("/sync-from-production-direct", dependencies=[Depends(block_in_live_app)])
 async def sync_from_production_direct(
     request: SyncFromProductionRequest,
     current_user: dict = Depends(get_current_user)
@@ -652,7 +681,7 @@ class FullSyncRequest(BaseModel):
     include_images: bool = True
     sync_mode: str = "merge"  # "merge" or "replace"
 
-@router.post("/sync-from-production-full")
+@router.post("/sync-from-production-full", dependencies=[Depends(block_in_live_app)])
 async def sync_from_production_full(
     request: FullSyncRequest,
     current_user: dict = Depends(get_current_user)

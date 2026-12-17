@@ -9669,7 +9669,11 @@ async def regenerate_retailer_invoice(
                     "original_invoice_number": credit_note.get("original_invoice_number", ""),
                     "original_amount": credit_note.get("amount", 0),
                     "adjusted_amount": adjust_amount,
+                    # Keep product details on the invoice's CN rows so the printed
+                    # invoice can list the rejected products after a revision.
+                    "rejection_details": credit_note.get("rejection_details") or original_adj.get("rejection_details") or [],
                     "rejection_id": credit_note.get("rejection_id"),
+                    "rejection_date": credit_note.get("rejection_date") or original_adj.get("rejection_date") or "",
                     "source": credit_note.get("source", "rejection"),
                 }
                 credit_note_adjustments.append(adjustment)
